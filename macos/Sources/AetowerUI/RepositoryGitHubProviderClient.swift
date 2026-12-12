@@ -59,37 +59,32 @@ struct RepositoryGitHubProviderClient: Sendable {
                 path: ["repos", request.owner, request.repo],
                 token: token
             )
-            var warnings: [String] = []
             let defaultBranch = repository.defaultBranch
             let branch = normalizedOptional(request.currentBranch) ?? defaultBranch
             let checkedRef = normalizedOptional(request.currentHead) ?? branch
 
-            let openPrCount = await fetchOpenPrCount(
-                owner: request.owner,
-                repo: request.repo,
-                token: token,
-                warnings: &warnings
-            )
-            let latestPrs = await fetchLatestPullRequests(
-                owner: request.owner,
-                repo: request.repo,
-                token: token,
-                warnings: &warnings
-            )
-            let workflowRuns = await fetchLatestWorkflowRuns(
-                owner: request.owner,
-                repo: request.repo,
-                branch: branch,
-                token: token,
-                warnings: &warnings
-            )
-            let checks = await fetchLatestChecks(
-                owner: request.owner,
-                repo: request.repo,
-                ref: checkedRef,
-                token: token,
-                warnings: &warnings
-            )
+            async let count = collectingWarnings { warnings in
+                await fetchOpenPrCount(owner: request.owner, repo: request.repo, token: token, warnings: &warnings)
+            }
+            async let pulls = collectingWarnings { warnings in
+                await fetchLatestPullRequests(owner: request.owner, repo: request.repo, token: token, warnings: &warnings)
+            }
+            async let runs = collectingWarnings { warnings in
+                await fetchLatestWorkflowRuns(
+                    owner: request.owner, repo: request.repo, branch: branch, token: token, warnings: &warnings
+                )
+            }
+            async let results = collectingWarnings { warnings in
+                await fetchLatestChecks(
+                    owner: request.owner, repo: request.repo, ref: checkedRef, token: token, warnings: &warnings
+                )
+            }
+
+            let (openPrCount, countWarnings) = await count
+            let (latestPrs, pullWarnings) = await pulls
+            let (workflowRuns, runWarnings) = await runs
+            let (checks, checkWarnings) = await results
+            let warnings = countWarnings + pullWarnings + runWarnings + checkWarnings
 
             let latestRun = workflowRuns.first
             let latestWorkflowConclusion = normalizedOptional(latestRun?.conclusion)
@@ -130,6 +125,14 @@ struct RepositoryGitHubProviderClient: Sendable {
                 warnings: ["GitHub refresh failed: \(error.localizedDescription)"]
             )
         }
+    }
+
+    private func collectingWarnings<T: Sendable>(
+        _ fetch: @Sendable (inout [String]) async -> T
+    ) async -> (T, [String]) {
+        var warnings: [String] = []
+        let value = await fetch(&warnings)
+        return (value, warnings)
     }
 
     private func fetchOpenPrCount(

@@ -27,8 +27,7 @@ struct RepositoryCloudflareProviderClient: Sendable {
         _ request: RepositoryCloudflareStatusRequest,
         nowMillis: UInt64 = currentMillis()
     ) async -> RepositoryCloudflareProviderStatusModel {
-        let token = request.token?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard token?.isEmpty == false else {
+        guard let token = normalizedOptional(request.token) else {
             return authNeededStatus(link: request.link, nowMillis: nowMillis)
         }
         guard let accountID = request.link.accountId,
@@ -81,7 +80,7 @@ struct RepositoryCloudflareProviderClient: Sendable {
         link: RepositoryProjectLinkModel,
         accountID: String,
         projectName: String,
-        token: String?,
+        token: String,
         nowMillis: UInt64
     ) async throws -> RepositoryCloudflareProviderStatusModel {
         let branch = normalizedOptional(link.branch)
@@ -150,7 +149,7 @@ struct RepositoryCloudflareProviderClient: Sendable {
         link: RepositoryProjectLinkModel,
         accountID: String,
         scriptName: String,
-        token: String?,
+        token: String,
         nowMillis: UInt64
     ) async throws -> RepositoryCloudflareProviderStatusModel {
         let response = try await get(
@@ -219,22 +218,16 @@ struct RepositoryCloudflareProviderClient: Sendable {
         _ type: T.Type,
         path: [String],
         queryItems: [URLQueryItem] = [],
-        token: String?
+        token: String
     ) async throws -> T {
         let url = try url(path: path, queryItems: queryItems)
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("Aetower", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let token, !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await transport(request)
-        guard (200..<300).contains(response.statusCode) else {
-            let message = try? decoder.decode(CloudflareErrorResponse.self, from: data).errorMessage
-            throw RepositoryCloudflareHTTPFailure(statusCode: response.statusCode, message: message)
-        }
+        let data = try await checkedResponse(request)
         return try decoder.decode(type, from: data)
     }
 
@@ -247,11 +240,16 @@ struct RepositoryCloudflareProviderClient: Sendable {
         if let token, !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        _ = try await checkedResponse(request)
+    }
+
+    private func checkedResponse(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await transport(request)
         guard (200..<300).contains(response.statusCode) else {
             let message = try? decoder.decode(CloudflareErrorResponse.self, from: data).errorMessage
             throw RepositoryCloudflareHTTPFailure(statusCode: response.statusCode, message: message)
         }
+        return data
     }
 
     private func url(path: [String], queryItems: [URLQueryItem]) throws -> URL {

@@ -166,6 +166,7 @@ impl StorageScanMode {
 enum StorageScanJobStatusKind {
     Queued,
     Running,
+    PausedQueued,
     Paused,
     Cancelled,
     Complete,
@@ -177,7 +178,7 @@ impl StorageScanJobStatusKind {
         match self {
             Self::Queued => "queued",
             Self::Running => "running",
-            Self::Paused => "paused",
+            Self::PausedQueued | Self::Paused => "paused",
             Self::Cancelled => "cancelled",
             Self::Complete => "complete",
             Self::Failed => "failed",
@@ -185,7 +186,10 @@ impl StorageScanJobStatusKind {
     }
 
     fn is_active(self) -> bool {
-        matches!(self, Self::Queued | Self::Running | Self::Paused)
+        matches!(
+            self,
+            Self::Queued | Self::Running | Self::PausedQueued | Self::Paused
+        )
     }
 }
 
@@ -347,43 +351,63 @@ impl StorageScanJobState {
 }
 
 #[derive(Debug)]
-pub(super) struct StorageScanControl {
-    cancelled: AtomicBool,
-    paused: AtomicBool,
+struct InvalidStateTransitionError;
+
+enum ScanEvent {
+    Work(&'static str),
+    Pause,
+    Resume,
+    Cancel,
+    Finish(String),
+    Fail(String),
 }
+
+impl StorageScanJobStatusKind {
+    fn next(self, event: &ScanEvent) -> Result<Self, InvalidStateTransitionError> {
+        use ScanEvent::*;
+        use StorageScanJobStatusKind::*;
+        match (self, event) {
+            (Queued | Running, Work(_)) => Ok(Running),
+            (PausedQueued | Paused, Work(_)) => Ok(Paused),
+            (Queued, Pause) => Ok(PausedQueued),
+            (Running, Pause) => Ok(Paused),
+            (PausedQueued, Resume) => Ok(Queued),
+            (Paused, Resume) => Ok(Running),
+            (Running | Paused, Finish(_)) => Ok(Complete),
+            (Queued | PausedQueued | Running | Paused, Fail(_)) => Ok(Failed),
+            (Queued | PausedQueued | Running | Paused, Cancel) => Ok(Cancelled),
+            _ => Err(InvalidStateTransitionError),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct StorageScanControl(Mutex<StorageScanJobStatusKind>);
 
 impl StorageScanControl {
     pub(super) fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-        }
+        Self(Mutex::new(StorageScanJobStatusKind::Queued))
     }
 
+    #[cfg(test)]
     pub(super) fn cancel(&self) {
-        self.cancelled.store(true, AtomicOrdering::SeqCst);
-    }
-
-    fn pause(&self) {
-        self.paused.store(true, AtomicOrdering::SeqCst);
-    }
-
-    fn resume(&self) {
-        self.paused.store(false, AtomicOrdering::SeqCst);
+        *lock_or_recover(&self.0) = StorageScanJobStatusKind::Cancelled;
     }
 
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(AtomicOrdering::SeqCst)
+        *lock_or_recover(&self.0) == StorageScanJobStatusKind::Cancelled
     }
 
     fn wait_until_runnable(&self) -> bool {
-        while self.paused.load(AtomicOrdering::SeqCst) {
-            if self.is_cancelled() {
-                return false;
+        loop {
+            let status = *lock_or_recover(&self.0);
+            match status {
+                StorageScanJobStatusKind::PausedQueued | StorageScanJobStatusKind::Paused => {
+                    thread::sleep(STORAGE_SCAN_PAUSE_POLL)
+                }
+                _ => return status.is_active(),
             }
-            thread::sleep(STORAGE_SCAN_PAUSE_POLL);
         }
-        !self.is_cancelled()
     }
 }
 
@@ -639,111 +663,50 @@ impl StorageScanJob {
         }
     }
 
-    fn set_status(&self, status: StorageScanJobStatusKind, phase: &str) {
-        let now_millis = storage_now_millis();
-        let progress_snapshot = {
-            let mut progress = lock_or_recover(&self.progress);
-            progress.phase = phase.to_owned();
-            progress.updated_at_millis = now_millis;
-            progress.clone()
-        };
+    fn apply(&self, event: ScanEvent) {
+        // Keep the accepted snapshot frozen once a terminal event wins.
+        // Late callbacks and repeated commands return the unchanged response.
+        let mut progress = lock_or_recover(&self.progress);
         let mut state = lock_or_recover(&self.state);
-        // Cancellation is sticky: the worker thread's queued/running
-        // transitions must not resurrect a job the caller already cancelled.
-        if state.status == StorageScanJobStatusKind::Cancelled && status.is_active() {
+        let Ok(next) = state.status.next(&event) else {
             return;
-        }
-        state.status = status;
-        state.progress = progress_snapshot;
-        state.updated_at_millis = now_millis;
-        if !status.is_active() {
-            state.completed_at_millis = Some(now_millis);
-        }
-        drop(state);
-        self.persist_state(true);
-    }
-
-    fn set_status_preserving_phase(&self, status: StorageScanJobStatusKind) {
-        let now_millis = storage_now_millis();
-        let progress_snapshot = {
-            let mut progress = lock_or_recover(&self.progress);
-            progress.updated_at_millis = now_millis;
-            progress.clone()
         };
-        let mut state = lock_or_recover(&self.state);
-        if state.status == StorageScanJobStatusKind::Cancelled && status.is_active() {
-            return;
+        let now = storage_now_millis();
+        match event {
+            ScanEvent::Work(phase) => progress.phase = phase.to_owned(),
+            ScanEvent::Pause | ScanEvent::Resume => {}
+            ScanEvent::Cancel => progress.phase = "cancelled".to_owned(),
+            ScanEvent::Finish(json) => {
+                progress.phase = "complete".to_owned();
+                state.result_json = Some(json);
+            }
+            ScanEvent::Fail(error) => {
+                progress.phase = "failed".to_owned();
+                state.error_message = Some(error);
+            }
         }
-        state.status = status;
-        state.progress = progress_snapshot;
-        state.updated_at_millis = now_millis;
-        if !status.is_active() {
-            state.completed_at_millis = Some(now_millis);
-        }
+        progress.updated_at_millis = now;
+        state.status = next;
+        *lock_or_recover(&self.control.0) = next;
+        state.progress = progress.clone();
+        state.updated_at_millis = now;
+        state.completed_at_millis = (!next.is_active()).then_some(now);
         drop(state);
+        drop(progress);
         self.persist_state(true);
     }
 
     fn refresh_progress(&self) {
-        let now_millis = storage_now_millis();
-        let progress_snapshot = lock_or_recover(&self.progress).clone();
+        let progress = lock_or_recover(&self.progress);
         let mut state = lock_or_recover(&self.state);
-        state.progress = progress_snapshot;
-        state.updated_at_millis = now_millis;
+        if !state.status.is_active() {
+            return;
+        }
+        state.progress = progress.clone();
+        state.updated_at_millis = storage_now_millis();
         drop(state);
+        drop(progress);
         self.persist_state(false);
-    }
-
-    fn complete(&self, result_json: String) {
-        let now_millis = storage_now_millis();
-        let progress_snapshot = {
-            let mut progress = lock_or_recover(&self.progress);
-            progress.phase = "complete".to_owned();
-            progress.updated_at_millis = now_millis;
-            progress.clone()
-        };
-        let mut state = lock_or_recover(&self.state);
-        state.status = StorageScanJobStatusKind::Complete;
-        state.result_json = Some(result_json);
-        state.error_message = None;
-        state.updated_at_millis = now_millis;
-        state.completed_at_millis = Some(state.updated_at_millis);
-        state.progress = progress_snapshot;
-        drop(state);
-        self.persist_state(true);
-    }
-
-    fn fail(&self, error: String) {
-        let now_millis = storage_now_millis();
-        let progress_snapshot = {
-            let mut progress = lock_or_recover(&self.progress);
-            progress.phase = "failed".to_owned();
-            progress.updated_at_millis = now_millis;
-            progress.clone()
-        };
-        let mut state = lock_or_recover(&self.state);
-        state.status = StorageScanJobStatusKind::Failed;
-        state.error_message = Some(error);
-        state.updated_at_millis = now_millis;
-        state.completed_at_millis = Some(state.updated_at_millis);
-        state.progress = progress_snapshot;
-        drop(state);
-        self.persist_state(true);
-    }
-
-    fn cancel(&self) {
-        self.control.cancel();
-        self.set_status(StorageScanJobStatusKind::Cancelled, "cancelled");
-    }
-
-    fn pause(&self) {
-        self.control.pause();
-        self.set_status_preserving_phase(StorageScanJobStatusKind::Paused);
-    }
-
-    fn resume(&self) {
-        self.control.resume();
-        self.set_status_preserving_phase(StorageScanJobStatusKind::Running);
     }
 }
 
@@ -799,7 +762,9 @@ impl StorageScanJobManager {
                 *lock_or_recover(&job.handle) = Some(handle);
             }
             Err(error) => {
-                job.fail(format!("failed to spawn storage scan job: {error}"));
+                job.apply(ScanEvent::Fail(format!(
+                    "failed to spawn storage scan job: {error}"
+                )));
             }
         }
         job.response(false)
@@ -814,14 +779,14 @@ impl StorageScanJobManager {
 
     fn pause(&self, job_id: &str) -> Option<StorageScanJobResponse> {
         self.job(job_id).map(|job| {
-            job.pause();
+            job.apply(ScanEvent::Pause);
             job.response(false)
         })
     }
 
     fn resume(&self, job_id: &str) -> Option<StorageScanJobResponse> {
         self.job(job_id).map(|job| {
-            job.resume();
+            job.apply(ScanEvent::Resume);
             self.volume_condvar.notify_all();
             job.response(false)
         })
@@ -829,7 +794,7 @@ impl StorageScanJobManager {
 
     fn cancel(&self, job_id: &str) -> Option<StorageScanJobResponse> {
         self.job(job_id).map(|job| {
-            job.cancel();
+            job.apply(ScanEvent::Cancel);
             self.volume_condvar.notify_all();
             job.response(false)
         })
@@ -874,7 +839,6 @@ impl StorageScanJobManager {
             if job.control.is_cancelled() {
                 return false;
             }
-            job.set_status(StorageScanJobStatusKind::Queued, "queued");
             let (next_active, _) = self
                 .volume_condvar
                 .wait_timeout(active, STORAGE_SCAN_QUEUE_POLL)
@@ -898,14 +862,11 @@ fn storage_scan_jobs() -> &'static StorageScanJobManager {
 
 fn run_storage_scan_job(manager: &'static StorageScanJobManager, job: Arc<StorageScanJob>) {
     if !manager.acquire_volume_slot(&job) {
-        job.cancel();
+        job.apply(ScanEvent::Cancel);
         return;
     }
 
-    job.set_status(
-        StorageScanJobStatusKind::Running,
-        STORAGE_SCAN_PHASE_REPOSITORY_INVENTORY,
-    );
+    job.apply(ScanEvent::Work(STORAGE_SCAN_PHASE_REPOSITORY_INVENTORY));
     let result = std::panic::catch_unwind({
         let job = Arc::clone(&job);
         move || {
@@ -928,10 +889,7 @@ fn run_storage_scan_job(manager: &'static StorageScanJobManager, job: Arc<Storag
             if job.control.is_cancelled() {
                 return Err("cancelled".to_owned());
             }
-            job.set_status(
-                StorageScanJobStatusKind::Running,
-                STORAGE_SCAN_PHASE_FINALIZING,
-            );
+            job.apply(ScanEvent::Work(STORAGE_SCAN_PHASE_FINALIZING));
             finalize_storage_report_json(report)
         }
     });
@@ -941,14 +899,14 @@ fn run_storage_scan_job(manager: &'static StorageScanJobManager, job: Arc<Storag
     match result {
         Ok(Ok(json)) => {
             if job.control.is_cancelled() {
-                job.cancel();
+                job.apply(ScanEvent::Cancel);
             } else {
-                job.complete(json);
+                job.apply(ScanEvent::Finish(json));
             }
         }
-        Ok(Err(error)) if error == "cancelled" => job.cancel(),
-        Ok(Err(error)) => job.fail(error),
-        Err(_) => job.fail("storage scan job panicked".to_owned()),
+        Ok(Err(error)) if error == "cancelled" => job.apply(ScanEvent::Cancel),
+        Ok(Err(error)) => job.apply(ScanEvent::Fail(error)),
+        Err(_) => job.apply(ScanEvent::Fail("storage scan job panicked".to_owned())),
     }
 }
 
@@ -1018,4 +976,76 @@ pub fn storage_scan_resume_json(job_id: &str) -> Result<String, String> {
 
 pub fn storage_scan_result_json(job_id: &str) -> Result<String, String> {
     storage_scan_jobs().result(job_id)
+}
+
+#[test]
+fn scan_transition_matrix() {
+    use ScanEvent::*;
+    use StorageScanJobStatusKind::*;
+    let events = [
+        Work("scan"),
+        Pause,
+        Resume,
+        Cancel,
+        Finish(String::new()),
+        Fail(String::new()),
+    ];
+    let none = None;
+    for (from, expected) in [
+        (
+            Queued,
+            [
+                Some(Running),
+                Some(PausedQueued),
+                none,
+                Some(Cancelled),
+                none,
+                Some(Failed),
+            ],
+        ),
+        (
+            PausedQueued,
+            [
+                Some(Paused),
+                none,
+                Some(Queued),
+                Some(Cancelled),
+                none,
+                Some(Failed),
+            ],
+        ),
+        (
+            Running,
+            [
+                Some(Running),
+                Some(Paused),
+                none,
+                Some(Cancelled),
+                Some(Complete),
+                Some(Failed),
+            ],
+        ),
+        (
+            Paused,
+            [
+                Some(Paused),
+                none,
+                Some(Running),
+                Some(Cancelled),
+                Some(Complete),
+                Some(Failed),
+            ],
+        ),
+        (Complete, [none; 6]),
+        (Cancelled, [none; 6]),
+        (Failed, [none; 6]),
+    ] {
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(
+                from.next(event).ok(),
+                expected[index],
+                "{from:?}, event {index}"
+            );
+        }
+    }
 }

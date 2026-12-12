@@ -4,16 +4,16 @@ import Foundation
 // MARK: - Byte and rate formatters
 
 public func formatBytes(_ bytes: UInt64) -> String {
-    MonitorByteFormatters.binary.string(fromByteCount: Int64(bytes))
+    MonitorByteFormatters.binary.string(fromByteCount: Int64(clamping: bytes))
 }
 
 /// KB-granular adaptive variant for compact per-row/tile readouts.
 public func formatBytesCompact(_ bytes: UInt64) -> String {
-    MonitorByteFormatters.compact.string(fromByteCount: Int64(bytes))
+    MonitorByteFormatters.compact.string(fromByteCount: Int64(clamping: bytes))
 }
 
 func formatRate(_ bytesPerSecond: UInt64) -> String {
-    "\(MonitorByteFormatters.rate.string(fromByteCount: Int64(bytesPerSecond)))/s"
+    "\(MonitorByteFormatters.rate.string(fromByteCount: Int64(clamping: bytesPerSecond)))/s"
 }
 
 func formatTokenCount(_ tokens: UInt64) -> String {

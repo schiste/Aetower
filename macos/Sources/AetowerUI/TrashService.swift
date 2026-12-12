@@ -303,24 +303,6 @@ enum TrashService {
         let firstError: String?
     }
 
-    static func emptyHomeTrash() -> EmptyOutcome {
-        let fm = FileManager.default
-        let trash = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".Trash")
-        guard let entries = try? fm.contentsOfDirectory(
-            at: trash,
-            includingPropertiesForKeys: nil,
-            options: []
-        ) else {
-            return EmptyOutcome(
-                removed: 0,
-                missing: 0,
-                failed: 1,
-                firstError: "Home Trash is not readable."
-            )
-        }
-        return emptyTrashItems(entries)
-    }
-
     static func emptyTrashItems(_ urls: [URL]) -> EmptyOutcome {
         let fm = FileManager.default
         var removed = 0

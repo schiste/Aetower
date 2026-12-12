@@ -63,7 +63,7 @@ final class RepositoryCloudflareProviderTests: XCTestCase {
         )
 
         let status = await client.fetchStatus(
-            RepositoryCloudflareStatusRequest(link: link, token: "cf_test"),
+            RepositoryCloudflareStatusRequest(link: link, token: "  cf_test\n"),
             nowMillis: 123
         )
 
@@ -120,14 +120,16 @@ final class RepositoryCloudflareProviderTests: XCTestCase {
             }
         )
 
-        let status = await client.fetchStatus(
-            RepositoryCloudflareStatusRequest(link: link, token: nil),
-            nowMillis: 789
-        )
+        for token: String? in [nil, "", " \n "] {
+            let status = await client.fetchStatus(
+                RepositoryCloudflareStatusRequest(link: link, token: token),
+                nowMillis: 789
+            )
 
-        XCTAssertEqual(status.status, "auth_needed")
-        XCTAssertEqual(status.capturedAtMillis, 789)
-        XCTAssertTrue(status.warnings.first?.contains("API token") == true)
+            XCTAssertEqual(status.status, "auth_needed")
+            XCTAssertEqual(status.capturedAtMillis, 789)
+            XCTAssertTrue(status.warnings.first?.contains("API token") == true)
+        }
     }
 
     private static func mockResponse(for request: URLRequest) throws -> (Data, HTTPURLResponse) {

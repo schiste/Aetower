@@ -12,6 +12,7 @@ public final class FleetService {
     private var browser: NWBrowser?
     private var listener: NWListener?
     private weak var state: AppState?
+    private var incoming: [ObjectIdentifier: NWConnection] = [:]
     private var pollTimer: Timer?
     private var discoveredEndpoints: [String: NWEndpoint] = [:]
     /// Active poll connections keyed by peer ID. Each tick cancels the
@@ -53,14 +54,27 @@ public final class FleetService {
         guard listener == nil else { return }
         self.state = state
         startAdvertising(state: state)
+        guard let listener else { return }
         startBrowsing()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pollPeers() }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self, weak listener] timer in
+            guard let self, let listener else {
+                timer.invalidate()
+                return
+            }
+            Task { @MainActor in
+                guard self.listener === listener else { return }
+                self.pollPeers()
+            }
         }
     }
 
     public func stop() {
         isEnabled = false
+        state = nil
+        for connection in incoming.values {
+            connection.cancel()
+        }
+        incoming.removeAll()
         listener?.cancel()
         listener = nil
         browser?.cancel()
@@ -70,6 +84,7 @@ public final class FleetService {
         // Cancel every in-flight poll connection so they don't outlive
         // the service and write to deallocated state.
         for connection in activeConnections.values {
+            connection.stateUpdateHandler = nil
             connection.cancel()
         }
         activeConnections.removeAll()
@@ -83,39 +98,59 @@ public final class FleetService {
         do {
             let listener = try NWListener(using: .tcp)
             listener.service = NWListener.Service(type: Self.serviceType)
-            listener.newConnectionHandler = { [weak self, weak state] connection in
+            listener.newConnectionHandler = { [weak self, weak state, weak listener] connection in
                 Task { @MainActor in
-                    self?.handleIncoming(connection, state: state)
+                    guard let self, let listener, self.listener === listener else {
+                        connection.cancel()
+                        return
+                    }
+                    self.handleIncoming(connection, state: state)
                 }
             }
             // Only set isEnabled after the listener confirms it is
             // ready. Previously isEnabled was set before this call,
             // so the UI showed "On" even when the listener failed.
-            listener.stateUpdateHandler = { [weak self] listenerState in
+            listener.stateUpdateHandler = { [weak self, weak listener] listenerState in
                 Task { @MainActor in
-                    if case .ready = listenerState {
-                        self?.isEnabled = true
+                    guard let self, let listener, self.listener === listener else { return }
+                    switch listenerState {
+                    case .ready: self.isEnabled = true
+                    case .failed, .cancelled: self.stop()
+                    default: break
                     }
                 }
             }
             listener.start(queue: .main)
             self.listener = listener
         } catch {
-            // Listener allocation failed (port conflict, entitlement).
-            // isEnabled stays false so the UI shows the real state.
+            stop()
         }
     }
 
     private func handleIncoming(_ connection: NWConnection, state: AppState?) {
+        let id = ObjectIdentifier(connection)
+        incoming[id] = connection
+        // Bound the lifetime of peers that never send or finish reading.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak connection] in
+            guard let self, let connection, self.incoming[id] === connection else { return }
+            self.incoming.removeValue(forKey: id)
+            connection.cancel()
+        }
         connection.start(queue: .main)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak state] _, _, _, _ in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self, weak state] data, _, _, error in
             Task { @MainActor in
-                guard let state else { connection.cancel(); return }
+                guard let self, self.incoming[id] === connection else { return }
+                guard let state, data != nil, error == nil else {
+                    self.incoming.removeValue(forKey: id)
+                    connection.cancel()
+                    return
+                }
                 let json = state.exportSnapshotJSON()
                 let data = Data(json.utf8)
                 let header = "HTTP/1.1 200 OK\r\nContent-Length: \(data.count)\r\nContent-Type: application/json\r\n\r\n"
-                connection.send(content: Data(header.utf8) + data, completion: .contentProcessed { _ in
+                connection.send(content: Data(header.utf8) + data, completion: .contentProcessed { [weak self] _ in
                     connection.cancel()
+                    Task { @MainActor in self?.incoming.removeValue(forKey: id) }
                 })
             }
         }
@@ -125,11 +160,18 @@ public final class FleetService {
 
     private func startBrowsing() {
         let browser = NWBrowser(for: .bonjour(type: Self.serviceType, domain: nil), using: .tcp)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { @MainActor in self?.updatePeers(from: results) }
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            Task { @MainActor in
+                guard let self, let browser, self.browser === browser else { return }
+                self.updatePeers(from: results)
+            }
         }
         browser.start(queue: .main)
         self.browser = browser
+    }
+
+    static func indexPeers(_ peers: [FleetPeer]) -> [String: FleetPeer] {
+        Dictionary(peers.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func updatePeers(from results: Set<NWBrowser.Result>) {
@@ -139,7 +181,10 @@ public final class FleetService {
         // departed peers are pruned (previously the dictionary only
         // grew and never shrank).
         var freshEndpoints: [String: NWEndpoint] = [:]
+        let previous = Self.indexPeers(peers)
         var updated: [FleetPeer] = []
+        freshEndpoints.reserveCapacity(results.count)
+        updated.reserveCapacity(results.count)
 
         for result in results {
             guard case let .service(name, _, _, _) = result.endpoint else { continue }
@@ -147,7 +192,7 @@ public final class FleetService {
 
             freshEndpoints[name] = result.endpoint
 
-            if var existing = peers.first(where: { $0.id == name }) {
+            if var existing = previous[name] {
                 existing.isLocal = isLocal
                 if isLocal { syncLocalPeerMetrics(&existing) }
                 updated.append(existing)
@@ -192,17 +237,21 @@ public final class FleetService {
 
             let connection = NWConnection(to: endpoint, using: .tcp)
             activeConnections[peerId] = connection
-            connection.start(queue: .main)
             connection.stateUpdateHandler = { [weak self] connState in
                 switch connState {
                 case .ready:
                     let request = Data("GET / HTTP/1.0\r\nHost: local\r\n\r\n".utf8)
                     connection.send(content: request, completion: .contentProcessed { _ in
                         connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) { data, _, _, _ in
-                            connection.cancel()
-                            guard let data, let body = Self.extractHTTPBody(data) else { return }
                             Task { @MainActor in
-                                self?.applyRemoteSnapshot(body, forPeerId: peerId)
+                                defer {
+                                    connection.stateUpdateHandler = nil
+                                    connection.cancel()
+                                }
+                                guard let self, self.activeConnections[peerId] === connection else { return }
+                                self.activeConnections.removeValue(forKey: peerId)
+                                guard let data, let body = Self.extractHTTPBody(data) else { return }
+                                self.applyRemoteSnapshot(body, forPeerId: peerId)
                             }
                         }
                     })
@@ -219,6 +268,7 @@ public final class FleetService {
                     break
                 }
             }
+            connection.start(queue: .main)
         }
     }
 
@@ -245,31 +295,59 @@ public final class FleetService {
         isAdhoc || classification == "unsigned"
     }
 
-    private func applyRemoteSnapshot(_ data: Data, forPeerId peerId: String) {
-        guard let index = peers.firstIndex(where: { $0.id == peerId }) else { return }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        let host = json["host"] as? [String: Any] ?? [:]
-        let entities = json["entities"] as? [[String: Any]] ?? []
-        peers[index].cpuPercent = (host["cpu_percent"] as? NSNumber)?.floatValue ?? 0
-        peers[index].entityCount = entities.count
-        if let first = entities.first, let friction = first["friction"] as? [String: Any] {
-            peers[index].friction = (friction["total_score"] as? NSNumber)?.floatValue ?? 0
+    struct RemoteMetrics: Decodable {
+        let cpuPercent: Float
+        let entityCount: Int
+        let friction: Float
+        let unsignedCount: Int
+
+        private enum Keys: CodingKey { case host, entities }
+        private struct Host: Decodable { let cpuPercent: Float }
+        private struct Score: Decodable { let totalScore: Float? }
+        private struct Entity: Decodable {
+            let friction: Score?
+            let signingClassification: String?
+            let isAdhoc: Bool?
         }
-        // The peer serves its full snapshot, so each entity already carries its
-        // signing verdict — count the flagged ones with no extra round trip.
-        peers[index].unsignedCount = entities.filter { entity in
-            let classification = entity["signing_classification"] as? String ?? "unknown"
-            let isAdhoc = (entity["is_adhoc"] as? NSNumber)?.boolValue ?? false
-            return Self.isUnsigned(classification: classification, isAdhoc: isAdhoc)
-        }.count
-        peers[index].lastSeen = .now
-        activeConnections.removeValue(forKey: peerId)
+
+        init(from decoder: Decoder) throws {
+            let root = try decoder.container(keyedBy: Keys.self)
+            cpuPercent = try root.decode(Host.self, forKey: .host).cpuPercent
+            var entities = try root.nestedUnkeyedContainer(forKey: .entities)
+            var firstScore: Float = 0
+            var unsigned = 0
+            while !entities.isAtEnd {
+                let entity = try entities.decode(Entity.self)
+                if entities.currentIndex == 1 { firstScore = entity.friction?.totalScore ?? 0 }
+                if FleetService.isUnsigned(
+                    classification: entity.signingClassification ?? "unknown",
+                    isAdhoc: entity.isAdhoc ?? false
+                ) { unsigned += 1 }
+            }
+            entityCount = entities.currentIndex
+            friction = firstScore
+            unsignedCount = unsigned
+        }
     }
 
-    nonisolated private static func extractHTTPBody(_ data: Data) -> Data? {
-        guard let string = String(data: data, encoding: .utf8),
-              let range = string.range(of: "\r\n\r\n") else { return nil }
-        let bodyStart = string.distance(from: string.startIndex, to: range.upperBound)
-        return data.dropFirst(bodyStart) as Data
+    nonisolated static func decodeMetrics(_ data: Data) throws -> RemoteMetrics {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(RemoteMetrics.self, from: data)
+    }
+
+    private func applyRemoteSnapshot(_ data: Data, forPeerId peerId: String) {
+        guard let index = peers.firstIndex(where: { $0.id == peerId }),
+              let metrics = try? Self.decodeMetrics(data) else { return }
+        peers[index].cpuPercent = metrics.cpuPercent
+        peers[index].entityCount = metrics.entityCount
+        peers[index].friction = metrics.friction
+        peers[index].unsignedCount = metrics.unsignedCount
+        peers[index].lastSeen = .now
+    }
+
+    nonisolated static func extractHTTPBody(_ data: Data) -> Data? {
+        guard let range = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        return data[range.upperBound...]
     }
 }

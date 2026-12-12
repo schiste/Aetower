@@ -55,6 +55,21 @@ final class SnapshotSliceTests: XCTestCase {
         )
     }
 
+    func testTimelineGenerationTracksMiddleEditsAndClear() {
+        let state = makeState()
+        var events = ["first", "middle", "last"].map { timelineEvent(id: $0) }
+        state.publishSnapshotSlices(snapshot(sequence: 1, timeline: events))
+        let initial = state.timelineGeneration
+        state.publishSnapshotSlices(snapshot(sequence: 2, timeline: events))
+        XCTAssertEqual(state.timelineGeneration, initial)
+        events[1].title = "revised"
+        state.publishSnapshotSlices(snapshot(sequence: 3, timeline: events))
+        XCTAssertEqual(state.timelineGeneration, initial + 1)
+        state.publishSnapshotSlices(snapshot(sequence: 4))
+        XCTAssertEqual(state.timelineGeneration, initial + 2)
+        XCTAssertTrue(state.timelineState.isEmpty)
+    }
+
     func testUnchangedTimelineIsNotRepublished() {
         let state = makeState()
         let events = [timelineEvent(id: "a")]

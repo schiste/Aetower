@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-private let defaultClaudeMdDelegationMaxBytes: UInt64 = 1_024
-
 private enum RepositoryMode: String, CaseIterable, Identifiable {
     case overview
     case attention
@@ -863,17 +861,6 @@ public struct RepositoryView: View {
         repositoryScanRoots.contains { !SettingsStore.repositoryRootExists($0) }
             ? AetowerDesign.Status.warning
             : AetowerDesign.Status.ready
-    }
-
-    private var repositoryRootsHelp: String {
-        let missingRoots = repositoryScanRoots.filter { !SettingsStore.repositoryRootExists($0) }
-        let visibleRoots = repositoryScanRoots.prefix(5).joined(separator: ", ")
-        let remainingCount = repositoryScanRoots.count - min(repositoryScanRoots.count, 5)
-        let suffix = remainingCount > 0 ? ", +\(remainingCount) more" : ""
-        if missingRoots.isEmpty {
-            return "Repository inventory roots: \(visibleRoots)\(suffix)."
-        }
-        return "Repository inventory roots: \(visibleRoots)\(suffix). Missing: \(missingRoots.joined(separator: ", "))."
     }
 
     @ViewBuilder
@@ -3741,19 +3728,6 @@ public struct RepositoryView: View {
         return repositoryInventoryIsIncomplete(report) ? "\(count)+" : "\(count)"
     }
 
-    private var repositoryCountHelp: String {
-        guard let report = state.storageHygieneReport else {
-            return state.storageHygieneIsLoading
-                ? "Repository inventory is currently scanning."
-                : "Repository inventory has not been scanned yet."
-        }
-        let count = repositorySummaries(from: report).count
-        if repositoryInventoryIsIncomplete(report) {
-            return "\(count) found, scan incomplete. \(repositoryInventoryPartialRootsDetail(report))"
-        }
-        return "\(count) repositories found."
-    }
-
     private var artifactBytesLabel: String {
         guard let report = state.storageHygieneReport else { return "0 MB" }
         return formatBytes(totalArtifactBytes(repositorySummaries(from: report)))
@@ -3763,15 +3737,6 @@ public struct RepositoryView: View {
         guard let report = state.storageHygieneReport else { return "0" }
         let count = repositorySummaries(from: report).filter(\.requiresAttention).count
         return repositoryInventoryIsIncomplete(report) ? "\(count)+" : "\(count)"
-    }
-
-    private var attentionCountHelp: String {
-        guard let report = state.storageHygieneReport else { return "No repository attention scan has run yet." }
-        let count = repositorySummaries(from: report).filter(\.requiresAttention).count
-        if repositoryInventoryIsIncomplete(report) {
-            return "\(count) attention item\(count == 1 ? "" : "s") found, scan incomplete. Additional repositories may need attention."
-        }
-        return "\(count) attention item\(count == 1 ? "" : "s") found."
     }
 
     private var repositoryBadgeTone: Color {
@@ -4367,22 +4332,6 @@ public struct RepositoryView: View {
         return bytes > repository.claudeMdDelegationMaxBytes
     }
 
-    private func claudeDelegationLabel(_ repository: RepositorySummary) -> String {
-        if repository.claudeMdDelegatesToAgentsMd { return "Claude -> Agents" }
-        if claudeMdOversized(repository) { return "Claude too large" }
-        return "Claude not delegated"
-    }
-
-    private func qualityOverviewLabel(_ repository: RepositorySummary) -> String {
-        if repository.agentGuidanceIssueCount > 0 {
-            return agentGuidanceShortLabel(repository)
-        }
-        if repository.qualityIssueCount == 0 { return "Ok" }
-        if !repository.hasAgentsMd { return "No AGENTS" }
-        if !repository.hasClaudeMd { return "No CLAUDE" }
-        return claudeDelegationLabel(repository)
-    }
-
     private func agentReadinessLabel(_ repository: RepositorySummary) -> String {
         switch repository.agentReadinessStatus {
         case "ready":
@@ -4496,19 +4445,6 @@ public struct RepositoryView: View {
         }
     }
 
-    private func agentGuidanceShortLabel(_ repository: RepositorySummary) -> String {
-        switch repository.agentGuidanceStatus {
-        case "error":
-            return "\(repository.agentGuidanceIssueCount) error\(repository.agentGuidanceIssueCount == 1 ? "" : "s")"
-        case "warning":
-            return "\(repository.agentGuidanceIssueCount) warning\(repository.agentGuidanceIssueCount == 1 ? "" : "s")"
-        case "ok":
-            return "Ok"
-        default:
-            return "Unknown"
-        }
-    }
-
     private func agentGuidanceTitle(_ repository: RepositorySummary) -> String {
         switch repository.agentReadinessStatus {
         case "ready":
@@ -4560,14 +4496,6 @@ public struct RepositoryView: View {
         if repository.gitDirtyStatus == "timeout" { return "Slow status" }
         if repository.gitDetachedHead { return "Detached" }
         return repository.gitBranch ?? "No branch"
-    }
-
-    private func gitOverviewTone(_ repository: RepositorySummary) -> Color {
-        if repository.cloneGroupCount > 1 { return AetowerDesign.Status.warning }
-        if repository.gitDirtyStatus == "dirty" { return AetowerDesign.Tone.energy }
-        if repository.gitDirtyStatus == "timeout" { return AetowerDesign.Status.warning }
-        if repository.gitDetachedHead { return AetowerDesign.Status.warning }
-        return AetowerDesign.Status.ready
     }
 
     private func gitDetail(_ repository: RepositorySummary) -> String {

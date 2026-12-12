@@ -1162,13 +1162,11 @@ pub(super) enum StorageDuplicateDetectorKind {
     BinarySimilarity,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum StorageDuplicateActionability {
     CleanableExact,
     ReviewOnly,
-    Informational,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

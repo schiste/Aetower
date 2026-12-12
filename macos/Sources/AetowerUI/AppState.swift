@@ -205,21 +205,6 @@ private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
     }
 
     @MainActor
-    func publishCacheHit(_ cache: StorageHygieneReportCacheHit) {
-        state?.publishStorageHygieneCacheHit(cache)
-    }
-
-    @MainActor
-    func publishCacheStale(reason: String) {
-        state?.publishStorageHygieneCacheStale(reason: reason)
-    }
-
-    @MainActor
-    func publishVerificationStarted() {
-        state?.publishStorageHygieneVerificationStarted()
-    }
-
-    @MainActor
     func publishInventoryVerification(
         _ inventory: RepositoryInventoryReportModel,
         signalOnly: Bool = false
@@ -278,29 +263,10 @@ private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
     }
 
     @MainActor
-    func publishVerificationFinished(message: String?) {
-        state?.publishStorageHygieneVerificationFinished(message: message)
-    }
-
-    @MainActor
     func publishPrepared(_ prepared: PreparedStorageHygieneResult) {
         state?.publishPreparedStorageHygieneResult(prepared)
     }
 
-    @MainActor
-    func startScan(
-        roots: [String],
-        maxDepth: UInt32,
-        limit: UInt32,
-        mode: String
-    ) {
-        state?.startStorageScanJob(
-            roots: roots,
-            maxDepth: maxDepth,
-            limit: limit,
-            mode: mode
-        )
-    }
 }
 
 private final class RepositoryDetailMainActorPublisher: @unchecked Sendable {
@@ -429,6 +395,7 @@ public final class AppState {
     public private(set) var hostState: HostSnapshot
     public private(set) var hostTrendState: HostTrend
     public private(set) var entitiesState: [EntitySnapshot] = []
+    private(set) var timelineGeneration: UInt64 = 0
     public private(set) var timelineState: [TimelineEvent] = []
     public private(set) var capabilitiesState: [CapabilitySnapshot] = []
     public private(set) var agentContextState = AgentContextSlice()
@@ -672,7 +639,6 @@ public final class AppState {
     @ObservationIgnored private var lastStorageOwnershipRefreshMillis: UInt64 = 0
     @ObservationIgnored fileprivate var storageOwnershipRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var lastStorageEstimateRefreshMillis: UInt64 = 0
-    @ObservationIgnored private var lastStorageEstimateDecisionMillis: UInt64 = 0
     @ObservationIgnored private var ticksSinceFullSnapshot = 0
     @ObservationIgnored private let fullSnapshotFloorTicks = 5
     var processActionPreviewReports: [String: ProcessActionReportModel] {
@@ -2260,8 +2226,6 @@ public final class AppState {
     }
 
     private static let storageEstimateQuietMillis: UInt64 = 45_000
-    private static let storageEstimateRefreshCooldownMillis: UInt64 = 120_000
-    private static let storageCacheReverifyIntervalMillis: UInt64 = 6 * 60 * 60 * 1000
     private static let storageSituationLiveRefreshIntervalNanos: UInt64 = 10_000_000_000
     private static let storageSituationMaintenanceInitialDelayNanos: UInt64 = 5_000_000_000
     private static let storageSituationBacklogNormalRetryNanos: UInt64 = 30_000_000_000
@@ -2271,99 +2235,6 @@ public final class AppState {
     private static let storageBacklogDecisionDiagnosticCooldownMillis: UInt64 = 120_000
     private static let storageVolumeCapacityRefreshInterval: TimeInterval = 5
 
-    @discardableResult
-    private func startStorageRefreshForDirtyDisplayedReportIfNeeded(
-        _ report: StorageHygieneReportModel,
-        trigger: String
-    ) -> Bool {
-        guard !storageHygieneIsLoading,
-              !storageHygieneIsVerifyingCache,
-              storageScanJob == nil
-        else {
-            return false
-        }
-
-        let summary = StorageRootChangeJournal.summary(sampleLimit: 4)
-        guard summary.hasChanges, let lastChange = summary.lastChangeMillis else { return false }
-        guard lastChange > report.capturedAtMillis else { return false }
-
-        let nowMillis = UInt64(Date().timeIntervalSince1970 * 1000)
-        guard nowMillis >= lastChange + Self.storageEstimateQuietMillis else {
-            updateStorageEstimateStatus(report: report)
-            return false
-        }
-        guard nowMillis >= lastStorageEstimateDecisionMillis + Self.storageEstimateRefreshCooldownMillis else {
-            updateStorageEstimateStatus(report: report)
-            return false
-        }
-
-        lastStorageEstimateDecisionMillis = nowMillis
-        let dirtyClassification = Self.storageDirtyRefreshClassification(summary)
-        let mode = "fast_changed_only"
-        let maxDepth: UInt32 = 5
-        recordLocalDiagnosticsEvent(
-            level: .info,
-            subsystem: .ui,
-            eventType: "storage-estimate-refresh-started",
-            message: "Started changed-only storage refresh because cached data is stale.",
-            fields: [
-                DiagnosticsField(key: "trigger", value: trigger),
-                DiagnosticsField(key: "dirty_path_count", value: String(summary.dirtyPathCount)),
-                DiagnosticsField(key: "dirty_classification", value: dirtyClassification),
-                DiagnosticsField(key: "root_count", value: String(report.roots.count)),
-                DiagnosticsField(key: "mode", value: mode),
-                DiagnosticsField(key: "auto_deep_scan_enabled", value: "false"),
-                DiagnosticsField(key: "sample_paths", value: summary.samplePaths.joined(separator: " | ")),
-            ]
-        )
-        startStorageScanJob(
-            roots: report.roots,
-            maxDepth: maxDepth,
-            limit: 200,
-            mode: mode
-        )
-        return true
-    }
-
-    private func startStorageRefreshForDisplayedCacheIfNeeded(
-        _ display: StorageHygieneReportCacheDisplayHit,
-        requestedRoots: [String],
-        trigger: String
-    ) {
-        if startStorageRefreshForDirtyDisplayedReportIfNeeded(display.cache.report, trigger: trigger) {
-            return
-        }
-
-        let nowMillis = UInt64(Date().timeIntervalSince1970 * 1000)
-        let cacheAge = nowMillis &- display.cache.savedAtMillis
-        guard display.isStale || cacheAge >= Self.storageCacheReverifyIntervalMillis else { return }
-
-        let mode = "fast_changed_only"
-        let scanRoots = requestedRoots.isEmpty ? [] : requestedRoots
-        recordLocalDiagnosticsEvent(
-            level: .info,
-            subsystem: .ui,
-            eventType: display.isStale
-                ? "storage-cache-stale-refresh-started"
-                : "storage-cache-periodic-refresh-started",
-            message: display.isStale
-                ? "Started storage refresh because the displayed startup cache is stale."
-                : "Started periodic storage refresh after painting the startup cache.",
-            fields: [
-                DiagnosticsField(key: "trigger", value: trigger),
-                DiagnosticsField(key: "cache_age_millis", value: String(cacheAge)),
-                DiagnosticsField(key: "mode", value: mode),
-                DiagnosticsField(key: "stale_reason", value: display.staleReason ?? ""),
-            ]
-        )
-        startStorageScanJob(
-            roots: scanRoots,
-            maxDepth: 5,
-            limit: 200,
-            mode: mode
-        )
-    }
-
     /// Low-impact storage freshness loop. FSEvents only marks roots dirty; this
     /// keeps the displayed status honest without launching a storage report.
     /// Complete, fast, and forensic report scans are explicit operator actions
@@ -2371,23 +2242,6 @@ public final class AppState {
     private func refreshStorageEstimateIfQuiescent() {
         guard let report = storageHygieneReport else { return }
         updateStorageEstimateStatus(report: report)
-    }
-
-    private static func storageDirtyRefreshClassification(_ summary: StorageDirtyPathSummary) -> String {
-        if summary.dirtyPathCount == 0 {
-            return "clean"
-        }
-        let lowercasedSamples = summary.samplePaths.map { $0.lowercased() }
-        if lowercasedSamples.contains(where: { $0.contains("/.git/") }) {
-            return "repository_metadata"
-        }
-        if lowercasedSamples.contains(where: { $0.contains("/library/caches/") }) {
-            return "cache_churn"
-        }
-        if summary.dirtyPathCount >= 128 {
-            return "broad_changed_only"
-        }
-        return "focused_changed_only"
     }
 
     private func updateStorageEstimateStatus(report: StorageHygieneReportModel? = nil) {
@@ -4858,26 +4712,6 @@ public final class AppState {
         )
     }
 
-    fileprivate func publishStorageHygieneVerificationStarted() {
-        guard !Task.isCancelled else { return }
-        storageHygieneIsLoading = false
-        storageHygieneIsVerifyingCache = true
-        storageHygieneError = nil
-        repositoryInventoryRefreshState = RepositoryInventoryRefreshState(
-            phase: .scanningForNewRepositories,
-            checkedRepositoryCount: storageHygieneReport?.repositoryInventory.count ?? 0,
-            changedRepositoryCount: 0,
-            missingRepositoryCount: 0,
-            sampleRoots: []
-        )
-        recordLocalDiagnosticsEvent(
-            level: .info,
-            subsystem: .ui,
-            eventType: "storage-hygiene-cache-verification-started",
-            message: "Started lightweight repository inventory verification."
-        )
-    }
-
     fileprivate func publishRepositoryInventoryRefreshState(_ refreshState: RepositoryInventoryRefreshState?) {
         guard !Task.isCancelled else { return }
         repositoryInventoryRefreshState = refreshState
@@ -5013,29 +4847,6 @@ public final class AppState {
                 ),
             ]
         )
-    }
-
-    fileprivate func publishStorageHygieneVerificationFinished(message: String?) {
-        guard !Task.isCancelled else { return }
-        storageHygieneIsLoading = false
-        storageHygieneIsVerifyingCache = false
-        storageHygieneTask = nil
-        repositoryInventoryRefreshState = nil
-        if let message, storageHygieneReport != nil {
-            recordLocalDiagnosticsEvent(
-                level: .warn,
-                subsystem: .ui,
-                eventType: "storage-hygiene-cache-verification-failed",
-                message: message
-            )
-        } else if let message {
-            recordLocalDiagnosticsEvent(
-                level: .info,
-                subsystem: .ui,
-                eventType: "storage-hygiene-cache-miss",
-                message: message
-            )
-        }
     }
 
     func publishStorageScanJob(_ job: StorageScanJobResponseModel) {
@@ -6286,6 +6097,7 @@ public final class AppState {
         }
         if timelineState != snapshot.timeline {
             timelineState = snapshot.timeline
+            timelineGeneration &+= 1
         }
         if capabilitiesState != snapshot.capabilities {
             capabilitiesState = snapshot.capabilities

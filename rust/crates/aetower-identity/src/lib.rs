@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
-use aetower_collector::{RawProcessSample, index_processes};
-use aetower_model::EntityKind;
+use aetower_model::{EntityKind, RawProcessSample, index_processes};
 
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
 

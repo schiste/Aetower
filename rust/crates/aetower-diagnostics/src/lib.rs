@@ -1,3 +1,4 @@
+use aetower_time::now_millis;
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{self, File, OpenOptions},
@@ -197,7 +198,8 @@ struct PersistedDiagnostics {
     path: PathBuf,
     compact_at: usize,
     state: Arc<Mutex<PersistedDiagnosticsState>>,
-    command_tx: mpsc::Sender<PersistCommand>,
+    command_tx: mpsc::SyncSender<PersistCommand>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 #[derive(Debug, Default)]
@@ -209,6 +211,7 @@ struct PersistedDiagnosticsState {
 
 #[derive(Debug)]
 enum PersistCommand {
+    Shutdown,
     Append(String),
     Flush(mpsc::Sender<io::Result<()>>),
     Clear(mpsc::Sender<io::Result<()>>),
@@ -498,15 +501,14 @@ impl PersistedDiagnostics {
             last_error: None,
         }));
 
+        let (command_tx, worker) =
+            spawn_persistence_worker(path.to_path_buf(), max_events, Arc::clone(&state));
         let mut persistence = Self {
             path: path.to_path_buf(),
             compact_at: max_events.saturating_add((max_events / 4).max(1)),
             state: Arc::clone(&state),
-            command_tx: spawn_persistence_worker(
-                path.to_path_buf(),
-                max_events,
-                Arc::clone(&state),
-            ),
+            command_tx,
+            worker: Some(worker),
         };
         if needs_rewrite {
             persistence.rewrite_from_events(&retained)?;
@@ -522,15 +524,15 @@ impl PersistedDiagnostics {
         if !should_persist_event(event) {
             return;
         }
-        match self.try_append(event) {
-            Ok(()) => {
-                let mut state = self.state.lock();
-                state.pending_writes = state.pending_writes.saturating_add(1);
-                state.last_error = None;
-            }
-            Err(error) => {
-                self.state.lock().last_error = Some(error.to_string());
-            }
+        // A bounded send can block. Release the worker's lock before sending.
+        {
+            let mut state = self.state.lock();
+            state.pending_writes = state.pending_writes.saturating_add(1);
+        }
+        if let Err(error) = self.try_append(event) {
+            let mut state = self.state.lock();
+            state.pending_writes = state.pending_writes.saturating_sub(1);
+            state.last_error = Some(error.to_string());
         }
     }
 
@@ -620,16 +622,31 @@ impl PersistedDiagnostics {
     }
 }
 
+impl Drop for PersistedDiagnostics {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            // FIFO shutdown drains accepted writes before the last owner returns.
+            if self.command_tx.send(PersistCommand::Shutdown).is_err() {
+                eprintln!("diagnostics worker disconnected before shutdown");
+            }
+            if worker.join().is_err() {
+                eprintln!("diagnostics worker panicked");
+            }
+        }
+    }
+}
+
 fn spawn_persistence_worker(
     path: PathBuf,
     max_events: usize,
     state: Arc<Mutex<PersistedDiagnosticsState>>,
-) -> mpsc::Sender<PersistCommand> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
+) -> (mpsc::SyncSender<PersistCommand>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::sync_channel(max_events.clamp(1, 1024));
+    let worker = thread::spawn(move || {
         let compact_at = max_events.saturating_add((max_events / 4).max(1));
         while let Ok(command) = rx.recv() {
             match command {
+                PersistCommand::Shutdown => break,
                 PersistCommand::Append(line) => {
                     let result = OpenOptions::new()
                         .create(true)
@@ -680,7 +697,7 @@ fn spawn_persistence_worker(
             }
         }
     });
-    tx
+    (tx, worker)
 }
 
 fn diagnostics_event_matches(
@@ -893,13 +910,6 @@ fn should_persist_event(event: &DiagnosticsEvent) -> bool {
     }
 }
 
-fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,6 +950,30 @@ mod tests {
         assert_eq!(events[0].message, "third");
         assert_eq!(events[1].message, "second");
         assert_eq!(store.overview().dropped_events, 1);
+    }
+
+    #[test]
+    fn final_owner_drains_queued_writes() {
+        let path =
+            std::env::temp_dir().join(format!("aetower-drain-{}.ndjson", std::process::id()));
+        let store = DiagnosticsStore::with_persistence(2, &path, 4).expect("store");
+        let last = store.clone();
+        drop(store);
+        for idx in 0..32 {
+            last.emit(
+                DiagnosticsEvent::builder(
+                    DiagnosticsLevel::Warn,
+                    DiagnosticsSubsystem::Engine,
+                    "drain",
+                    format!("event-{idx}"),
+                )
+                .build(),
+            );
+        }
+        drop(last);
+        let data = std::fs::read_to_string(&path).unwrap();
+        assert!(data.lines().last().unwrap().contains("event-31"));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

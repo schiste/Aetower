@@ -12,7 +12,6 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "aetower-attribution"
 version = "0.1.0"
 dependencies = [
- "aetower-collector",
  "aetower-identity",
  "aetower-model",
 ]
@@ -82,6 +81,7 @@ dependencies = [
 name = "aetower-diagnostics"
 version = "0.1.0"
 dependencies = [
+ "aetower-time",
  "parking_lot",
  "serde",
  "serde_json",
@@ -120,6 +120,7 @@ name = "aetower-helper"
 version = "0.1.0"
 dependencies = [
  "aetower-sensors",
+ "aetower-time",
  "anyhow",
  "serde",
  "serde_json",
@@ -136,7 +137,6 @@ dependencies = [
 name = "aetower-identity"
 version = "0.1.0"
 dependencies = [
- "aetower-collector",
  "aetower-model",
 ]
 
