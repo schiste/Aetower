@@ -74,6 +74,29 @@ final class RepositoryGitHubProviderTests: XCTestCase {
         XCTAssertTrue(status.warnings.isEmpty)
     }
 
+    func testStatusRequestsOverlap() async throws {
+        actor Starts {
+            var times: [ContinuousClock.Instant] = []
+            func record() { times.append(.now) }
+        }
+        let starts = Starts()
+        let client = RepositoryGitHubProviderClient(transport: { request in
+            if request.url?.path != "/repos/owner/repo" {
+                await starts.record()
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return try Self.mockResponse(for: request)
+        })
+        _ = await client.fetchStatus(RepositoryGitHubStatusRequest(
+            owner: "owner", repo: "repo", currentBranch: "main", currentHead: "abc123", token: nil
+        ))
+        let times = await starts.times
+        XCTAssertEqual(times.count, 4)
+        let first = try XCTUnwrap(times.first)
+        let last = try XCTUnwrap(times.last)
+        XCTAssertLessThanOrEqual(first.duration(to: last), .milliseconds(15))
+    }
+
     func testGitHubProviderClientReportsAuthNeededWhenRepositoryIsHidden() async throws {
         let client = RepositoryGitHubProviderClient(
             baseURL: try XCTUnwrap(URL(string: "https://api.github.test")),
