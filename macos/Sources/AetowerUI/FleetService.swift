@@ -245,31 +245,60 @@ public final class FleetService {
         isAdhoc || classification == "unsigned"
     }
 
-    private func applyRemoteSnapshot(_ data: Data, forPeerId peerId: String) {
-        guard let index = peers.firstIndex(where: { $0.id == peerId }) else { return }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        let host = json["host"] as? [String: Any] ?? [:]
-        let entities = json["entities"] as? [[String: Any]] ?? []
-        peers[index].cpuPercent = (host["cpu_percent"] as? NSNumber)?.floatValue ?? 0
-        peers[index].entityCount = entities.count
-        if let first = entities.first, let friction = first["friction"] as? [String: Any] {
-            peers[index].friction = (friction["total_score"] as? NSNumber)?.floatValue ?? 0
+    struct RemoteMetrics: Decodable {
+        let cpuPercent: Float
+        let entityCount: Int
+        let friction: Float
+        let unsignedCount: Int
+
+        private enum Keys: CodingKey { case host, entities }
+        private struct Host: Decodable { let cpuPercent: Float }
+        private struct Score: Decodable { let totalScore: Float? }
+        private struct Entity: Decodable {
+            let friction: Score?
+            let signingClassification: String?
+            let isAdhoc: Bool?
         }
-        // The peer serves its full snapshot, so each entity already carries its
-        // signing verdict — count the flagged ones with no extra round trip.
-        peers[index].unsignedCount = entities.filter { entity in
-            let classification = entity["signing_classification"] as? String ?? "unknown"
-            let isAdhoc = (entity["is_adhoc"] as? NSNumber)?.boolValue ?? false
-            return Self.isUnsigned(classification: classification, isAdhoc: isAdhoc)
-        }.count
+
+        init(from decoder: Decoder) throws {
+            let root = try decoder.container(keyedBy: Keys.self)
+            cpuPercent = try root.decode(Host.self, forKey: .host).cpuPercent
+            var entities = try root.nestedUnkeyedContainer(forKey: .entities)
+            var firstScore: Float = 0
+            var unsigned = 0
+            while !entities.isAtEnd {
+                let entity = try entities.decode(Entity.self)
+                if entities.currentIndex == 1 { firstScore = entity.friction?.totalScore ?? 0 }
+                if FleetService.isUnsigned(
+                    classification: entity.signingClassification ?? "unknown",
+                    isAdhoc: entity.isAdhoc ?? false
+                ) { unsigned += 1 }
+            }
+            entityCount = entities.currentIndex
+            friction = firstScore
+            unsignedCount = unsigned
+        }
+    }
+
+    nonisolated static func decodeMetrics(_ data: Data) throws -> RemoteMetrics {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(RemoteMetrics.self, from: data)
+    }
+
+    private func applyRemoteSnapshot(_ data: Data, forPeerId peerId: String) {
+        guard let index = peers.firstIndex(where: { $0.id == peerId }),
+              let metrics = try? Self.decodeMetrics(data) else { return }
+        peers[index].cpuPercent = metrics.cpuPercent
+        peers[index].entityCount = metrics.entityCount
+        peers[index].friction = metrics.friction
+        peers[index].unsignedCount = metrics.unsignedCount
         peers[index].lastSeen = .now
         activeConnections.removeValue(forKey: peerId)
     }
 
-    nonisolated private static func extractHTTPBody(_ data: Data) -> Data? {
-        guard let string = String(data: data, encoding: .utf8),
-              let range = string.range(of: "\r\n\r\n") else { return nil }
-        let bodyStart = string.distance(from: string.startIndex, to: range.upperBound)
-        return data.dropFirst(bodyStart) as Data
+    nonisolated static func extractHTTPBody(_ data: Data) -> Data? {
+        guard let range = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        return data[range.upperBound...]
     }
 }
