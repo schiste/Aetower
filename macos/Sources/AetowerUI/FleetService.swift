@@ -132,6 +132,10 @@ public final class FleetService {
         self.browser = browser
     }
 
+    static func indexPeers(_ peers: [FleetPeer]) -> [String: FleetPeer] {
+        Dictionary(peers.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private func updatePeers(from results: Set<NWBrowser.Result>) {
         let localName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
 
@@ -139,7 +143,10 @@ public final class FleetService {
         // departed peers are pruned (previously the dictionary only
         // grew and never shrank).
         var freshEndpoints: [String: NWEndpoint] = [:]
+        let previous = Self.indexPeers(peers)
         var updated: [FleetPeer] = []
+        freshEndpoints.reserveCapacity(results.count)
+        updated.reserveCapacity(results.count)
 
         for result in results {
             guard case let .service(name, _, _, _) = result.endpoint else { continue }
@@ -147,7 +154,7 @@ public final class FleetService {
 
             freshEndpoints[name] = result.endpoint
 
-            if var existing = peers.first(where: { $0.id == name }) {
+            if var existing = previous[name] {
                 existing.isLocal = isLocal
                 if isLocal { syncLocalPeerMetrics(&existing) }
                 updated.append(existing)
