@@ -90,9 +90,24 @@ public struct HistoryView: View {
     @State private var showAllEntities = false
     @State private var showEntityDetailsInSafeMode = false
     @State private var showChangeDetailsInSafeMode = false
-    @State private var derivedContent = HistoryDerivedContent.empty
-    @State private var historyDerivationTask: Task<HistoryDerivedContent, Never>?
-    @State private var historyDerivedIsLoading = false
+    private enum Derivation {
+        case ready(HistoryDerivedContent)
+        case loading(previous: HistoryDerivedContent, task: Task<HistoryDerivedContent, Never>)
+
+        var content: HistoryDerivedContent {
+            switch self {
+            case let .ready(content), let .loading(content, _):
+                return content
+            }
+        }
+
+        func cancel() {
+            if case let .loading(_, task) = self { task.cancel() }
+        }
+    }
+
+    @State private var derivation = Derivation.ready(.empty)
+    private var derivedContent: HistoryDerivedContent { derivation.content }
 
     private let columns = [GridItem(.adaptive(minimum: 180), spacing: AetowerDesign.Spacing.md)]
 
@@ -165,8 +180,8 @@ public struct HistoryView: View {
         }
         .onDisappear {
             state.setHistoryVisible(false)
-            historyDerivationTask?.cancel()
-            historyDerivationTask = nil
+            derivation.cancel()
+            derivation = .ready(derivedContent)
         }
         .onChange(of: range) { _, newValue in
             state.setHistoryWindow(seconds: newValue.rawValue)
@@ -215,15 +230,18 @@ public struct HistoryView: View {
                 description: Text(historyLoadError)
             )
             .frame(maxWidth: .infinity)
-        } else if historyDerivedIsLoading && derivedContent.hostFrictionSamples.isEmpty {
-            historyLoadingState
         } else {
-            hostTrendSection
-            historyDiffSection
-            recurringEntitiesSection
-            changeSummariesSection
-            historyLoadMoreSection
-            storeCoverageSection
+            switch derivation {
+            case let .loading(previous, _) where previous.hostFrictionSamples.isEmpty:
+                historyLoadingState
+            case .loading, .ready:
+                hostTrendSection
+                historyDiffSection
+                recurringEntitiesSection
+                changeSummariesSection
+                historyLoadMoreSection
+                storeCoverageSection
+            }
         }
     }
 
@@ -598,23 +616,24 @@ public struct HistoryView: View {
     private func recomputeDerivedContent() async {
         let snapshots = state.historySnapshots
         let token = historyDerivationToken
-        historyDerivationTask?.cancel()
+        derivation.cancel()
         guard !snapshots.isEmpty else {
-            historyDerivedIsLoading = false
-            derivedContent = .empty
+            derivation = .ready(.empty)
             return
         }
 
-        historyDerivedIsLoading = true
         let derivationStarted = CFAbsoluteTimeGetCurrent()
         let task = Task.detached(priority: .utility) {
             buildHistoryDerivedContent(from: snapshots)
         }
-        historyDerivationTask = task
+        derivation = .loading(previous: derivedContent, task: task)
         let derived = await task.value
-        guard !Task.isCancelled, historyDerivationToken == token else { return }
-        derivedContent = derived
-        historyDerivedIsLoading = false
+        guard case let .loading(previous, current) = derivation, current == task else { return }
+        guard !Task.isCancelled, !task.isCancelled, historyDerivationToken == token else {
+            derivation = .ready(previous)
+            return
+        }
+        derivation = .ready(derived)
         state.recordHistoryDerivedDiagnostics(
             durationMillis: (CFAbsoluteTimeGetCurrent() - derivationStarted) * 1000.0,
             snapshotCount: snapshots.count,
