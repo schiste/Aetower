@@ -257,19 +257,19 @@ public struct HistoryView: View {
                 )
                 HorizonGraph(
                     title: "Memory",
-                    subtitle: "peak \(formatBytes(memorySamples.max().map { UInt64(max(0, $0)) } ?? 0))",
+                    subtitle: "peak \(memorySamples.max().flatMap(historyUnsignedValue).map(formatBytes) ?? "n/a")",
                     samples: memorySamples,
                     timestamps: timestamps,
                     tone: AetowerDesign.Tone.memory,
-                    format: { formatBytes(UInt64(max(0, $0))) }
+                    format: { historyUnsignedValue($0).map(formatBytes) ?? "n/a" }
                 )
                 HorizonGraph(
                     title: "Network",
-                    subtitle: "peak \(formatRate(networkSamples.max().map { UInt64(max(0, $0)) } ?? 0))",
+                    subtitle: "peak \(networkSamples.max().flatMap(historyUnsignedValue).map(formatRate) ?? "n/a")",
                     samples: networkSamples,
                     timestamps: timestamps,
                     tone: AetowerDesign.Tone.network,
-                    format: { formatRate(UInt64(max(0, $0))) }
+                    format: { historyUnsignedValue($0).map(formatRate) ?? "n/a" }
                 )
                 HorizonGraph(
                     title: "GPU",
@@ -407,7 +407,7 @@ public struct HistoryView: View {
                     "Range end",
                     value: rangeFollowsNow
                         ? "now"
-                        : historyTimestamp(UInt64(max(0.0, rangeEndDate.timeIntervalSince1970) * 1000))
+                        : historyTimestamp(historyUnsignedValue(rangeEndDate.timeIntervalSince1970 * 1000))
                 )
                 LabeledContent(
                     "Loaded samples",
@@ -761,7 +761,8 @@ private struct HistoryDeltaMetricCard: View {
     private var deltaLabel: String {
         if bytesMode {
             let prefix = delta.delta > 0 ? "+" : delta.delta < 0 ? "-" : ""
-            return "\(prefix)\(formatBytes(UInt64(abs(delta.delta))))"
+            guard let bytes = historyUnsignedValue(abs(delta.delta)) else { return "n/a" }
+            return "\(prefix)\(formatBytes(bytes))"
         }
         let prefix = delta.delta > 0 ? "+" : ""
         return "\(prefix)\(valueLabel(delta.delta))"
@@ -769,13 +770,20 @@ private struct HistoryDeltaMetricCard: View {
 
     private func valueLabel(_ value: Double) -> String {
         if bytesMode {
-            return formatBytes(UInt64(max(0, value)))
+            return historyUnsignedValue(value).map(formatBytes) ?? "n/a"
         }
         if rateMode {
             return formatWakeups(Float(value))
         }
         return String(format: "%.1f%@", value, valueSuffix)
     }
+}
+
+/// Round fractional display samples toward zero. Double(UInt64.max)
+/// rounds up to 2^64, so even equality at that boundary is out of range.
+func historyUnsignedValue(_ sample: Double) -> UInt64? {
+    guard sample.isFinite, sample >= 0 else { return nil }
+    return UInt64(exactly: sample.rounded(.towardZero))
 }
 
 private func historyMachineFriction(_ snapshot: SystemSnapshot) -> Double {
@@ -794,9 +802,9 @@ private func historyEntityDeltaSummary(_ entity: SnapshotEntityDeltaReport) -> S
     let friction = String(format: "%+.1f", entity.friction.delta)
     let cpu = String(format: "%+.1f%%", entity.cpuPercent.delta)
     let wakeups = String(format: "%+.0f/s", entity.wakeupsPerSecond.delta)
-    let memory = formatBytes(UInt64(max(0, entity.memoryBytes.after)))
+    let memory = historyUnsignedValue(entity.memoryBytes.after).map(formatBytes) ?? "n/a"
     let footprint = entity.memoryPhysicalFootprintBytes.after > 0
-        ? " · footprint \(formatBytes(UInt64(max(0, entity.memoryPhysicalFootprintBytes.after))))"
+        ? " · footprint \(historyUnsignedValue(entity.memoryPhysicalFootprintBytes.after).map(formatBytes) ?? "n/a")"
         : ""
     return "friction \(friction) · CPU \(cpu) · wakeups \(wakeups) · resident \(memory)\(footprint)"
 }
