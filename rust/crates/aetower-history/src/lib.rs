@@ -1432,6 +1432,16 @@ impl History {
             }
         }
 
+        // Most ticks generate no recommendation. Only index recipients on
+        // demand, preserving the first match when an ID occurs more than once.
+        let mut recipients = std::cell::LazyCell::new(|| {
+            let mut by_id = HashMap::with_capacity(entities.len());
+            for entity in entities {
+                by_id.entry(entity.entity_id.clone()).or_insert(entity);
+            }
+            by_id
+        });
+
         for (entity_id, launches) in new_launches {
             let launch_count = launches.len();
             let hot_launch = launches.iter().any(|value| value.impact_score() >= 35.0);
@@ -1495,10 +1505,7 @@ impl History {
                     ),
                 );
             }
-            if let Some(entity) = entities
-                .iter_mut()
-                .find(|value| value.entity_id == entity_id)
-            {
+            if let Some(entity) = recipients.get_mut(&entity_id) {
                 if let Some(signature) = restarting_signature {
                     push_recommendation(
                         entity,
@@ -1584,10 +1591,7 @@ impl History {
                             signature, exit_count, previous.title
                         ),
                     );
-                    if let Some(entity) = entities
-                        .iter_mut()
-                        .find(|value| value.entity_id == previous.entity_id)
-                    {
+                    if let Some(entity) = recipients.get_mut(&previous.entity_id) {
                         push_recommendation(
                             entity,
                             "Investigate restart loop",
