@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    env, fs,
+    fs,
     io::{ErrorKind, Read, Write},
     net::TcpStream,
     os::unix::fs::PermissionsExt,
@@ -116,6 +116,7 @@ struct AdapterState {
     cached_endpoint_security_status: Option<EndpointSecurityStatusSnapshot>,
     cached_endpoint_security_sample: Option<EndpointSecuritySample>,
     chau7_socket_path: Option<String>,
+    chau7_env_socket: Option<String>,
     last_chau7_fetch_millis: u64,
     last_chau7_deep_fetch_millis: u64,
     last_chau7_success_millis: u64,
@@ -312,15 +313,13 @@ struct EndpointSecurityLifecycleEvent {
 
 impl Default for AdapterManager {
     fn default() -> Self {
+        let config = crate::config::adapters();
         let state = Arc::new(Mutex::new(AdapterState {
             diagnostics: None,
-            chromium_endpoint: env::var("AETOWER_CHROMIUM_ENDPOINT").ok(),
-            docker_socket_path: docker_socket_path(),
-            privileged_helper_path: env::var("AETOWER_PRIVILEGED_HELPER").ok(),
-            privileged_helper_enabled: env::var("AETOWER_PRIVILEGED_HELPER_ENABLED")
-                .ok()
-                .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
-                .unwrap_or(false),
+            chromium_endpoint: config.chromium_endpoint,
+            docker_socket_path: config.docker_socket,
+            privileged_helper_path: config.helper_path,
+            privileged_helper_enabled: config.helper_enabled,
             chromium_samples: BTreeMap::new(),
             last_chromium_fetch_millis: 0,
             last_chromium_success_millis: 0,
@@ -343,7 +342,8 @@ impl Default for AdapterManager {
             endpoint_security_last_error: None,
             cached_endpoint_security_status: None,
             cached_endpoint_security_sample: None,
-            chau7_socket_path: chau7_socket_path(),
+            chau7_socket_path: config.chau7_socket.clone().or_else(chau7_socket_path),
+            chau7_env_socket: config.chau7_socket,
             last_chau7_fetch_millis: 0,
             last_chau7_deep_fetch_millis: 0,
             last_chau7_success_millis: 0,
@@ -2718,10 +2718,6 @@ fn adapter_health_kind(
     }
 }
 
-fn docker_socket_path() -> String {
-    env::var("AETOWER_DOCKER_SOCKET").unwrap_or_else(|_| "/var/run/docker.sock".to_owned())
-}
-
 fn sanitize_chau7_socket_path(socket_path: Option<String>) -> Option<String> {
     socket_path
         .map(|value| value.trim().to_owned())
@@ -2729,15 +2725,12 @@ fn sanitize_chau7_socket_path(socket_path: Option<String>) -> Option<String> {
 }
 
 fn resolved_chau7_socket_path(state: &AdapterState) -> Option<String> {
-    sanitize_chau7_socket_path(state.chau7_socket_path.clone()).or_else(chau7_socket_path)
+    sanitize_chau7_socket_path(state.chau7_socket_path.clone())
+        .or_else(|| state.chau7_env_socket.clone())
+        .or_else(chau7_socket_path)
 }
 
 fn chau7_socket_path() -> Option<String> {
-    if let Ok(value) = env::var("AETOWER_CHAU7_SOCKET")
-        && !value.trim().is_empty()
-    {
-        return Some(value);
-    }
     dirs::home_dir()
         .map(|home| home.join(".chau7").join("mcp.sock"))
         .and_then(|path| {

@@ -725,7 +725,20 @@ impl Engine {
                 store.set_diagnostics(diagnostics.clone());
                 store
             });
-        let mut telemetry_exporter = TelemetryExporter::new(telemetry_config_from_env());
+        let telemetry_config = crate::config::telemetry().unwrap_or_else(|key| {
+            diagnostics.emit(
+                DiagnosticsEvent::builder(
+                    DiagnosticsLevel::Error,
+                    DiagnosticsSubsystem::Engine,
+                    "invalid-telemetry-config",
+                    "Invalid telemetry configuration. Export disabled.",
+                )
+                .field("setting", key)
+                .build(),
+            );
+            OtlpConfig::default()
+        });
+        let mut telemetry_exporter = TelemetryExporter::new(telemetry_config);
         telemetry_exporter.set_diagnostics(diagnostics.clone());
         diagnostics.emit(
             DiagnosticsEvent::builder(
@@ -2559,22 +2572,6 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn telemetry_config_from_env() -> OtlpConfig {
-    let mut config = OtlpConfig::default();
-    if let Ok(endpoint) = std::env::var("AETOWER_OTLP_ENDPOINT") {
-        config.endpoint = endpoint;
-    }
-    if let Ok(interval) = std::env::var("AETOWER_OTLP_INTERVAL_SECS")
-        && let Ok(interval_secs) = interval.parse::<u32>()
-    {
-        config.export_interval_secs = interval_secs.max(5);
-    }
-    if let Ok(enabled) = std::env::var("AETOWER_OTLP_ENABLED") {
-        config.enabled = matches!(enabled.as_str(), "1" | "true" | "TRUE" | "yes" | "YES");
-    }
-    config
 }
 
 fn sleep_with_stop(running: &AtomicBool, duration: Duration) {
