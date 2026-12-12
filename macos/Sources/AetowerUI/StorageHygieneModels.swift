@@ -1,5 +1,9 @@
 import Foundation
 
+func storageFileSize(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+}
+
 enum StorageSupportDirectoryOverride {
     nonisolated(unsafe) static var applicationSupportURL: URL?
 }
@@ -1867,7 +1871,7 @@ struct StorageRepoFootprintModel: Decodable, Identifiable, Sendable {
         estimatedRebuildSeconds = try container.decodeIfPresent(UInt64.self, forKey: .estimatedRebuildSeconds)
         optimizationSummary =
             try container.decodeIfPresent(String.self, forKey: .optimizationSummary)
-            ?? "\(repoName) has \(ByteCountFormatter.string(fromByteCount: Int64(artifactBytes), countStyle: .file)) attributed artifacts."
+            ?? "\(repoName) has \(storageFileSize(artifactBytes)) attributed artifacts."
         caveats = try container.decode([String].self, forKey: .caveats)
     }
 }

@@ -13198,7 +13198,7 @@ public struct StorageView: View {
     }
 
     private func formatBytes(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        storageFileSize(bytes)
     }
 
     private func storageCleanupActionTitle(
@@ -13305,7 +13305,7 @@ private struct StorageSimilarityImageThumbnail: View {
             Text(item.displayName)
                 .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
-            Text(ByteCountFormatter.string(fromByteCount: Int64(item.sizeBytes), countStyle: .file))
+            Text(storageFileSize(item.sizeBytes))
                 .font(.system(size: 9))
                 .foregroundStyle(.secondary)
         }
