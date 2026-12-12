@@ -54,6 +54,11 @@ description: Use after repo-onboarding or Explore when moving from orientation i
   every writer has exited and no uncheckpointed WAL remains. Verify primary-file
   hashes before/after; never apply this shortcut to a live database.
 - Document any override-based maintainer note that affected the change plan.
+- Before combining PRs, check the broker's replay requirements. Aethyme's
+  normalized replay accepts only single-parent commits owned by the session.
+  When replay is required, keep merge commits out of the session branch and
+  verify the combined tree separately. Preserve published heads for ancestry
+  checks before choosing how to land the changes.
 - For broker-managed delivery, use the coordinator's accepted merge form;
   GitHub CLI support alone does not establish that a flag is accepted. Run each
   merge from the session owning its source branch. For stacked PRs, land the
