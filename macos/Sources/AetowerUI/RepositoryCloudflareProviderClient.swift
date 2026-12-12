@@ -227,11 +227,7 @@ struct RepositoryCloudflareProviderClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await transport(request)
-        guard (200..<300).contains(response.statusCode) else {
-            let message = try? decoder.decode(CloudflareErrorResponse.self, from: data).errorMessage
-            throw RepositoryCloudflareHTTPFailure(statusCode: response.statusCode, message: message)
-        }
+        let data = try await checkedResponse(request)
         return try decoder.decode(type, from: data)
     }
 
@@ -244,11 +240,16 @@ struct RepositoryCloudflareProviderClient: Sendable {
         if let token, !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        _ = try await checkedResponse(request)
+    }
+
+    private func checkedResponse(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await transport(request)
         guard (200..<300).contains(response.statusCode) else {
             let message = try? decoder.decode(CloudflareErrorResponse.self, from: data).errorMessage
             throw RepositoryCloudflareHTTPFailure(statusCode: response.statusCode, message: message)
         }
+        return data
     }
 
     private func url(path: [String], queryItems: [URLQueryItem]) throws -> URL {
