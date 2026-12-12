@@ -465,7 +465,6 @@ mod events;
 mod fingerprint;
 // Incremental measurement is event-driven and bounded. Cache-first projections
 // may schedule it, but they must not block on a full filesystem walk.
-#[allow(dead_code)]
 mod incremental;
 mod jobs;
 mod models;

@@ -43,6 +43,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check Rust exports and dependencies
+        run: python3 scripts/check-rust-reachability.py
+
       # Cache compatibility includes both compiler and SDK versions. Source
       # fingerprints let incremental builds publish fresh snapshots;
       # an immutable dependency-only key otherwise stays cold for changed code.

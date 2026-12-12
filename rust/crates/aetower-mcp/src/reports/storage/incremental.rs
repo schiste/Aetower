@@ -29,6 +29,7 @@ impl StorageIncrementalDrainPolicy {
         }
     }
 
+    #[cfg(test)]
     fn full_drain() -> Self {
         Self {
             dirty_batch_limit: 8,
@@ -137,6 +138,7 @@ fn run_claimed_storage_measurement_job(
     }
 }
 
+#[cfg(test)]
 pub(super) fn run_dirty_storage_subtree_measurement_worker(
     storage_index: &StorageSizeIndex,
     roots: &[PathBuf],
@@ -185,6 +187,7 @@ pub(super) fn run_dirty_storage_subtree_measurement_worker_with_policy(
     }
 }
 
+#[cfg(test)]
 pub(super) fn measure_dirty_storage_subtrees_once(
     storage_index: &StorageSizeIndex,
     roots: &[PathBuf],
