@@ -1142,27 +1142,29 @@ impl HistoryStore {
                 None,
             ));
         }
-        let quarantine_count = self
+        // Separate scalar subqueries preserve SQLite's COUNT and indexed MAX
+        // fast paths while reading all three values from one snapshot.
+        let (quarantine_count, snapshot_count, newest_millis) = self
             .conn
-            .query_row("SELECT COUNT(*) FROM snapshot_quarantine", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map(|count| count as u64)
-            .map_err(|e| format!("quarantine count: {e}"))?;
-        let snapshot_count = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map(|count| count as u64)
-            .map_err(|e| format!("snapshot count: {e}"))?;
-        let newest_millis = self
-            .conn
-            .query_row("SELECT MAX(captured_at_millis) FROM snapshots", [], |row| {
-                row.get::<_, Option<i64>>(0)
-            })
-            .map(|value| value.map(|millis| millis as u64))
-            .map_err(|e| format!("max captured_at_millis: {e}"))?;
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM snapshot_quarantine),
+                        (SELECT COUNT(*) FROM snapshots),
+                        (SELECT MAX(captured_at_millis) FROM snapshots)",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )
+            .map_err(|error| format!("maintenance metadata: {error}"))?;
+        let checked =
+            |value| u64::try_from(value).map_err(|_| "negative maintenance metadata".to_owned());
+        let quarantine_count = checked(quarantine_count)?;
+        let snapshot_count = checked(snapshot_count)?;
+        let newest_millis = newest_millis.map(checked).transpose()?;
         let mut pruned_rows = 0u64;
         let mut aggressive_reasons = Vec::new();
 
