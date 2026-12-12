@@ -82,6 +82,7 @@ dependencies = [
 name = "aetower-diagnostics"
 version = "0.1.0"
 dependencies = [
+ "aetower-time",
  "parking_lot",
  "serde",
  "serde_json",
@@ -120,6 +121,7 @@ name = "aetower-helper"
 version = "0.1.0"
 dependencies = [
  "aetower-sensors",
+ "aetower-time",
  "anyhow",
  "serde",
  "serde_json",

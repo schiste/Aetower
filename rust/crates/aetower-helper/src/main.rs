@@ -1,3 +1,4 @@
+use aetower_time::now_millis;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -668,13 +669,6 @@ fn find_by_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
         Value::Array(values) => values.iter().find_map(|child| find_by_key(child, key)),
         _ => None,
     }
-}
-
-fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

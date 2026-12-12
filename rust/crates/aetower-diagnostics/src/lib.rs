@@ -1,3 +1,4 @@
+use aetower_time::now_millis;
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{self, File, OpenOptions},
@@ -891,13 +892,6 @@ fn should_persist_event(event: &DiagnosticsEvent) -> bool {
         ),
         DiagnosticsLevel::Trace | DiagnosticsLevel::Debug => false,
     }
-}
-
-fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
