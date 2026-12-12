@@ -79,10 +79,18 @@ struct PersistedSnapshotEnvelope {
     snapshot: SystemSnapshot,
 }
 
+fn sqlite_integer(value: u64) -> Result<i64, String> {
+    i64::try_from(value).map_err(|_| "history value exceeds SQLite integer range".to_owned())
+}
+
+fn unsigned_integer(value: i64) -> Result<u64, String> {
+    u64::try_from(value).map_err(|_| "negative history count or timestamp".to_owned())
+}
+
 struct QuarantineCandidate<'a> {
     snapshot_id: i64,
-    captured_at_millis: u64,
-    sequence: u64,
+    captured_at_millis: i64,
+    sequence: i64,
     format_version: i64,
     json_blob: Option<&'a str>,
     bincode_blob: Option<&'a [u8]>,
@@ -824,10 +832,10 @@ impl HistoryStore {
         let rows = match stmt
             .query_map(
                 params![
-                    start_millis as i64,
-                    end_millis as i64,
-                    before_millis_exclusive.map(|value| value as i64),
-                    limit.max(1) as i64
+                    sqlite_integer(start_millis)?,
+                    i64::try_from(end_millis).unwrap_or(i64::MAX),
+                    before_millis_exclusive.and_then(|n| i64::try_from(n).ok()),
+                    limit.max(1)
                 ],
                 |row| {
                     let id: i64 = row.get(0)?;
@@ -874,8 +882,8 @@ impl HistoryStore {
                         if let Err(quarantine_error) = self.quarantine_row(
                             QuarantineCandidate {
                                 snapshot_id: id,
-                                captured_at_millis: captured_at_millis as u64,
-                                sequence: sequence as u64,
+                                captured_at_millis,
+                                sequence,
                                 format_version,
                                 json_blob: json_blob.as_deref(),
                                 bincode_blob: Some(&blob),
@@ -904,8 +912,8 @@ impl HistoryStore {
                         if let Err(quarantine_error) = self.quarantine_row(
                             QuarantineCandidate {
                                 snapshot_id: id,
-                                captured_at_millis: captured_at_millis as u64,
-                                sequence: sequence as u64,
+                                captured_at_millis,
+                                sequence,
                                 format_version,
                                 json_blob: Some(&json),
                                 bincode_blob: None,
@@ -950,18 +958,21 @@ impl HistoryStore {
         end_millis: u64,
     ) -> Result<HistoryRangeSummary, String> {
         self.flush_for_read("range-summary")?;
-        let (range_count, oldest_millis, newest_millis): (u64, Option<u64>, Option<u64>) = self
+        let (range_count, oldest_millis, newest_millis): (i64, Option<i64>, Option<i64>) = self
             .conn
             .query_row(
                 "SELECT COUNT(*), MIN(captured_at_millis), MAX(captured_at_millis)
                  FROM snapshots
                  WHERE captured_at_millis >= ?1 AND captured_at_millis <= ?2",
-                params![start_millis as i64, end_millis as i64],
+                params![
+                    sqlite_integer(start_millis)?,
+                    i64::try_from(end_millis).unwrap_or(i64::MAX)
+                ],
                 |row| {
                     Ok((
-                        row.get::<_, i64>(0)? as u64,
-                        row.get::<_, Option<i64>>(1)?.map(|value| value as u64),
-                        row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
                     ))
                 },
             )
@@ -971,15 +982,18 @@ impl HistoryStore {
             .query_row("SELECT COUNT(*) FROM snapshots", [], |row| {
                 row.get::<_, i64>(0)
             })
-            .map(|count| count as u64)
             .map_err(|e| format!("snapshot count: {e}"))?;
         let quarantine_count = self
             .conn
             .query_row("SELECT COUNT(*) FROM snapshot_quarantine", [], |row| {
                 row.get::<_, i64>(0)
             })
-            .map(|count| count as u64)
             .map_err(|e| format!("quarantine count: {e}"))?;
+        let range_count = unsigned_integer(range_count)?;
+        let oldest_millis = oldest_millis.map(unsigned_integer).transpose()?;
+        let newest_millis = newest_millis.map(unsigned_integer).transpose()?;
+        let snapshot_count = unsigned_integer(snapshot_count)?;
+        let quarantine_count = unsigned_integer(quarantine_count)?;
         let (store_bytes, wal_bytes) = self.store_file_sizes();
 
         Ok(HistoryRangeSummary {
@@ -1505,8 +1519,8 @@ impl HistoryStore {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     candidate.snapshot_id,
-                    candidate.captured_at_millis as i64,
-                    candidate.sequence as i64,
+                    candidate.captured_at_millis,
+                    candidate.sequence,
                     candidate.format_version,
                     aetower_time::now_millis() as i64,
                     reason,
@@ -2147,6 +2161,8 @@ fn decode_snapshot_blob(blob: &[u8], format_version: i64) -> Result<SystemSnapsh
 }
 
 fn store_snapshot(conn: &mut Connection, snapshot: &SystemSnapshot) -> Result<usize, String> {
+    let captured_at_millis = sqlite_integer(snapshot.captured_at_millis)?;
+    let sequence = sqlite_integer(snapshot.sequence)?;
     let envelope = PersistedSnapshotEnvelope {
         version: SNAPSHOT_FORMAT_VERSION as u16,
         snapshot: compact_snapshot_for_history(snapshot),
@@ -2164,8 +2180,8 @@ fn store_snapshot(conn: &mut Connection, snapshot: &SystemSnapshot) -> Result<us
         .execute(
         "INSERT INTO snapshots (captured_at_millis, sequence, format_version, bincode_blob) VALUES (?1, ?2, ?3, ?4)",
         params![
-            snapshot.captured_at_millis as i64,
-            snapshot.sequence as i64,
+            captured_at_millis,
+            sequence,
             SNAPSHOT_FORMAT_VERSION,
             blob
         ],
@@ -3035,6 +3051,30 @@ mod tests {
         assert_eq!(older[2].captured_at_millis, 4_000);
 
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn sqlite_integer_boundaries_never_wrap() {
+        let path = temp_db();
+        let mut store = HistoryStore::open(&path, 1).unwrap();
+        let mut oversized = material_snapshot(1, 42);
+        oversized.sequence = u64::MAX;
+        assert!(store_snapshot(&mut store.conn, &oversized).is_err());
+        assert!(store_snapshot(&mut store.conn, &material_snapshot(1, u64::MAX)).is_err());
+        store_snapshot(&mut store.conn, &material_snapshot(1, 42)).unwrap();
+        let summary = store.range_summary(0, u64::MAX).unwrap();
+        assert_eq!(summary.snapshot_count, 1);
+        assert_eq!(summary.newest_millis, Some(42));
+        assert_eq!(
+            store
+                .load_range_page(0, u64::MAX, Some(u64::MAX), 1)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(store.load_range(u64::MAX, u64::MAX).is_err());
+        drop(store);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
