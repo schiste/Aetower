@@ -192,17 +192,21 @@ public final class FleetService {
 
             let connection = NWConnection(to: endpoint, using: .tcp)
             activeConnections[peerId] = connection
-            connection.start(queue: .main)
             connection.stateUpdateHandler = { [weak self] connState in
                 switch connState {
                 case .ready:
                     let request = Data("GET / HTTP/1.0\r\nHost: local\r\n\r\n".utf8)
                     connection.send(content: request, completion: .contentProcessed { _ in
                         connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) { data, _, _, _ in
-                            connection.cancel()
-                            guard let data, let body = Self.extractHTTPBody(data) else { return }
                             Task { @MainActor in
-                                self?.applyRemoteSnapshot(body, forPeerId: peerId)
+                                defer {
+                                    connection.stateUpdateHandler = nil
+                                    connection.cancel()
+                                }
+                                guard let self, self.activeConnections[peerId] === connection else { return }
+                                self.activeConnections.removeValue(forKey: peerId)
+                                guard let data, let body = Self.extractHTTPBody(data) else { return }
+                                self.applyRemoteSnapshot(body, forPeerId: peerId)
                             }
                         }
                     })
@@ -219,6 +223,7 @@ public final class FleetService {
                     break
                 }
             }
+            connection.start(queue: .main)
         }
     }
 
@@ -263,7 +268,6 @@ public final class FleetService {
             return Self.isUnsigned(classification: classification, isAdhoc: isAdhoc)
         }.count
         peers[index].lastSeen = .now
-        activeConnections.removeValue(forKey: peerId)
     }
 
     nonisolated private static func extractHTTPBody(_ data: Data) -> Data? {
