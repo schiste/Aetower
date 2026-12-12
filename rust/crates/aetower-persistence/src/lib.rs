@@ -1498,7 +1498,31 @@ impl HistoryStore {
         candidate: QuarantineCandidate<'_>,
         reason: &str,
     ) -> Result<(), String> {
-        self.conn
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|error| format!("quarantine begin: {error}"))?;
+        // Claim only the exact row we decoded. A concurrent reader may have
+        // quarantined it already, or a repair may have replaced its payload.
+        let claimed = tx
+            .execute(
+                "DELETE FROM snapshots WHERE id = ?1 AND captured_at_millis = ?2
+             AND sequence = ?3 AND format_version = ?4
+             AND json_blob IS ?5 AND bincode_blob IS ?6",
+                params![
+                    candidate.snapshot_id,
+                    candidate.captured_at_millis as i64,
+                    candidate.sequence as i64,
+                    candidate.format_version,
+                    candidate.json_blob,
+                    candidate.bincode_blob
+                ],
+            )
+            .map_err(|error| format!("quarantine delete: {error}"))?;
+        if claimed == 0 {
+            return Ok(());
+        }
+        tx
             .execute(
                 "INSERT INTO snapshot_quarantine (
                     snapshot_id, captured_at_millis, sequence, format_version, quarantined_at_millis, reason, json_blob, bincode_blob
@@ -1515,14 +1539,8 @@ impl HistoryStore {
                 ],
             )
             .map_err(|error| format!("quarantine insert: {error}"))?;
-        self.conn
-            .execute(
-                "DELETE FROM snapshots WHERE id = ?1",
-                params![candidate.snapshot_id],
-            )
-            .map_err(|error| format!("quarantine delete: {error}"))?;
-
-        Ok(())
+        tx.commit()
+            .map_err(|error| format!("quarantine commit: {error}"))
     }
 
     fn store_file_sizes(&self) -> (u64, u64) {
@@ -2814,6 +2832,64 @@ mod tests {
         assert_eq!(loaded[0].sequence, 7);
 
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn quarantine_rolls_back_and_rejects_stale_retries() {
+        let path = temp_db();
+        let store = HistoryStore::open(&path, 1).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO snapshots (id,captured_at_millis,sequence,format_version,json_blob)
+             VALUES (1,9000,9,1,'bad');
+             CREATE TRIGGER reject_copy BEFORE INSERT ON snapshot_quarantine
+             BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+            )
+            .unwrap();
+        let quarantine = |store: &HistoryStore, payload| {
+            store.quarantine_row(
+                QuarantineCandidate {
+                    snapshot_id: 1,
+                    captured_at_millis: 9000,
+                    sequence: 9,
+                    format_version: 1,
+                    json_blob: Some(payload),
+                    bincode_blob: None,
+                },
+                "invalid",
+            )
+        };
+        let counts = || {
+            store.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM snapshots), (SELECT COUNT(*) FROM snapshot_quarantine)",
+            [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        ).unwrap()
+        };
+        assert!(quarantine(&store, "bad").is_err());
+        assert_eq!(counts(), (1, 0));
+        store
+            .conn
+            .execute_batch("DROP TRIGGER reject_copy")
+            .unwrap();
+        quarantine(&store, "stale").unwrap();
+        assert_eq!(counts(), (1, 0));
+        let readers: Vec<_> = (0..10)
+            .map(|_| HistoryStore::open(&path, 1).unwrap())
+            .collect();
+        let start = &std::sync::Barrier::new(readers.len());
+        std::thread::scope(|scope| {
+            for reader in readers {
+                scope.spawn(move || {
+                    start.wait();
+                    quarantine(&reader, "bad").unwrap();
+                });
+            }
+        });
+        quarantine(&store, "bad").unwrap();
+        assert_eq!(counts(), (0, 1));
+        drop(store);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
