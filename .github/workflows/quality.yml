@@ -89,6 +89,9 @@ jobs:
           cargo deny fetch db --config ../deny.toml
         working-directory: rust
 
+      - name: Check runtime dependency features
+        run: python3 scripts/check-runtime-features.py
+
       # Reject policy failures before large target/Swift cache transfers.
       - name: Dependency policy preflight
         run: sh scripts/check-dependencies.sh
