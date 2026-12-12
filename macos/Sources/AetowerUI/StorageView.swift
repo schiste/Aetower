@@ -48,27 +48,6 @@ private struct StorageHomeAction: Identifiable {
     }
 }
 
-private struct StorageReclaimFolderRow: Identifiable {
-    let id: String
-    let path: String
-    let identity: StorageFileIdentityModel?
-    let scanGenerationId: Int64?
-    let displayName: String
-    let kind: String
-    let cleanupTier: String
-    let safety: String
-    let sizeBytes: UInt64
-    let itemCount: Int
-    let cleanupAllowed: Bool
-    let cleanupBlockers: [String]
-    let defaultCleanupAction: String
-    let sizeTruncated: Bool
-    let cloudPlaceholder: Bool
-    let hasHardlinks: Bool
-    let source: String
-    let stageItems: [StorageHygieneItemModel]
-}
-
 private struct StorageClassificationExplanation: Identifiable {
     let id: String
     let title: String
@@ -1338,81 +1317,6 @@ public struct StorageView: View {
 
     private func storageScanResultLabel(_ report: StorageHygieneReportModel) -> String {
         StorageScanModeSelection.resultLabel(for: report.scanMode, partial: report.isPartialResult)
-    }
-
-    private func storageReclaimFolderRow(
-        from folder: StorageRepoArtifactFolderModel,
-        repoName: String
-    ) -> StorageReclaimFolderRow {
-        StorageReclaimFolderRow(
-            id: "repo-folder|\(folder.path)",
-            path: folder.path,
-            identity: folder.identity,
-            scanGenerationId: folder.scanGenerationId,
-            displayName: folder.displayName,
-            kind: folder.kind,
-            cleanupTier: folder.cleanupTier,
-            safety: folder.cleanupAllowed ? "safe" : "review",
-            sizeBytes: folder.sizeBytes,
-            itemCount: 1,
-            cleanupAllowed: folder.cleanupAllowed,
-            cleanupBlockers: folder.cleanupBlockers,
-            defaultCleanupAction: folder.defaultCleanupAction,
-            sizeTruncated: folder.sizeTruncated,
-            cloudPlaceholder: folder.cloudPlaceholder,
-            hasHardlinks: folder.hasHardlinks,
-            source: repoName,
-            stageItems: []
-        )
-    }
-
-    private func storageReclaimFolderRow(
-        path: String,
-        items: [StorageHygieneItemModel]
-    ) -> StorageReclaimFolderRow {
-        let sortedItems = items.sorted(by: storageItemSizeSort)
-        let actionableItems = sortedItems.filter(storageItemIsTrashActionable)
-        let cleanupTier = strongestCleanupTier(in: sortedItems)
-        let blockers = sortedItems.flatMap(\.cleanupBlockers)
-        return StorageReclaimFolderRow(
-            id: "aggregate-folder|\(path)",
-            path: path,
-            identity: nil,
-            scanGenerationId: nil,
-            displayName: URL(fileURLWithPath: path).lastPathComponent.isEmpty ? path : URL(fileURLWithPath: path).lastPathComponent,
-            kind: "folder",
-            cleanupTier: cleanupTier,
-            safety: actionableItems.isEmpty ? "review" : "safe",
-            sizeBytes: sumItemBytes(sortedItems),
-            itemCount: sortedItems.count,
-            cleanupAllowed: !actionableItems.isEmpty,
-            cleanupBlockers: blockers.isEmpty && !actionableItems.isEmpty
-                ? []
-                : blockers.isEmpty ? ["Folder aggregate stages safe child items only."] : Array(Set(blockers)).sorted(),
-            defaultCleanupAction: "stage_children",
-            sizeTruncated: sortedItems.contains { $0.sizeTruncated },
-            cloudPlaceholder: sortedItems.contains { $0.cloudPlaceholder },
-            hasHardlinks: sortedItems.contains { $0.hasHardlinks },
-            source: "items",
-            stageItems: actionableItems
-        )
-    }
-
-    private func strongestCleanupTier(in items: [StorageHygieneItemModel]) -> String {
-        let tiers = Set(items.map(\.cleanupTier))
-        if tiers.contains("risky") {
-            return "risky"
-        }
-        if tiers.contains("expensive") {
-            return "expensive"
-        }
-        if tiers.contains("rebuildable") {
-            return "rebuildable"
-        }
-        if tiers.contains("safe") {
-            return "safe"
-        }
-        return items.first?.cleanupTier ?? "review"
     }
 
     private func storageReclaimSupportingData(_ report: StorageHygieneReportModel) -> some View {

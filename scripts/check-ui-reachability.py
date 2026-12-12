@@ -3,6 +3,7 @@ from collections import Counter
 from pathlib import Path
 import re
 import sys
+import string
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = re.compile(
@@ -11,13 +12,19 @@ PRIVATE = re.compile(
 )
 
 
+PUNCTUATION = string.punctuation.replace("_", "").encode()
+SEPARATORS = bytes.maketrans(PUNCTUATION, b" " * len(PUNCTUATION))
+
+
 def ui_issues(path):
     # Swift private declarations can also be used from same-file extensions.
     text = path.read_text()
-    names = Counter(re.findall(r"\w+", text))
-    for match in PRIVATE.finditer(text):
+    names = Counter(text.encode().translate(SEPARATORS).split())
+    matches = list(PRIVATE.finditer(text))
+    declarations = Counter(m[1] for m in matches)
+    for match in matches:
         name = match[1]
-        if name != "CodingKeys" and names[name] == 1:
+        if name != "CodingKeys" and names[name.encode()] == declarations[name]:
             line = text.count("\n", 0, match.start()) + 1
             yield f"{path}:{line}: unreferenced private declaration {name}"
 
