@@ -429,6 +429,7 @@ public final class AppState {
     public private(set) var hostState: HostSnapshot
     public private(set) var hostTrendState: HostTrend
     public private(set) var entitiesState: [EntitySnapshot] = []
+    private(set) var timelineGeneration: UInt64 = 0
     public private(set) var timelineState: [TimelineEvent] = []
     public private(set) var capabilitiesState: [CapabilitySnapshot] = []
     public private(set) var agentContextState = AgentContextSlice()
@@ -6286,6 +6287,7 @@ public final class AppState {
         }
         if timelineState != snapshot.timeline {
             timelineState = snapshot.timeline
+            timelineGeneration &+= 1
         }
         if capabilitiesState != snapshot.capabilities {
             capabilitiesState = snapshot.capabilities
