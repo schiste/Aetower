@@ -65,26 +65,43 @@ pub(super) fn ensure_dirty_storage_subtree_measurement(
 
 #[cfg(not(test))]
 pub(crate) fn start_storage_background_services() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
+    static WORKER: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+    let mut worker = lock_or_recover(&WORKER);
+    if let Some(handle) = worker.as_ref() {
+        if !handle.is_finished() {
+            return;
+        }
+        eprintln!("aetower-mcp: storage worker exited unexpectedly, restarting");
     }
-    let _ = thread::Builder::new()
+    match thread::Builder::new()
         .name("aetower-storage-worker".to_owned())
-        .spawn(storage_background_worker_loop);
+        .spawn(storage_background_worker_loop)
+    {
+        Ok(handle) => *worker = Some(handle),
+        Err(error) => eprintln!("aetower-mcp: storage worker spawn failed: {error}"),
+    }
 }
 
 #[cfg(not(test))]
 fn storage_background_worker_loop() {
+    let mut claim_failed = false;
     loop {
         let storage_index = StorageSizeIndex::open();
         let now_millis = storage_now_millis();
-        match storage_index
-            .claim_next_storage_measurement_job(now_millis, STORAGE_MEASUREMENT_LEASE_MILLIS)
-        {
-            Ok(Some(job)) => run_claimed_storage_measurement_job(&storage_index, job),
-            Ok(None) => thread::sleep(STORAGE_BACKGROUND_WORKER_POLL),
-            Err(_) => thread::sleep(STORAGE_BACKGROUND_WORKER_POLL),
+        let claim = storage_index
+            .claim_next_storage_measurement_job(now_millis, STORAGE_MEASUREMENT_LEASE_MILLIS);
+        if claim.is_err() && !claim_failed {
+            eprintln!("aetower-mcp: storage job claim failed, retrying after poll interval");
+        }
+        claim_failed = claim.is_err();
+        if let Ok(Some(job)) = claim {
+            if run_claimed_storage_measurement_job(&storage_index, job).is_err() {
+                eprintln!(
+                    "aetower-mcp: storage job completion write failed, retry after lease expiry"
+                );
+            }
+        } else {
+            thread::sleep(STORAGE_BACKGROUND_WORKER_POLL);
         }
     }
 }
@@ -93,48 +110,31 @@ fn storage_background_worker_loop() {
 fn run_claimed_storage_measurement_job(
     storage_index: &StorageSizeIndex,
     job: StorageMeasurementJob,
-) {
-    match job.job_kind.as_str() {
+) -> Result<(), String> {
+    let result = match job.job_kind.as_str() {
         "dirty_subtree_incremental" => {
             run_dirty_storage_subtree_measurement_worker_with_policy(
                 storage_index,
                 &job.roots,
                 StorageIncrementalDrainPolicy::background_launch(),
             );
+            // The incremental drain records its own continuation and completion.
+            return Ok(());
         }
-        "legacy_file_index_backfill" => {
-            let result = storage_index
-                .indexed_source_roots()
-                .and_then(|source_roots| {
-                    storage_index
-                        .refresh_materialized_storage_for_source_roots_checked(&source_roots)
-                });
-            if let Err(error) = result {
-                let _ = storage_index.finish_storage_measurement_job(
-                    &job.job_id,
-                    false,
-                    Some(&error),
-                    storage_now_millis(),
-                );
-            } else {
-                let _ = storage_index.finish_storage_measurement_job(
-                    &job.job_id,
-                    true,
-                    None,
-                    storage_now_millis(),
-                );
-            }
-        }
-        _ => {
-            let error = format!("unsupported_measurement_job_kind:{}", job.job_kind);
-            let _ = storage_index.finish_storage_measurement_job(
-                &job.job_id,
-                false,
-                Some(&error),
-                storage_now_millis(),
-            );
-        }
-    }
+        "legacy_file_index_backfill" => storage_index
+            .indexed_source_roots()
+            .and_then(|roots| {
+                storage_index.refresh_materialized_storage_for_source_roots_checked(&roots)
+            })
+            .map(|_| ()),
+        _ => Err(format!("unsupported_measurement_job_kind:{}", job.job_kind)),
+    };
+    storage_index.finish_storage_measurement_job(
+        &job.job_id,
+        result.is_ok(),
+        result.err().as_deref(),
+        storage_now_millis(),
+    )
 }
 
 pub(super) fn run_dirty_storage_subtree_measurement_worker(
