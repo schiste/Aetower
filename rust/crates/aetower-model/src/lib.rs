@@ -1,3 +1,6 @@
+mod process;
+
+pub use process::{ProcessIdentity, RawProcessSample, index_processes};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
