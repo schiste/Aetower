@@ -5,5 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-aetower-collector = { path = "../aetower-collector" }
 aetower-model = { path = "../aetower-model" }

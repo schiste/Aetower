@@ -9,3 +9,4 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 aetower-sensors = { path = "../aetower-sensors" }
+aetower-time = { path = "../aetower-time" }

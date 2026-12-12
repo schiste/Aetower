@@ -43,6 +43,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check Rust exports and dependencies
+        run: python3 scripts/check-rust-reachability.py
+
       # Cache compatibility includes both compiler and SDK versions. Source
       # fingerprints let incremental builds publish fresh snapshots;
       # an immutable dependency-only key otherwise stays cold for changed code.
@@ -58,6 +61,9 @@ jobs:
           echo "rust=$rust_id" >> "$GITHUB_OUTPUT"
           echo "swift=$swift_id" >> "$GITHUB_OUTPUT"
 
+      - name: Check SwiftUI and site reachability
+        run: python3 scripts/check-ui-reachability.py
+
       # Dependency metadata needs package sources, but not compiled targets.
       - name: Restore Cargo dependency sources
         id: registry-cache
@@ -71,6 +77,9 @@ jobs:
           key: cargo-registry-v1-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-registry-v1-${{ runner.os }}-
+
+      - name: Check static landing page budget
+        run: python3 -m unittest discover -s scripts/tests -p test_site_budget.py
 
       # Cache just the version-pinned tool; keep its advisory database fetch fresh.
       - name: Restore cargo-deny
@@ -88,6 +97,9 @@ jobs:
           fi
           cargo deny fetch db --config ../deny.toml
         working-directory: rust
+
+      - name: Check runtime dependency features
+        run: python3 scripts/check-runtime-features.py
 
       # Reject policy failures before large target/Swift cache transfers.
       - name: Dependency policy preflight

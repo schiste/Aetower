@@ -4,6 +4,7 @@ targets = []
 [advisories]
 version = 2
 ignore = [
+  { id = "RUSTSEC-2026-0374", reason = "Build-only basic-toml via askama_derive in uniffi-bindgen-swift. Remove when the generator supports a maintained parser. Excluded from the runtime bridge." },
   { id = "RUSTSEC-2025-0141", reason = "bincode v1 still encodes history.db snapshot blobs in aetower-persistence; migration plan is tracked in docs/bincode-migration-plan.md." },
 ]
 

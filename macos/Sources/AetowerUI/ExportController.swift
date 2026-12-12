@@ -36,6 +36,20 @@ final class ExportController {
         self.bridge = bridge
     }
 
+    static func save(
+        _ text: String,
+        to url: URL,
+        report: (Error) -> Void = { error in
+            NSAlert(error: error).runModal()
+        }
+    ) {
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            report(error)
+        }
+    }
+
     func exportSnapshotJSON() -> String {
         bridge.exportSnapshotJSON()
     }
@@ -49,7 +63,7 @@ final class ExportController {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "aetower-snapshot.json"
         if panel.runModal() == .OK, let url = panel.url {
-            try? json.write(to: url, atomically: true, encoding: .utf8)
+            Self.save(json, to: url)
         }
     }
 
@@ -59,7 +73,7 @@ final class ExportController {
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "aetower-processes.csv"
         if panel.runModal() == .OK, let url = panel.url {
-            try? csv.write(to: url, atomically: true, encoding: .utf8)
+            Self.save(csv, to: url)
         }
     }
 
@@ -112,7 +126,7 @@ final class ExportController {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "aetower-diagnostics.json"
         if panel.runModal() == .OK, let url = panel.url {
-            try? json.write(to: url, atomically: true, encoding: .utf8)
+            Self.save(json, to: url)
         }
     }
 

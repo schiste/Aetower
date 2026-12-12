@@ -536,16 +536,26 @@ fn build_resource_metrics(
     }
 }
 
+fn entity_kind_label(kind: &aetower_model::EntityKind) -> &'static str {
+    use aetower_model::EntityKind;
+    match kind {
+        EntityKind::App => "app",
+        EntityKind::Browser => "browser",
+        EntityKind::Daemon => "daemon",
+        EntityKind::TerminalSession => "terminal-session",
+        EntityKind::Service => "service",
+        EntityKind::AiAgent => "ai-agent",
+        EntityKind::Unknown => "unknown",
+    }
+}
+
 fn entity_metrics(entity: &EntitySnapshot, timestamp: &str) -> Vec<Metric> {
     let attributes = vec![
         kv_string("entity.id", entity.entity_id.clone()),
         kv_string("entity.name", entity.display_name.clone()),
         kv_string(
             "entity.kind",
-            serde_json::to_string(&entity.entity_kind)
-                .unwrap_or_else(|_| "\"unknown\"".to_owned())
-                .trim_matches('"')
-                .to_owned(),
+            entity_kind_label(&entity.entity_kind).to_owned(),
         ),
     ];
     vec![
@@ -715,6 +725,25 @@ mod tests {
     use aetower_model::{
         EntitySnapshot, HostSnapshot, RuntimeLagMetrics, SystemSnapshot, ThermalState,
     };
+
+    #[test]
+    fn entity_labels_match_the_serialized_domain_kind() {
+        use aetower_model::EntityKind::*;
+        for kind in [
+            App,
+            Browser,
+            Daemon,
+            TerminalSession,
+            Service,
+            AiAgent,
+            Unknown,
+        ] {
+            assert_eq!(
+                serde_json::to_value(&kind).unwrap(),
+                super::entity_kind_label(&kind)
+            );
+        }
+    }
 
     #[test]
     fn default_otlp_endpoint_uses_http_metrics_path() {

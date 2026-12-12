@@ -90,9 +90,24 @@ public struct HistoryView: View {
     @State private var showAllEntities = false
     @State private var showEntityDetailsInSafeMode = false
     @State private var showChangeDetailsInSafeMode = false
-    @State private var derivedContent = HistoryDerivedContent.empty
-    @State private var historyDerivationTask: Task<HistoryDerivedContent, Never>?
-    @State private var historyDerivedIsLoading = false
+    private enum Derivation {
+        case ready(HistoryDerivedContent)
+        case loading(previous: HistoryDerivedContent, task: Task<HistoryDerivedContent, Never>)
+
+        var content: HistoryDerivedContent {
+            switch self {
+            case let .ready(content), let .loading(content, _):
+                return content
+            }
+        }
+
+        func cancel() {
+            if case let .loading(_, task) = self { task.cancel() }
+        }
+    }
+
+    @State private var derivation = Derivation.ready(.empty)
+    private var derivedContent: HistoryDerivedContent { derivation.content }
 
     private let columns = [GridItem(.adaptive(minimum: 180), spacing: AetowerDesign.Spacing.md)]
 
@@ -165,8 +180,8 @@ public struct HistoryView: View {
         }
         .onDisappear {
             state.setHistoryVisible(false)
-            historyDerivationTask?.cancel()
-            historyDerivationTask = nil
+            derivation.cancel()
+            derivation = .ready(derivedContent)
         }
         .onChange(of: range) { _, newValue in
             state.setHistoryWindow(seconds: newValue.rawValue)
@@ -215,15 +230,18 @@ public struct HistoryView: View {
                 description: Text(historyLoadError)
             )
             .frame(maxWidth: .infinity)
-        } else if historyDerivedIsLoading && derivedContent.hostFrictionSamples.isEmpty {
-            historyLoadingState
         } else {
-            hostTrendSection
-            historyDiffSection
-            recurringEntitiesSection
-            changeSummariesSection
-            historyLoadMoreSection
-            storeCoverageSection
+            switch derivation {
+            case let .loading(previous, _) where previous.hostFrictionSamples.isEmpty:
+                historyLoadingState
+            case .loading, .ready:
+                hostTrendSection
+                historyDiffSection
+                recurringEntitiesSection
+                changeSummariesSection
+                historyLoadMoreSection
+                storeCoverageSection
+            }
         }
     }
 
@@ -257,19 +275,19 @@ public struct HistoryView: View {
                 )
                 HorizonGraph(
                     title: "Memory",
-                    subtitle: "peak \(formatBytes(memorySamples.max().map { UInt64(max(0, $0)) } ?? 0))",
+                    subtitle: "peak \(memorySamples.max().flatMap(historyUnsignedValue).map(formatBytes) ?? "n/a")",
                     samples: memorySamples,
                     timestamps: timestamps,
                     tone: AetowerDesign.Tone.memory,
-                    format: { formatBytes(UInt64(max(0, $0))) }
+                    format: { historyUnsignedValue($0).map(formatBytes) ?? "n/a" }
                 )
                 HorizonGraph(
                     title: "Network",
-                    subtitle: "peak \(formatRate(networkSamples.max().map { UInt64(max(0, $0)) } ?? 0))",
+                    subtitle: "peak \(networkSamples.max().flatMap(historyUnsignedValue).map(formatRate) ?? "n/a")",
                     samples: networkSamples,
                     timestamps: timestamps,
                     tone: AetowerDesign.Tone.network,
-                    format: { formatRate(UInt64(max(0, $0))) }
+                    format: { historyUnsignedValue($0).map(formatRate) ?? "n/a" }
                 )
                 HorizonGraph(
                     title: "GPU",
@@ -407,7 +425,7 @@ public struct HistoryView: View {
                     "Range end",
                     value: rangeFollowsNow
                         ? "now"
-                        : historyTimestamp(UInt64(max(0.0, rangeEndDate.timeIntervalSince1970) * 1000))
+                        : historyTimestamp(historyUnsignedValue(rangeEndDate.timeIntervalSince1970 * 1000))
                 )
                 LabeledContent(
                     "Loaded samples",
@@ -598,23 +616,24 @@ public struct HistoryView: View {
     private func recomputeDerivedContent() async {
         let snapshots = state.historySnapshots
         let token = historyDerivationToken
-        historyDerivationTask?.cancel()
+        derivation.cancel()
         guard !snapshots.isEmpty else {
-            historyDerivedIsLoading = false
-            derivedContent = .empty
+            derivation = .ready(.empty)
             return
         }
 
-        historyDerivedIsLoading = true
         let derivationStarted = CFAbsoluteTimeGetCurrent()
         let task = Task.detached(priority: .utility) {
             buildHistoryDerivedContent(from: snapshots)
         }
-        historyDerivationTask = task
+        derivation = .loading(previous: derivedContent, task: task)
         let derived = await task.value
-        guard !Task.isCancelled, historyDerivationToken == token else { return }
-        derivedContent = derived
-        historyDerivedIsLoading = false
+        guard case let .loading(previous, current) = derivation, current == task else { return }
+        guard !Task.isCancelled, !task.isCancelled, historyDerivationToken == token else {
+            derivation = .ready(previous)
+            return
+        }
+        derivation = .ready(derived)
         state.recordHistoryDerivedDiagnostics(
             durationMillis: (CFAbsoluteTimeGetCurrent() - derivationStarted) * 1000.0,
             snapshotCount: snapshots.count,
@@ -761,7 +780,8 @@ private struct HistoryDeltaMetricCard: View {
     private var deltaLabel: String {
         if bytesMode {
             let prefix = delta.delta > 0 ? "+" : delta.delta < 0 ? "-" : ""
-            return "\(prefix)\(formatBytes(UInt64(abs(delta.delta))))"
+            guard let bytes = historyUnsignedValue(abs(delta.delta)) else { return "n/a" }
+            return "\(prefix)\(formatBytes(bytes))"
         }
         let prefix = delta.delta > 0 ? "+" : ""
         return "\(prefix)\(valueLabel(delta.delta))"
@@ -769,13 +789,20 @@ private struct HistoryDeltaMetricCard: View {
 
     private func valueLabel(_ value: Double) -> String {
         if bytesMode {
-            return formatBytes(UInt64(max(0, value)))
+            return historyUnsignedValue(value).map(formatBytes) ?? "n/a"
         }
         if rateMode {
             return formatWakeups(Float(value))
         }
         return String(format: "%.1f%@", value, valueSuffix)
     }
+}
+
+/// Round fractional display samples toward zero. Double(UInt64.max)
+/// rounds up to 2^64, so even equality at that boundary is out of range.
+func historyUnsignedValue(_ sample: Double) -> UInt64? {
+    guard sample.isFinite, sample >= 0 else { return nil }
+    return UInt64(exactly: sample.rounded(.towardZero))
 }
 
 private func historyMachineFriction(_ snapshot: SystemSnapshot) -> Double {
@@ -794,9 +821,9 @@ private func historyEntityDeltaSummary(_ entity: SnapshotEntityDeltaReport) -> S
     let friction = String(format: "%+.1f", entity.friction.delta)
     let cpu = String(format: "%+.1f%%", entity.cpuPercent.delta)
     let wakeups = String(format: "%+.0f/s", entity.wakeupsPerSecond.delta)
-    let memory = formatBytes(UInt64(max(0, entity.memoryBytes.after)))
+    let memory = historyUnsignedValue(entity.memoryBytes.after).map(formatBytes) ?? "n/a"
     let footprint = entity.memoryPhysicalFootprintBytes.after > 0
-        ? " · footprint \(formatBytes(UInt64(max(0, entity.memoryPhysicalFootprintBytes.after))))"
+        ? " · footprint \(historyUnsignedValue(entity.memoryPhysicalFootprintBytes.after).map(formatBytes) ?? "n/a")"
         : ""
     return "friction \(friction) · CPU \(cpu) · wakeups \(wakeups) · resident \(memory)\(footprint)"
 }

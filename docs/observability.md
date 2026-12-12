@@ -25,6 +25,12 @@ environment:
   `http://localhost:4318/v1/metrics`).
 - `AETOWER_OTLP_INTERVAL_SECS` — export cadence in seconds (default `30`,
   minimum `5`).
+- `AETOWER_OTLP_ENABLED` — `1`, `true`, or `yes` enables export. Use
+  `0`, `false`, or `no` to disable it. Uppercase words also work.
+
+The engine reads these settings at startup. An invalid HTTP(S) URL, interval
+or enable flag disables the optional exporter and records the setting name
+in diagnostics. Local monitoring remains available.
 
 All metrics are **gauges**. The export carries the resource attribute
 `service.name=aetower`. Per-entity metrics add the labels `entity.id`,

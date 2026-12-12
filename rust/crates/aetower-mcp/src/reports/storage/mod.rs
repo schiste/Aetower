@@ -12,7 +12,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
+        atomic::{AtomicU64, Ordering as AtomicOrdering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -465,7 +465,6 @@ mod events;
 mod fingerprint;
 // Incremental measurement is event-driven and bounded. Cache-first projections
 // may schedule it, but they must not block on a full filesystem walk.
-#[allow(dead_code)]
 mod incremental;
 mod jobs;
 mod models;

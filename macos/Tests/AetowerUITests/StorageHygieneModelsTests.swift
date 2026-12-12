@@ -2,6 +2,14 @@
 import XCTest
 
 final class StorageHygieneModelsTests: XCTestCase {
+    func testStorageFileSizeUsesFileUnitsAndClamps() {
+        for value in [UInt64(0), 1024, .max] {
+            XCTAssertEqual(storageFileSize(value), ByteCountFormatter.string(
+                fromByteCount: Int64(clamping: value), countStyle: .file
+            ))
+        }
+    }
+
     func testStorageSituationPublicationTracksFreshMeasurementsAndDirtyEvents() throws {
         let initial = try storageSituation(
             capturedAtMillis: 10,

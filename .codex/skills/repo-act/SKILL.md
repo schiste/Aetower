@@ -23,6 +23,11 @@ description: Use after repo-onboarding or Explore when moving from orientation i
 - Run the fastest relevant test command first.
 - Exercise null/error returns in FFI ownership wrappers before app adoption;
   reject null handles before constructing an owner.
+- For independent drafts that share files or introduce checks for each other,
+  test the combined sources in a disposable copy. Use the common base and a
+  three-way comparison to distinguish shifted patch context from a conflict.
+  Run the combined static gates and affected tests even when the text merges
+  cleanly. Fix interactions on the owning branch and repeat the check.
 - Check likely entrypoints and impacted callers before finishing.
 - For macOS app responsiveness, use an owned recoverable foreground fixture;
   wait for its event loop and verify active/key-window state before blocking it.

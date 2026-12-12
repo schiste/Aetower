@@ -276,14 +276,25 @@ public struct TimelineView: View {
         .onDisappear {
             filterTask?.cancel()
             filterTask = nil
+            filteredEventsCache = []
+            isFiltering = false
         }
     }
 
-    private var filterCacheToken: String {
-        let newestEventID = events.last?.id ?? ""
-        let oldestEventID = events.first?.id ?? ""
-        let categoryLabelValue = categoryFilter.map(categoryLabel) ?? "all"
-        return "\(events.count)|\(oldestEventID)|\(newestEventID)|\(severityFilter.rawValue)|\(categoryLabelValue)|\(searchText.lowercased())"
+    private struct FilterKey: Equatable {
+        let generation: UInt64
+        let severity: TimelineSeverityFilter
+        let category: TimelineCategory?
+        let query: String
+    }
+
+    private var filterCacheToken: FilterKey {
+        FilterKey(
+            generation: state.timelineGeneration,
+            severity: severityFilter,
+            category: categoryFilter,
+            query: searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        )
     }
 
     private var visibleEvents: [TimelineEvent] {
@@ -299,7 +310,7 @@ public struct TimelineView: View {
         let events = self.events
         let severityFilter = self.severityFilter
         let categoryFilter = self.categoryFilter
-        let query = self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = token.query
         let task = Task.detached(priority: .utility) {
             buildFilteredTimelineEvents(
                 from: events,
@@ -310,11 +321,13 @@ public struct TimelineView: View {
         }
         filterTask = task
         let filtered = await task.value
-        guard !Task.isCancelled, filterCacheToken == token else { return }
+        guard filterTask == task else { return }
+        filterTask = nil
+        isFiltering = false
+        guard !Task.isCancelled, !task.isCancelled, filterCacheToken == token else { return }
         filteredEventsCache = filtered
         visibleEventLimit = defaultVisibleEventLimit
         expandTimelineRowsInSafeMode = false
-        isFiltering = false
         state.recordTimelinePayloadDiagnostics(
             totalEventCount: events.count,
             filteredEventCount: filtered.count,

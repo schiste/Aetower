@@ -9,21 +9,17 @@ struct RepositoryGitHubStatusRequest: Sendable {
 }
 
 struct RepositoryGitHubProviderClient: Sendable {
-    typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+    typealias Transport = RepositoryProviderHTTP.Transport
 
     static let live = RepositoryGitHubProviderClient()
 
-    private let baseURL: URL
-    private let transport: Transport
-    private let decoder: JSONDecoder
+    private let http: RepositoryProviderHTTP
 
     init(
         baseURL: URL = URL(string: "https://api.github.com")!,
         transport: @escaping Transport = Self.urlSessionTransport
     ) {
-        self.baseURL = baseURL
-        self.transport = transport
-        self.decoder = JSONDecoder()
+        http = RepositoryProviderHTTP(baseURL: baseURL, transport: transport)
     }
 
     /// Re-run a GitHub Actions workflow run. Turns the read-only CI tile into a
@@ -59,37 +55,32 @@ struct RepositoryGitHubProviderClient: Sendable {
                 path: ["repos", request.owner, request.repo],
                 token: token
             )
-            var warnings: [String] = []
             let defaultBranch = repository.defaultBranch
             let branch = normalizedOptional(request.currentBranch) ?? defaultBranch
             let checkedRef = normalizedOptional(request.currentHead) ?? branch
 
-            let openPrCount = await fetchOpenPrCount(
-                owner: request.owner,
-                repo: request.repo,
-                token: token,
-                warnings: &warnings
-            )
-            let latestPrs = await fetchLatestPullRequests(
-                owner: request.owner,
-                repo: request.repo,
-                token: token,
-                warnings: &warnings
-            )
-            let workflowRuns = await fetchLatestWorkflowRuns(
-                owner: request.owner,
-                repo: request.repo,
-                branch: branch,
-                token: token,
-                warnings: &warnings
-            )
-            let checks = await fetchLatestChecks(
-                owner: request.owner,
-                repo: request.repo,
-                ref: checkedRef,
-                token: token,
-                warnings: &warnings
-            )
+            async let count = collectingWarnings { warnings in
+                await fetchOpenPrCount(owner: request.owner, repo: request.repo, token: token, warnings: &warnings)
+            }
+            async let pulls = collectingWarnings { warnings in
+                await fetchLatestPullRequests(owner: request.owner, repo: request.repo, token: token, warnings: &warnings)
+            }
+            async let runs = collectingWarnings { warnings in
+                await fetchLatestWorkflowRuns(
+                    owner: request.owner, repo: request.repo, branch: branch, token: token, warnings: &warnings
+                )
+            }
+            async let results = collectingWarnings { warnings in
+                await fetchLatestChecks(
+                    owner: request.owner, repo: request.repo, ref: checkedRef, token: token, warnings: &warnings
+                )
+            }
+
+            let (openPrCount, countWarnings) = await count
+            let (latestPrs, pullWarnings) = await pulls
+            let (workflowRuns, runWarnings) = await runs
+            let (checks, checkWarnings) = await results
+            let warnings = countWarnings + pullWarnings + runWarnings + checkWarnings
 
             let latestRun = workflowRuns.first
             let latestWorkflowConclusion = normalizedOptional(latestRun?.conclusion)
@@ -130,6 +121,14 @@ struct RepositoryGitHubProviderClient: Sendable {
                 warnings: ["GitHub refresh failed: \(error.localizedDescription)"]
             )
         }
+    }
+
+    private func collectingWarnings<T: Sendable>(
+        _ fetch: @Sendable (inout [String]) async -> T
+    ) async -> (T, [String]) {
+        var warnings: [String] = []
+        let value = await fetch(&warnings)
+        return (value, warnings)
     }
 
     private func fetchOpenPrCount(
@@ -263,48 +262,42 @@ struct RepositoryGitHubProviderClient: Sendable {
         queryItems: [URLQueryItem] = [],
         token: String?
     ) async throws -> T {
-        let url = try url(path: path, queryItems: queryItems)
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("Aetower", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        if let token, !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
-        let (data, response) = try await transport(request)
-        guard (200..<300).contains(response.statusCode) else {
-            let message = try? decoder.decode(GitHubErrorMessage.self, from: data).message
-            throw RepositoryGitHubHTTPFailure(statusCode: response.statusCode, message: message)
-        }
-        return try decoder.decode(type, from: data)
+        let data = try await send("GET", path: path, queryItems: queryItems, token: token)
+        return try http.decoder.decode(type, from: data)
     }
 
-    /// POST with no decoded body — for action endpoints (workflow re-run) that
-    /// return 201/204. Shares the auth headers and error mapping with `get`.
+    /// Workflow actions can return 201/204 without a JSON body.
     private func post(path: [String], token: String?) async throws {
-        let url = try url(path: path, queryItems: [])
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        _ = try await send("POST", path: path, queryItems: [], token: token)
+    }
+
+    private func send(
+        _ method: String,
+        path: [String],
+        queryItems: [URLQueryItem],
+        token: String?
+    ) async throws -> Data {
+        var request = URLRequest(url: try url(path: path, queryItems: queryItems))
+        request.httpMethod = method
         request.setValue("Aetower", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         if let token, !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await transport(request)
+        let (data, response) = try await http.transport(request)
         guard (200..<300).contains(response.statusCode) else {
-            let message = try? decoder.decode(GitHubErrorMessage.self, from: data).message
+            let message = try? http.decoder.decode(GitHubErrorMessage.self, from: data).message
             throw RepositoryGitHubHTTPFailure(statusCode: response.statusCode, message: message)
         }
+        return data
     }
 
     private func url(path: [String], queryItems: [URLQueryItem]) throws -> URL {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+        guard var components = URLComponents(url: http.baseURL, resolvingAgainstBaseURL: false) else {
             throw RepositoryGitHubProviderError.invalidBaseURL
         }
-        components.percentEncodedPath = "/" + path.map(Self.percentEncodePathSegment).joined(separator: "/")
+        components.percentEncodedPath = "/" + path.map(RepositoryProviderHTTP.encodePathSegment).joined(separator: "/")
         components.queryItems = queryItems.isEmpty ? nil : queryItems
         guard let url = components.url else {
             throw RepositoryGitHubProviderError.invalidURL
@@ -386,16 +379,6 @@ struct RepositoryGitHubProviderClient: Sendable {
             capturedAtMillis: nowMillis,
             warnings: ["GitHub refresh failed: HTTP \(error.statusCode)\(error.detailSuffix)."]
         )
-    }
-
-    private static func percentEncodePathSegment(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? value
-    }
-
-    private static var pathSegmentAllowed: CharacterSet {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
-        return allowed
     }
 
     private static func urlSessionTransport(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

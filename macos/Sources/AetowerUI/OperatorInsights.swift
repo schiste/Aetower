@@ -34,13 +34,6 @@ enum OperatorSeverity: Int, Comparable {
     }
 }
 
-struct HostIncidentSummary {
-    let severity: OperatorSeverity
-    let title: String
-    let summary: String
-    let action: String
-}
-
 struct BurdenLeaderSummary: Identifiable {
     let id: String
     let title: String
@@ -57,80 +50,6 @@ struct OperatorRecommendationSummary: Identifiable {
     let detail: String
     let action: String
     let severity: OperatorSeverity
-}
-
-struct OperatorHealthCheckSummary: Identifiable {
-    let id: String
-    let title: String
-    let value: String
-    let detail: String
-    let footer: String
-    let severity: OperatorSeverity
-}
-
-func buildHostIncident(
-    snapshot: SystemSnapshot,
-    history: HistoryRangeSummary?
-) -> HostIncidentSummary? {
-    let host = snapshot.host
-    let memoryBand = operatorHostPressureBand(host)
-    let wakeupBand = operatorWakeupBand(host.wakeupsPerSecond)
-    let storeBand = history.map(operatorHistorySeverity) ?? .info
-    let dominantSeverity = max(memoryBand, max(wakeupBand, storeBand))
-    guard dominantSeverity != .info else {
-        return nil
-    }
-
-    if memoryBand >= wakeupBand && memoryBand >= storeBand {
-        let memoryLeaders = snapshot.entities
-            .sorted {
-                if $0.friction.pressureScore != $1.friction.pressureScore {
-                    return $0.friction.pressureScore > $1.friction.pressureScore
-                }
-                if $0.metrics.diskReadBps != $1.metrics.diskReadBps {
-                    return $0.metrics.diskReadBps > $1.metrics.diskReadBps
-                }
-                return $0.metrics.memoryResidentBytes > $1.metrics.memoryResidentBytes
-            }
-            .prefix(3)
-            .map(\.displayName)
-            .joined(separator: ", ")
-        let pagingBps = host.memoryPageinBps + host.memoryPageoutBps
-        let swapIOBps = host.memorySwapinBps + host.memorySwapoutBps
-        let compressorBps = host.memoryCompressionBps + host.memoryDecompressionBps
-        return HostIncidentSummary(
-            severity: memoryBand,
-            title: "Memory contention is affecting performance",
-            summary: "Impact \(String(format: "%.0f%%", hostMemoryPerformanceImpactScore(host))): paging \(formatRate(pagingBps)), swap I/O \(formatRate(swapIOBps)), compressor \(formatRate(compressorBps)).",
-            action: memoryLeaders.isEmpty
-                ? "Reduce the entities actively reading and holding resident memory first."
-                : "Start with the current contention leaders: \(memoryLeaders)."
-        )
-    }
-
-    if wakeupBand >= storeBand {
-        let leader = snapshot.entities.max {
-            $0.metrics.wakeupsPerSecond < $1.metrics.wakeupsPerSecond
-        }
-        return HostIncidentSummary(
-            severity: wakeupBand,
-            title: "Machine is wakeup-heavy",
-            summary: "Host wakeups are \(formatWakeups(host.wakeupsPerSecond)); background polling is likely affecting battery life.",
-            action: leader.map {
-                "Start with \($0.displayName) at \(formatWakeups($0.metrics.wakeupsPerSecond)) and reduce watcher or polling churn."
-            } ?? "Reduce timer-driven and polling-heavy workloads first."
-        )
-    }
-
-    guard let history else {
-        return nil
-    }
-    return HostIncidentSummary(
-        severity: storeBand,
-        title: "Persisted history store needs attention",
-        summary: "\(formatBytes(history.storeBytes)) DB, \(formatBytes(history.walBytes)) WAL, \(history.quarantineCount) quarantined rows.",
-        action: "Shorten retention or let Aetower compact the store before History becomes operator-hostile."
-    )
 }
 
 func buildBurdenLeaders(entities: [EntitySnapshot], host: HostSnapshot) -> [BurdenLeaderSummary] {
@@ -307,75 +226,6 @@ func buildOperatorRecommendations(
     return Array(recommendations.prefix(5))
 }
 
-func buildSelfHealthChecks(
-    snapshot: SystemSnapshot,
-    diagnostics: DiagnosticsOverview,
-    history: HistoryRangeSummary?,
-    runtime: RuntimeLagMetrics,
-    localMcpServerHealthy: Bool
-) -> [OperatorHealthCheckSummary] {
-    var checks = [
-        OperatorHealthCheckSummary(
-            id: "runtime",
-            title: "Runtime",
-            value: operatorRuntimeSeverity(runtime).label,
-            detail: String(
-                format: "tick %.1f ms vs target %.1f ms · helpers %u (%u stale)",
-                runtime.engineTickMillis,
-                runtime.targetTickMillis,
-                runtime.mcpHelperCount,
-                runtime.staleMcpHelperCount
-            ),
-            footer: "Keep collection, persistence, and helper churn under the active tick budget.",
-            severity: operatorRuntimeSeverity(runtime)
-        ),
-        OperatorHealthCheckSummary(
-            id: "diagnostics",
-            title: "Diagnostics",
-            value: operatorDiagnosticsSeverity(diagnostics).label,
-            detail: operatorDiagnosticsDetail(diagnostics),
-            footer: "Reduce retained warning/error noise so the stream stays operator-grade.",
-            severity: operatorDiagnosticsSeverity(diagnostics)
-        ),
-        OperatorHealthCheckSummary(
-            id: "capabilities",
-            title: "Capabilities",
-            value: capabilityHealthValue(snapshot.capabilities),
-            detail: capabilityHealthDetail(snapshot.capabilities),
-            footer: "Grant or configure missing capabilities before trusting attribution depth.",
-            severity: capabilityOverallSeverity(snapshot.capabilities)
-        ),
-        OperatorHealthCheckSummary(
-            id: "mcp",
-            title: "Local MCP",
-            value: localMcpServerHealthy ? "Live" : "Down",
-            detail: localMcpServerHealthy
-                ? mcpHelperHealthDetail(runtime)
-                : "The in-app MCP socket is not currently reachable.",
-            footer: localMcpServerHealthy
-                ? "Watch helper count and stale sessions so local agent access remains cheap and reliable."
-                : "Bring the local socket back before relying on agent-facing tools.",
-            severity: localMcpServerHealthy ? mcpHelperHealthSeverity(runtime) : .warning
-        ),
-    ]
-
-    if let history {
-        checks.insert(
-            OperatorHealthCheckSummary(
-                id: "history",
-                title: "History store",
-                value: operatorHistorySeverity(history).label,
-                detail: "\(formatBytes(history.storeBytes)) DB · \(formatBytes(history.walBytes)) WAL · \(history.snapshotCount) snapshots",
-                footer: "Trim retention or let compaction run before heavy tabs become expensive again.",
-                severity: operatorHistorySeverity(history)
-            ),
-            at: 2
-        )
-    }
-
-    return checks
-}
-
 func capabilityConsequenceText(_ capability: CapabilitySnapshot) -> String {
     switch capability.kind {
     case .accessibility:
@@ -466,51 +316,6 @@ private func topEntityNames<T: Comparable>(snapshot: SystemSnapshot, metric: (En
     return leaders.joined(separator: ", ")
 }
 
-private func operatorDiagnosticsDetail(_ diagnostics: DiagnosticsOverview) -> String {
-    if let lastErrorMillis = diagnostics.lastErrorMillis {
-        let ageSeconds = max(0, Int((Date().timeIntervalSince1970 * 1000 - Double(lastErrorMillis)) / 1000))
-        if ageSeconds < 900 {
-            return "Most recent retained error is current."
-        }
-        return "Most recent retained error is stale (\(ageSeconds / 60)m ago)."
-    }
-    return "No retained diagnostics errors."
-}
-
-private func capabilityOverallSeverity(_ capabilities: [CapabilitySnapshot]) -> OperatorSeverity {
-    capabilities
-        .map { capability in
-            switch capability.state {
-            case .denied:
-                return OperatorSeverity.warning
-            case .requested:
-                return OperatorSeverity.info
-            case .unknown:
-                return OperatorSeverity.info
-            case .unavailable:
-                return capabilityRemediationText(capability) == "This capability is not available on the current system or configuration."
-                    ? .info
-                    : .warning
-            case .granted:
-                return capability.health == .degraded ? .warning : .info
-            }
-        }
-        .max() ?? .info
-}
-
-private func capabilityHealthValue(_ capabilities: [CapabilitySnapshot]) -> String {
-    let grantedCount = capabilities.filter { $0.state == .granted }.count
-    return "\(grantedCount)/\(capabilities.count) live"
-}
-
-private func capabilityHealthDetail(_ capabilities: [CapabilitySnapshot]) -> String {
-    let degraded = capabilities.filter { $0.health == .degraded || $0.state == .denied || $0.state == .unavailable }
-    if degraded.isEmpty {
-        return "No blocking capability gaps are currently detected."
-    }
-    return degraded.prefix(3).map { capabilityKindDisplayName($0.kind) }.joined(separator: ", ")
-}
-
 private func operatorHostPressureBand(_ host: HostSnapshot) -> OperatorSeverity {
     switch hostPressureBand(host) {
     case .severe:
@@ -577,26 +382,6 @@ private func operatorRuntimeSeverity(_ runtime: RuntimeLagMetrics) -> OperatorSe
         return .warning
     }
     return .info
-}
-
-private func mcpHelperHealthSeverity(_ runtime: RuntimeLagMetrics) -> OperatorSeverity {
-    if runtime.staleMcpHelperCount > 0 || runtime.mcpHelperCount >= 8 {
-        return .critical
-    }
-    if runtime.mcpHelperCount >= 4 {
-        return .warning
-    }
-    return .info
-}
-
-private func mcpHelperHealthDetail(_ runtime: RuntimeLagMetrics) -> String {
-    if runtime.staleMcpHelperCount > 0 {
-        return "\(runtime.staleMcpHelperCount) helper process(es) have been alive for more than 15 minutes. Helpers should exit when clients disconnect; review their owners before taking any manual action."
-    }
-    if runtime.mcpHelperCount > 0 {
-        return "\(runtime.mcpHelperCount) helper process(es) are currently attached to local MCP clients."
-    }
-    return "The in-app MCP socket is available for local agents."
 }
 
 // operatorFormatBytes/Rate/Wakeups removed — use the shared

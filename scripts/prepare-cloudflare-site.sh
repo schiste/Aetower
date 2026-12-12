@@ -33,6 +33,10 @@ cp "$SITE_SOURCE/llms.txt" "$SITE_OUTPUT/llms.txt"
 APPCAST_URL="${AETOWER_APPCAST_URL:-https://aetower.dev/releases/appcast.xml}"
 LIVE_VERSION="$(curl -fsS --max-time 5 "$APPCAST_URL" 2>/dev/null \
     | grep -oE '<sparkle:shortVersionString>[^<]+' | head -1 | cut -d'>' -f2 || true)"
+if [ -n "$LIVE_VERSION" ] && ! printf '%s\n' "$LIVE_VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}([-+][A-Za-z0-9.-]+)*$'; then
+    echo "invalid appcast version, keeping the committed version" >&2
+    LIVE_VERSION=""
+fi
 if [ -n "$LIVE_VERSION" ]; then
     sed -i '' -E "s|(<span class=\"ver\">)v[^<]*(</span>)|\\1v$LIVE_VERSION\\2|" \
         "$SITE_OUTPUT/index.html"
@@ -40,7 +44,7 @@ if [ -n "$LIVE_VERSION" ]; then
         "$SITE_OUTPUT/index.html"
     printf 'version chip set from appcast: v%s\n' "$LIVE_VERSION"
 else
-    printf 'version chip left at committed value (appcast unreachable)\n'
+    printf 'version chip left at committed value\n'
 fi
 # Static site assets checked into site/assets (e.g. product screenshots).
 # The brand icon is generated separately below and may overwrite its slot.
@@ -58,6 +62,8 @@ else
     sh "$ROOT/scripts/generate-app-icon.sh" >/dev/null
     cp "$FALLBACK_ICON" "$SITE_OUTPUT/assets/aetower-app-icon-preview.png"
 fi
+
+"${PYTHON_BIN:-python3}" "$ROOT/scripts/check-site-config.py" "$SITE_OUTPUT"
 
 printf 'prepared Cloudflare Pages website: %s\n' "$SITE_OUTPUT"
 printf 'deploy with: sh scripts/deploy-website.sh\n'

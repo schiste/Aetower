@@ -3315,7 +3315,13 @@ impl StorageSizeIndex {
         };
         let root_key = storage_situation_roots_key(roots);
         let Ok(mut statement) = connection.prepare(
-            "SELECT status, updated_at_millis, dirty_paths_json, measured_path_count,
+            "SELECT status, updated_at_millis,
+                    CASE WHEN NOT json_valid(dirty_paths_json) THEN 0
+                         WHEN json_type(dirty_paths_json) <> 'array' THEN 0
+                         ELSE (SELECT CASE WHEN COUNT(*) = COUNT(CASE WHEN type = 'text' THEN 1 END)
+                                           THEN COUNT(*) ELSE 0 END
+                               FROM json_each(dirty_paths_json))
+                    END AS dirty_path_count, measured_path_count,
                     measured_file_count, partial, last_error
              FROM storage_measurement_job
              WHERE root_key = ?1
@@ -3328,18 +3334,15 @@ impl StorageSizeIndex {
             .query_row(params![root_key], |row| {
                 let status: String = row.get(0)?;
                 let updated_at_millis: i64 = row.get(1)?;
-                let dirty_paths_json: String = row.get(2)?;
+                let dirty_path_count: i64 = row.get(2)?;
                 let measured_path_count: i64 = row.get(3)?;
                 let measured_file_count: i64 = row.get(4)?;
                 let partial: i64 = row.get(5)?;
                 let last_error: Option<String> = row.get(6)?;
-                let dirty_path_count = serde_json::from_str::<Vec<String>>(&dirty_paths_json)
-                    .map(|paths| paths.len().min(u64::MAX as usize) as u64)
-                    .unwrap_or_default();
                 Ok(StoragePipelineMeasurementDebug {
                     latest_status: Some(status),
                     latest_updated_millis: Some(updated_at_millis.max(0) as u64),
-                    latest_dirty_path_count: dirty_path_count,
+                    latest_dirty_path_count: dirty_path_count.max(0) as u64,
                     latest_measured_path_count: measured_path_count.max(0) as u64,
                     latest_measured_file_count: measured_file_count.max(0) as u64,
                     latest_partial: partial != 0,

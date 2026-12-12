@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use aetower_collector::{RawProcessSample, index_processes};
 use aetower_identity::{EntitySeed, IdentityMap};
 use aetower_model::{
     AggregateMetrics, AttributionConfidence, ComponentKind, ComponentSnapshot, EntityKind,
     EntitySnapshot, FrontmostAppState, ProcessLineageNode, ProvenanceKind, ProvenanceSnapshot,
+    RawProcessSample, index_processes,
 };
 
 const MAX_COMPONENT_DETAIL_CHARS: usize = 160;

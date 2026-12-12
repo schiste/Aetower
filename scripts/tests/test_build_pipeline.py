@@ -200,6 +200,17 @@ run_full_swift_checks
                     self.assertEqual(lines, ["swift test /usr/bin/swift test",
                                              "skip swift build all products built by swift test"])
 
+    def test_dependency_preflight_rejects_runtime_basic_toml(self):
+        self.executable("cargo-deny", "#!/bin/sh\nexit 0\n")
+        self.executable("cargo", """#!/bin/sh
+[ "$*" = "tree --locked --workspace --exclude uniffi-bindgen-swift --edges normal,build --prefix none" ] || exit 9
+echo "basic-toml v0.1.10"
+""")
+        result = subprocess.run(["sh", str(self.root / "scripts/check-dependencies.sh")],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("basic-toml is allowed only", result.stderr)
+
     def test_dependency_preflight_preserves_checks_and_cargo_override(self):
         self.executable("cargo-deny", '''#!/usr/bin/env python3
 import json, os, sys
@@ -226,6 +237,8 @@ sys.exit(int(os.environ.get("FAKE_DENY_EXIT", "0")))
         self.executable("git", "#!/bin/sh\nexit 0\n")
         for tool in ("gitleaks", "swiftlint"):
             self.executable(tool, "#!/bin/sh\nexit 0\n")
+        # Keep the mock Cargo tree query independent of the Python pipeline spy.
+        self.executable("cargo", '#!/bin/sh\n[ "$1" = tree ] || exit 9\necho "aetower-ffi v0.1.0"\n')
         self.executable("python3", '#!/bin/sh\nprintf "%s\\n" pipeline >> "$AETOWER_TEST_EVENTS"\n')
         self.executable("cargo-deny", '#!/bin/sh\nprintf "%s\\n" deny >> "$AETOWER_TEST_EVENTS"\nexit "$FAKE_DENY_EXIT"\n')
         events = self.root / "gate-events"
