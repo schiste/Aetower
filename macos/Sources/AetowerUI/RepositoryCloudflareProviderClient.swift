@@ -6,21 +6,17 @@ struct RepositoryCloudflareStatusRequest: Sendable {
 }
 
 struct RepositoryCloudflareProviderClient: Sendable {
-    typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+    typealias Transport = RepositoryProviderHTTP.Transport
 
     static let live = RepositoryCloudflareProviderClient()
 
-    private let baseURL: URL
-    private let transport: Transport
-    private let decoder: JSONDecoder
+    private let http: RepositoryProviderHTTP
 
     init(
         baseURL: URL = URL(string: "https://api.cloudflare.com/client/v4")!,
         transport: @escaping Transport = Self.urlSessionTransport
     ) {
-        self.baseURL = baseURL
-        self.transport = transport
-        self.decoder = JSONDecoder()
+        http = RepositoryProviderHTTP(baseURL: baseURL, transport: transport)
     }
 
     func fetchStatus(
@@ -228,7 +224,7 @@ struct RepositoryCloudflareProviderClient: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
         let data = try await checkedResponse(request)
-        return try decoder.decode(type, from: data)
+        return try http.decoder.decode(type, from: data)
     }
 
     private func post(path: [String], token: String?) async throws {
@@ -244,20 +240,20 @@ struct RepositoryCloudflareProviderClient: Sendable {
     }
 
     private func checkedResponse(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await transport(request)
+        let (data, response) = try await http.transport(request)
         guard (200..<300).contains(response.statusCode) else {
-            let message = try? decoder.decode(CloudflareErrorResponse.self, from: data).errorMessage
+            let message = try? http.decoder.decode(CloudflareErrorResponse.self, from: data).errorMessage
             throw RepositoryCloudflareHTTPFailure(statusCode: response.statusCode, message: message)
         }
         return data
     }
 
     private func url(path: [String], queryItems: [URLQueryItem]) throws -> URL {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+        guard var components = URLComponents(url: http.baseURL, resolvingAgainstBaseURL: false) else {
             throw RepositoryCloudflareProviderError.invalidBaseURL
         }
         let basePath = components.percentEncodedPath
-        let suffix = path.map(Self.percentEncodePathSegment).joined(separator: "/")
+        let suffix = path.map(RepositoryProviderHTTP.encodePathSegment).joined(separator: "/")
         components.percentEncodedPath = [basePath, suffix]
             .filter { !$0.isEmpty }
             .joined(separator: "/")
@@ -354,16 +350,6 @@ struct RepositoryCloudflareProviderClient: Sendable {
     private func normalizedOptional(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func percentEncodePathSegment(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? value
-    }
-
-    private static var pathSegmentAllowed: CharacterSet {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
-        return allowed
     }
 
     private static func urlSessionTransport(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

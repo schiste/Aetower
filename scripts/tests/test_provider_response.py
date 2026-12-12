@@ -4,14 +4,14 @@ import unittest
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "macos/Sources/AetowerUI/RepositoryCloudflareProviderClient.swift"
-FORBIDDEN = re.compile(r"""(?s)try await transport\(request\).*try await transport\(request\)""")
+FORBIDDEN = re.compile(r"""(?s)try await (?:http\.)?transport\(request\).*try await (?:http\.)?transport\(request\)""")
 
 
 class ProviderResponseTests(unittest.TestCase):
     def test_source(self):
-        match = FORBIDDEN.search(SOURCE.read_text())
-        if match:
-            self.fail(f"{SOURCE.name}: provider response: {match.group(0)}")
+        for source in (SOURCE, SOURCE.with_name("RepositoryGitHubProviderClient.swift")):
+            with self.subTest(source=source.name):
+                self.assertIsNone(FORBIDDEN.search(source.read_text()))
 
     def test_synthetic_violation(self):
-        self.assertRegex("try await transport(request)\ntry await transport(request)", FORBIDDEN)
+        self.assertRegex("try await http.transport(request)\ntry await http.transport(request)", FORBIDDEN)
