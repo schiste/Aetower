@@ -58,6 +58,9 @@ jobs:
           echo "rust=$rust_id" >> "$GITHUB_OUTPUT"
           echo "swift=$swift_id" >> "$GITHUB_OUTPUT"
 
+      - name: Check SwiftUI and site reachability
+        run: python3 scripts/check-ui-reachability.py
+
       # Dependency metadata needs package sources, but not compiled targets.
       - name: Restore Cargo dependency sources
         id: registry-cache
