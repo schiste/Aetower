@@ -31,6 +31,7 @@ use url::Url;
 mod registry;
 #[cfg(target_os = "macos")]
 mod version;
+mod version_cache;
 
 use registry::AdapterRegistry;
 
@@ -140,8 +141,7 @@ struct AdapterState {
     /// issued per `>= DEFAULT_MIN_REQUEST_INTERVAL_MILLIS`.
     last_reputation_request_millis: u64,
     /// App version (`CFBundleShortVersionString`) keyed by `.app` bundle path.
-    /// Resolved once per bundle (reads Info.plist), cached for the session.
-    version_cache: HashMap<String, Option<String>>,
+    version_cache: Arc<version_cache::VersionCache>,
 }
 
 struct Chau7FetchPlan {
@@ -355,7 +355,7 @@ impl Default for AdapterManager {
             virustotal_api_key: None,
             reputation_cache: HashMap::new(),
             last_reputation_request_millis: 0,
-            version_cache: HashMap::new(),
+            version_cache: Arc::default(),
         }));
         Self {
             registry: Arc::new(AdapterRegistry::new(Arc::clone(&state))),
@@ -820,7 +820,7 @@ impl AdapterManager {
             reputation_key,
             reputation_cache,
             last_reputation_request_millis,
-            mut version_cache,
+            version_cache,
         ) = {
             let guard = self.state.lock();
             let chromium_targets = capabilities
@@ -862,8 +862,6 @@ impl AdapterManager {
         // Tracks paths resolved during this pass so we can write them back into
         // the shared cache after the entity loop (codesign runs lock-free).
         let mut newly_signed: Vec<(String, (String, bool))> = Vec::new();
-        // App-version verdicts resolved this pass (bundle path → version).
-        let mut newly_versioned: Vec<(String, Option<String>)> = Vec::new();
         // Remaining budget for background (non-connected) codesign resolutions
         // this pass — bounds the amortized coverage fill so no single tick spikes.
         let mut signing_budget = MAX_BACKGROUND_SIGNING_PER_TICK;
@@ -1196,15 +1194,8 @@ impl AdapterManager {
                 if let Some(bundle_path) =
                     entity.executable_path.as_deref().and_then(app_bundle_path)
                 {
-                    let version = if let Some(hit) = version_cache.get(&bundle_path) {
-                        hit.clone()
-                    } else {
-                        let resolved = resolve_app_version(&bundle_path);
-                        version_cache.insert(bundle_path.clone(), resolved.clone());
-                        newly_versioned.push((bundle_path, resolved.clone()));
-                        resolved
-                    };
-                    entity.app_version = version;
+                    entity.app_version =
+                        version_cache.resolve(&bundle_path, || resolve_app_version(&bundle_path));
                 }
             }
 
@@ -1442,13 +1433,6 @@ impl AdapterManager {
                 guard.signing_cache.insert(path, verdict);
             }
         }
-        if !newly_versioned.is_empty() {
-            let mut guard = self.state.lock();
-            for (path, version) in newly_versioned {
-                guard.version_cache.insert(path, version);
-            }
-        }
-
         // Fire at most one VirusTotal lookup per refresh, gated by the rate
         // limiter (free tier = 4/min). The lookup runs on a detached thread so
         // the slow external call never blocks the snapshot; its result lands in
