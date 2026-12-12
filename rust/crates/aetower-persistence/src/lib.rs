@@ -81,8 +81,8 @@ struct PersistedSnapshotEnvelope {
 
 struct QuarantineCandidate<'a> {
     snapshot_id: i64,
-    captured_at_millis: u64,
-    sequence: u64,
+    captured_at_millis: i64,
+    sequence: i64,
     format_version: i64,
     json_blob: Option<&'a str>,
     bincode_blob: Option<&'a [u8]>,
@@ -874,8 +874,8 @@ impl HistoryStore {
                         if let Err(quarantine_error) = self.quarantine_row(
                             QuarantineCandidate {
                                 snapshot_id: id,
-                                captured_at_millis: captured_at_millis as u64,
-                                sequence: sequence as u64,
+                                captured_at_millis,
+                                sequence,
                                 format_version,
                                 json_blob: json_blob.as_deref(),
                                 bincode_blob: Some(&blob),
@@ -904,8 +904,8 @@ impl HistoryStore {
                         if let Err(quarantine_error) = self.quarantine_row(
                             QuarantineCandidate {
                                 snapshot_id: id,
-                                captured_at_millis: captured_at_millis as u64,
-                                sequence: sequence as u64,
+                                captured_at_millis,
+                                sequence,
                                 format_version,
                                 json_blob: Some(&json),
                                 bincode_blob: None,
@@ -1511,8 +1511,8 @@ impl HistoryStore {
              AND json_blob IS ?5 AND bincode_blob IS ?6",
                 params![
                     candidate.snapshot_id,
-                    candidate.captured_at_millis as i64,
-                    candidate.sequence as i64,
+                    candidate.captured_at_millis,
+                    candidate.sequence,
                     candidate.format_version,
                     candidate.json_blob,
                     candidate.bincode_blob
@@ -1529,8 +1529,8 @@ impl HistoryStore {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     candidate.snapshot_id,
-                    candidate.captured_at_millis as i64,
-                    candidate.sequence as i64,
+                    candidate.captured_at_millis,
+                    candidate.sequence,
                     candidate.format_version,
                     aetower_time::now_millis() as i64,
                     reason,
