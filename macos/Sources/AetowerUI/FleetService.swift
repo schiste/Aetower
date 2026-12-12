@@ -12,6 +12,7 @@ public final class FleetService {
     private var browser: NWBrowser?
     private var listener: NWListener?
     private weak var state: AppState?
+    private var incoming: [ObjectIdentifier: NWConnection] = [:]
     private var pollTimer: Timer?
     private var discoveredEndpoints: [String: NWEndpoint] = [:]
     /// Active poll connections keyed by peer ID. Each tick cancels the
@@ -53,14 +54,27 @@ public final class FleetService {
         guard listener == nil else { return }
         self.state = state
         startAdvertising(state: state)
+        guard let listener else { return }
         startBrowsing()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pollPeers() }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self, weak listener] timer in
+            guard let self, let listener else {
+                timer.invalidate()
+                return
+            }
+            Task { @MainActor in
+                guard self.listener === listener else { return }
+                self.pollPeers()
+            }
         }
     }
 
     public func stop() {
         isEnabled = false
+        state = nil
+        for connection in incoming.values {
+            connection.cancel()
+        }
+        incoming.removeAll()
         listener?.cancel()
         listener = nil
         browser?.cancel()
@@ -70,6 +84,7 @@ public final class FleetService {
         // Cancel every in-flight poll connection so they don't outlive
         // the service and write to deallocated state.
         for connection in activeConnections.values {
+            connection.stateUpdateHandler = nil
             connection.cancel()
         }
         activeConnections.removeAll()
@@ -83,39 +98,59 @@ public final class FleetService {
         do {
             let listener = try NWListener(using: .tcp)
             listener.service = NWListener.Service(type: Self.serviceType)
-            listener.newConnectionHandler = { [weak self, weak state] connection in
+            listener.newConnectionHandler = { [weak self, weak state, weak listener] connection in
                 Task { @MainActor in
-                    self?.handleIncoming(connection, state: state)
+                    guard let self, let listener, self.listener === listener else {
+                        connection.cancel()
+                        return
+                    }
+                    self.handleIncoming(connection, state: state)
                 }
             }
             // Only set isEnabled after the listener confirms it is
             // ready. Previously isEnabled was set before this call,
             // so the UI showed "On" even when the listener failed.
-            listener.stateUpdateHandler = { [weak self] listenerState in
+            listener.stateUpdateHandler = { [weak self, weak listener] listenerState in
                 Task { @MainActor in
-                    if case .ready = listenerState {
-                        self?.isEnabled = true
+                    guard let self, let listener, self.listener === listener else { return }
+                    switch listenerState {
+                    case .ready: self.isEnabled = true
+                    case .failed, .cancelled: self.stop()
+                    default: break
                     }
                 }
             }
             listener.start(queue: .main)
             self.listener = listener
         } catch {
-            // Listener allocation failed (port conflict, entitlement).
-            // isEnabled stays false so the UI shows the real state.
+            stop()
         }
     }
 
     private func handleIncoming(_ connection: NWConnection, state: AppState?) {
+        let id = ObjectIdentifier(connection)
+        incoming[id] = connection
+        // Bound the lifetime of peers that never send or finish reading.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak connection] in
+            guard let self, let connection, self.incoming[id] === connection else { return }
+            self.incoming.removeValue(forKey: id)
+            connection.cancel()
+        }
         connection.start(queue: .main)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak state] _, _, _, _ in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self, weak state] data, _, _, error in
             Task { @MainActor in
-                guard let state else { connection.cancel(); return }
+                guard let self, self.incoming[id] === connection else { return }
+                guard let state, data != nil, error == nil else {
+                    self.incoming.removeValue(forKey: id)
+                    connection.cancel()
+                    return
+                }
                 let json = state.exportSnapshotJSON()
                 let data = Data(json.utf8)
                 let header = "HTTP/1.1 200 OK\r\nContent-Length: \(data.count)\r\nContent-Type: application/json\r\n\r\n"
-                connection.send(content: Data(header.utf8) + data, completion: .contentProcessed { _ in
+                connection.send(content: Data(header.utf8) + data, completion: .contentProcessed { [weak self] _ in
                     connection.cancel()
+                    Task { @MainActor in self?.incoming.removeValue(forKey: id) }
                 })
             }
         }
@@ -125,8 +160,11 @@ public final class FleetService {
 
     private func startBrowsing() {
         let browser = NWBrowser(for: .bonjour(type: Self.serviceType, domain: nil), using: .tcp)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { @MainActor in self?.updatePeers(from: results) }
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            Task { @MainActor in
+                guard let self, let browser, self.browser === browser else { return }
+                self.updatePeers(from: results)
+            }
         }
         browser.start(queue: .main)
         self.browser = browser
