@@ -218,11 +218,12 @@ struct MonitorLiveEntityRow: View {
     var isNotResponding = false
 
     var body: some View {
-        HStack(spacing: AetowerDesign.Spacing.md) {
+        HStack(spacing: MonitorColumnLayout.spacing) {
             Circle()
                 .fill(row.anomalyDetected ? AetowerDesign.Status.error : AetowerDesign.Tone.friction)
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
+                .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: AetowerDesign.Spacing.xs) {
@@ -248,11 +249,24 @@ struct MonitorLiveEntityRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            metric(String(format: "%.1f%%", row.cpuPercent), label: "CPU")
-            metric(formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes)), label: "Memory")
-            metric(formatWakeups(row.wakeupsPerSecond), label: "Wakeups")
-            metric(String(row.processCount), label: "PIDs")
-            metric(String(format: "%.1f", row.frictionScore), label: "Friction")
+            metric(
+                String(format: "%.1f%%", row.cpuPercent),
+                width: MonitorColumnLayout.cpuWidth
+            )
+            metric(
+                formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes)),
+                width: MonitorColumnLayout.memoryWidth
+            )
+            metric(
+                formatWakeups(row.wakeupsPerSecond),
+                width: MonitorColumnLayout.wakeupsWidth
+            )
+            metric(String(row.processCount), width: MonitorColumnLayout.processCountWidth)
+            metric(String(format: "%.1f", row.frictionScore), width: MonitorColumnLayout.frictionWidth)
+
+            Color.clear
+                .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, AetowerDesign.Spacing.sm)
         .padding(.vertical, AetowerDesign.Spacing.xs)
@@ -262,19 +276,21 @@ struct MonitorLiveEntityRow: View {
         )
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(row.displayName)\(isNotResponding ? ", Not responding" : ""), CPU \(String(format: "%.1f", row.cpuPercent)) percent, memory \(formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes)) )")
+        .accessibilityLabel(
+            "\(row.displayName)\(isNotResponding ? ", Not responding" : ""), "
+                + "CPU \(String(format: "%.1f", row.cpuPercent)) percent, "
+                + "memory \(formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes))), "
+                + "wakeups \(formatWakeups(row.wakeupsPerSecond)), "
+                + "PIDs \(row.processCount), friction \(String(format: "%.1f", row.frictionScore))"
+        )
     }
 
-    private func metric(_ value: String, label: String) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(value)
-                .font(AetowerDesign.Typography.compactData(size: 11, weight: .medium))
-                .foregroundStyle(AetowerDesign.Ink.primary)
-                .monospacedDigit()
-            Text(label)
-                .font(AetowerDesign.Typography.metadata)
-                .foregroundStyle(AetowerDesign.Ink.tertiary)
-        }
-        .frame(minWidth: 56, alignment: .trailing)
+    private func metric(_ value: String, width: CGFloat) -> some View {
+        Text(value)
+            .font(AetowerDesign.Typography.compactData(size: 11, weight: .medium))
+            .foregroundStyle(AetowerDesign.Ink.primary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .frame(width: width, alignment: .center)
     }
 }

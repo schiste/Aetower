@@ -34,11 +34,11 @@ private enum MonitorSortColumn {
     var width: CGFloat? {
         switch self {
         case .name: return nil
-        case .cpu: return 64
-        case .memory: return 84
-        case .wakeups: return 72
-        case .processCount: return 56
-        case .friction: return 68
+        case .cpu: return MonitorColumnLayout.cpuWidth
+        case .memory: return MonitorColumnLayout.memoryWidth
+        case .wakeups: return MonitorColumnLayout.wakeupsWidth
+        case .processCount: return MonitorColumnLayout.processCountWidth
+        case .friction: return MonitorColumnLayout.frictionWidth
         }
     }
 
@@ -463,7 +463,6 @@ public struct MainListView: View {
                         .foregroundStyle(AetowerDesign.Ink.secondary)
                         .help("App responsiveness cannot currently be read. An absent Not responding badge does not mean an app is responding.")
                 }
-                sortMenu
                 originMenu
                 advancedFilterButton
             }
@@ -502,37 +501,6 @@ public struct MainListView: View {
             )
         }
         return items
-    }
-
-    private var sortMenu: some View {
-        Menu {
-            ForEach(SortKey.allCases) { key in
-                Button {
-                    sortKey = key
-                } label: {
-                    HStack {
-                        Text(key.title)
-                        if key == sortKey {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: AetowerDesign.Spacing.xs) {
-                Text(sortKey.title)
-                    .font(AetowerDesign.Typography.caption.weight(.medium))
-                Image(systemName: "chevron.down")
-                    .font(AetowerDesign.Typography.compactData(size: 8, weight: .semibold))
-            }
-            .foregroundStyle(AetowerDesign.Ink.secondary)
-            .padding(.horizontal, AetowerDesign.Spacing.sm)
-            .padding(.vertical, AetowerDesign.Spacing.xs)
-            .aetowerControlChrome()
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 
     private var originMenu: some View {
@@ -1695,9 +1663,9 @@ public struct MainListView: View {
 
     private var lightweightRankedEntitiesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            HStack(spacing: MonitorColumnLayout.spacing) {
                 Text("")
-                    .frame(width: 16)
+                    .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
                 MonitorHeaderButton(
                     column: .name,
                     isActive: isActiveSortColumn(.name),
@@ -1735,7 +1703,7 @@ public struct MainListView: View {
                     action: { applySort(for: .friction) }
                 )
                 Text("")
-                    .frame(width: 16)
+                    .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
             }
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.tertiary)
@@ -1754,7 +1722,6 @@ public struct MainListView: View {
                 )
             } else {
                 LazyVStack(spacing: 2) {
-                    listSectionHeader("Live processes")
                     ForEach(liveRowsProjection.rows, id: \.entityId) { row in
                         Button {
                             selectEntity(row.entityId)
@@ -1799,9 +1766,9 @@ public struct MainListView: View {
 
     private var fullSnapshotRankedEntitiesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            HStack(spacing: MonitorColumnLayout.spacing) {
                 Text("")
-                    .frame(width: 16)
+                    .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
                 MonitorHeaderButton(
                     column: .name,
                     isActive: isActiveSortColumn(.name),
@@ -1839,7 +1806,7 @@ public struct MainListView: View {
                     action: { applySort(for: .friction) }
                 )
                 Text("")
-                    .frame(width: 16)
+                    .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
             }
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.tertiary)
