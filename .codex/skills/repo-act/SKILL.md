@@ -17,6 +17,12 @@ description: Use after repo-onboarding or Explore when moving from orientation i
 - Verify answer candidates before concluding when trust_policy is not answer-safe.
 - Identify the nearest fast test or validation command before editing.
 - Inspect caution zones before changing generated or vendored areas.
+- After a guarded exec ownership audit fails, don't repeat the command: it
+  may already have run. Inspect the reported changes and follow its exact
+  `next` action (for example, claim the flagged `tmp` path) before continuing.
+- When a build output path is symlinked into the worktree, create its scratch
+  destination before linking; nested output directories cannot be created
+  through a dangling symlink.
 
 ## Validation Checklist
 
