@@ -60,6 +60,17 @@ enum SortKey: String, CaseIterable, Identifiable {
     }
 }
 
+enum MonitorColumnLayout {
+    static let spacing: CGFloat = 6
+    static let leadingAccessoryWidth: CGFloat = 16
+    static let trailingAccessoryWidth: CGFloat = 16
+    static let cpuWidth: CGFloat = 64
+    static let memoryWidth: CGFloat = 84
+    static let wakeupsWidth: CGFloat = 72
+    static let processCountWidth: CGFloat = 56
+    static let frictionWidth: CGFloat = 68
+}
+
 enum ListMode: String, CaseIterable, Identifiable {
     case grouped
     case flat

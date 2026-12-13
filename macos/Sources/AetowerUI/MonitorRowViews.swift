@@ -710,28 +710,28 @@ private struct MonitorMetricColumns<Friction: View>: View {
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(width: 64, alignment: .center)
+            .frame(width: MonitorColumnLayout.cpuWidth, alignment: .center)
 
         Text(memoryText)
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(width: 84, alignment: .center)
+            .frame(width: MonitorColumnLayout.memoryWidth, alignment: .center)
 
         Text(wakeupsText)
             .font(.system(size: 10, design: .monospaced))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(width: 72, alignment: .center)
+            .frame(width: MonitorColumnLayout.wakeupsWidth, alignment: .center)
 
         Label(processCountText, systemImage: "number")
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(.tertiary)
             .labelStyle(.titleAndIcon)
             .lineLimit(1)
-            .frame(width: 56, alignment: .center)
+            .frame(width: MonitorColumnLayout.processCountWidth, alignment: .center)
 
         friction()
-            .frame(width: 68, alignment: .center)
+            .frame(width: MonitorColumnLayout.frictionWidth, alignment: .center)
     }
 }

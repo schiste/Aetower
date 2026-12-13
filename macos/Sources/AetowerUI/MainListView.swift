@@ -34,11 +34,11 @@ private enum MonitorSortColumn {
     var width: CGFloat? {
         switch self {
         case .name: return nil
-        case .cpu: return 64
-        case .memory: return 84
-        case .wakeups: return 72
-        case .processCount: return 56
-        case .friction: return 68
+        case .cpu: return MonitorColumnLayout.cpuWidth
+        case .memory: return MonitorColumnLayout.memoryWidth
+        case .wakeups: return MonitorColumnLayout.wakeupsWidth
+        case .processCount: return MonitorColumnLayout.processCountWidth
+        case .friction: return MonitorColumnLayout.frictionWidth
         }
     }
 
@@ -463,7 +463,6 @@ public struct MainListView: View {
                         .foregroundStyle(AetowerDesign.Ink.secondary)
                         .help("App responsiveness cannot currently be read. An absent Not responding badge does not mean an app is responding.")
                 }
-                sortMenu
                 originMenu
                 advancedFilterButton
             }
@@ -502,37 +501,6 @@ public struct MainListView: View {
             )
         }
         return items
-    }
-
-    private var sortMenu: some View {
-        Menu {
-            ForEach(SortKey.allCases) { key in
-                Button {
-                    sortKey = key
-                } label: {
-                    HStack {
-                        Text(key.title)
-                        if key == sortKey {
-                            Spacer()
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: AetowerDesign.Spacing.xs) {
-                Text(sortKey.title)
-                    .font(AetowerDesign.Typography.caption.weight(.medium))
-                Image(systemName: "chevron.down")
-                    .font(AetowerDesign.Typography.compactData(size: 8, weight: .semibold))
-            }
-            .foregroundStyle(AetowerDesign.Ink.secondary)
-            .padding(.horizontal, AetowerDesign.Spacing.sm)
-            .padding(.vertical, AetowerDesign.Spacing.xs)
-            .aetowerControlChrome()
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 
     private var originMenu: some View {
@@ -1693,54 +1661,58 @@ public struct MainListView: View {
         }
     }
 
+    private var rankedEntitiesColumnHeader: some View {
+        HStack(spacing: MonitorColumnLayout.spacing) {
+            Text("")
+                .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
+            MonitorHeaderButton(
+                column: .name,
+                isActive: isActiveSortColumn(.name),
+                indicatorSymbol: sortIndicatorSymbol(for: .name),
+                action: { applySort(for: .name) }
+            )
+            MonitorHeaderButton(
+                column: .cpu,
+                isActive: isActiveSortColumn(.cpu),
+                indicatorSymbol: sortIndicatorSymbol(for: .cpu),
+                action: { applySort(for: .cpu) }
+            )
+            MonitorHeaderButton(
+                column: .memory,
+                isActive: isActiveSortColumn(.memory),
+                indicatorSymbol: sortIndicatorSymbol(for: .memory),
+                action: { applySort(for: .memory) }
+            )
+            MonitorHeaderButton(
+                column: .wakeups,
+                isActive: isActiveSortColumn(.wakeups),
+                indicatorSymbol: sortIndicatorSymbol(for: .wakeups),
+                action: { applySort(for: .wakeups) }
+            )
+            MonitorHeaderButton(
+                column: .processCount,
+                isActive: isActiveSortColumn(.processCount),
+                indicatorSymbol: sortIndicatorSymbol(for: .processCount),
+                action: { applySort(for: .processCount) }
+            )
+            MonitorHeaderButton(
+                column: .friction,
+                isActive: isActiveSortColumn(.friction),
+                indicatorSymbol: sortIndicatorSymbol(for: .friction),
+                action: { applySort(for: .friction) }
+            )
+            Text("")
+                .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
+        }
+        .font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(.tertiary)
+        .padding(.horizontal, AetowerDesign.Spacing.sm)
+        .padding(.vertical, 2)
+    }
+
     private var lightweightRankedEntitiesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("")
-                    .frame(width: 16)
-                MonitorHeaderButton(
-                    column: .name,
-                    isActive: isActiveSortColumn(.name),
-                    indicatorSymbol: sortIndicatorSymbol(for: .name),
-                    action: { applySort(for: .name) }
-                )
-                MonitorHeaderButton(
-                    column: .cpu,
-                    isActive: isActiveSortColumn(.cpu),
-                    indicatorSymbol: sortIndicatorSymbol(for: .cpu),
-                    action: { applySort(for: .cpu) }
-                )
-                MonitorHeaderButton(
-                    column: .memory,
-                    isActive: isActiveSortColumn(.memory),
-                    indicatorSymbol: sortIndicatorSymbol(for: .memory),
-                    action: { applySort(for: .memory) }
-                )
-                MonitorHeaderButton(
-                    column: .wakeups,
-                    isActive: isActiveSortColumn(.wakeups),
-                    indicatorSymbol: sortIndicatorSymbol(for: .wakeups),
-                    action: { applySort(for: .wakeups) }
-                )
-                MonitorHeaderButton(
-                    column: .processCount,
-                    isActive: isActiveSortColumn(.processCount),
-                    indicatorSymbol: sortIndicatorSymbol(for: .processCount),
-                    action: { applySort(for: .processCount) }
-                )
-                MonitorHeaderButton(
-                    column: .friction,
-                    isActive: isActiveSortColumn(.friction),
-                    indicatorSymbol: sortIndicatorSymbol(for: .friction),
-                    action: { applySort(for: .friction) }
-                )
-                Text("")
-                    .frame(width: 16)
-            }
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, AetowerDesign.Spacing.sm)
-            .padding(.vertical, 2)
+            rankedEntitiesColumnHeader
 
             if state.monitorViewModel.sequence == 0 {
                 ProgressView("Loading live process rows…")
@@ -1754,7 +1726,6 @@ public struct MainListView: View {
                 )
             } else {
                 LazyVStack(spacing: 2) {
-                    listSectionHeader("Live processes")
                     ForEach(liveRowsProjection.rows, id: \.entityId) { row in
                         Button {
                             selectEntity(row.entityId)
@@ -1799,52 +1770,7 @@ public struct MainListView: View {
 
     private var fullSnapshotRankedEntitiesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("")
-                    .frame(width: 16)
-                MonitorHeaderButton(
-                    column: .name,
-                    isActive: isActiveSortColumn(.name),
-                    indicatorSymbol: sortIndicatorSymbol(for: .name),
-                    action: { applySort(for: .name) }
-                )
-                MonitorHeaderButton(
-                    column: .cpu,
-                    isActive: isActiveSortColumn(.cpu),
-                    indicatorSymbol: sortIndicatorSymbol(for: .cpu),
-                    action: { applySort(for: .cpu) }
-                )
-                MonitorHeaderButton(
-                    column: .memory,
-                    isActive: isActiveSortColumn(.memory),
-                    indicatorSymbol: sortIndicatorSymbol(for: .memory),
-                    action: { applySort(for: .memory) }
-                )
-                MonitorHeaderButton(
-                    column: .wakeups,
-                    isActive: isActiveSortColumn(.wakeups),
-                    indicatorSymbol: sortIndicatorSymbol(for: .wakeups),
-                    action: { applySort(for: .wakeups) }
-                )
-                MonitorHeaderButton(
-                    column: .processCount,
-                    isActive: isActiveSortColumn(.processCount),
-                    indicatorSymbol: sortIndicatorSymbol(for: .processCount),
-                    action: { applySort(for: .processCount) }
-                )
-                MonitorHeaderButton(
-                    column: .friction,
-                    isActive: isActiveSortColumn(.friction),
-                    indicatorSymbol: sortIndicatorSymbol(for: .friction),
-                    action: { applySort(for: .friction) }
-                )
-                Text("")
-                    .frame(width: 16)
-            }
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, AetowerDesign.Spacing.sm)
-            .padding(.vertical, 2)
+            rankedEntitiesColumnHeader
 
             if filteredEntities.isEmpty {
                 ContentUnavailableView(
