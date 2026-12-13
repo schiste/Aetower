@@ -241,11 +241,12 @@ struct MonitorLiveEntityRow: View {
                         AetowerBadge("Anomaly", tone: AetowerDesign.Status.error)
                     }
                 }
-                Text(row.executablePath ?? row.bundleId ?? row.entityId)
-                    .font(AetowerDesign.Typography.metadata)
-                    .foregroundStyle(AetowerDesign.Ink.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if let bundleId = row.bundleId {
+                    Text(bundleId)
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Ink.secondary)
+                        .lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
