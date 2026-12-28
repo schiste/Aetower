@@ -240,34 +240,6 @@ private struct AgentsWorkspaceView: View {
         ]
     }
 
-    private func capabilityStateLabel(_ capability: CapabilitySnapshot) -> String {
-        switch capability.state {
-        case .granted:
-            return "Granted"
-        case .denied:
-            return "Denied"
-        case .requested:
-            return "Pending"
-        case .unknown:
-            return "Not checked"
-        case .unavailable:
-            return "Unavailable"
-        }
-    }
-
-    private func capabilityHealthLabel(_ health: CapabilityHealth) -> String {
-        switch health {
-        case .configured:
-            return "Configured"
-        case .live:
-            return "Live"
-        case .cached:
-            return "Cached"
-        case .degraded:
-            return "Degraded"
-        }
-    }
-
     private func selectPreferredAgentView(for status: Chau7Status) {
         switch status {
         case .enriched, .running:

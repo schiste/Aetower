@@ -110,7 +110,6 @@ private struct RepositoryRowModel {
     let statusLabel: String
     let statusTone: Color
     let gitOverview: String
-    let gitDetail: String
     let inventoryLabel: String
     let inventoryTone: Color
     let inventoryDetail: String
@@ -1243,7 +1242,6 @@ public struct RepositoryView: View {
             statusLabel: repository.statusLabel,
             statusTone: repository.statusTone,
             gitOverview: gitOverviewLabel(repository),
-            gitDetail: repository.gitBranch ?? repository.gitHead ?? "",
             inventoryLabel: inventoryFreshnessLabel(repository),
             inventoryTone: inventoryFreshnessTone(repository),
             inventoryDetail: inventoryFreshnessDetail(repository),
@@ -4496,14 +4494,6 @@ public struct RepositoryView: View {
         if repository.gitDirtyStatus == "timeout" { return "Slow status" }
         if repository.gitDetachedHead { return "Detached" }
         return repository.gitBranch ?? "No branch"
-    }
-
-    private func gitDetail(_ repository: RepositorySummary) -> String {
-        [
-            repository.gitRemoteKey ?? "remote unavailable",
-            repository.gitBranch ?? detachedLabel(repository),
-            dirtyDetail(repository),
-        ].joined(separator: " · ")
     }
 
     private func dirtyOverviewLabel(_ repository: RepositorySummary) -> String {

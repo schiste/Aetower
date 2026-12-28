@@ -1,4 +1,4 @@
-"""Catch unreferenced internal Swift getters before builds."""
+"""Catch unreferenced Swift app helpers and props before builds."""
 from pathlib import Path
 import re
 import sys
@@ -8,7 +8,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # Preserve interpolation expressions and quoted URLs. Lexical matching can
 # miss homonyms and cannot resolve overloads or aliases.
 TRIVIA = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:[^"\\\n]|\\.)*"')
+PRIVATE = re.compile(r"^[ \t]*(?:file)?private (?:static )?func (\w+)", re.M)
 GETTER = re.compile(r"^    (?:static )?var (\w+): [^={\n]+\{", re.M)
+# Check plain private row models and SwiftUI props, excluding types whose
+# fields may be consumed implicitly by e.g. Codable or Hashable synthesis.
+FIELDS_OWNER = re.compile(r"^private struct \w+(?:: View)? \{\n(.*?)^\}", re.M | re.S)
+FIELD = re.compile(r"^    let (\w+):", re.M)
 # Skip declarations, argument labels and simple writes. A projected binding
 # ($value), comparison, key path, or inout operation is a use.
 TOKEN = re.compile(r"\b(func |var |let )?([A-Za-z_]\w*)([ \t]*=(?!=)|:)?")
@@ -34,12 +39,20 @@ def issues(sources):
         if "Tests" in path.parts:
             continue
 
+        def check(match, consumers, base=0):
+            declarations.append((path, code, base + match.start(), match[1], consumers))
+
+        for match in PRIVATE.finditer(code):
+            check(match, local)
         for match in GETTER.finditer(code):
             if match[1] != "body":
-                declarations.append((path, code, match.start(), match[1]))
+                check(match, reads)
+        for owner in FIELDS_OWNER.finditer(code):
+            for match in FIELD.finditer(owner[1]):
+                check(match, local, owner.start(1))
 
-    for path, code, start, name in declarations:
-        if name not in reads:
+    for path, code, start, name, consumers in declarations:
+        if name not in consumers:
             line = code.count("\n", 0, start) + 1
             yield f"{path}:{line}: no Swift read of {name}"
 

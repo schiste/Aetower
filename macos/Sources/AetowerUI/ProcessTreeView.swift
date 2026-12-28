@@ -48,10 +48,9 @@ public struct ProcessTreeView: View {
             }
             .padding(.bottom, 8)
 
-            ForEach(Array(treeNodes.enumerated()), id: \.offset) { index, node in
+            ForEach(Array(treeNodes.enumerated()), id: \.offset) { _, node in
                 ProcessTreeNode(
                     node: node,
-                    isLast: index == treeNodes.count - 1,
                     responsiveness: responsiveness
                 )
             }
@@ -623,7 +622,6 @@ private func extractParentPid(from parentSummary: String?) -> UInt32? {
 
 private struct ProcessTreeNode: View {
     let node: TreeNode
-    let isLast: Bool
     let responsiveness: ProcessResponsivenessSnapshot
 
     var body: some View {
