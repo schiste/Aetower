@@ -8,7 +8,7 @@ issues = runpy.run_path(str(Path(__file__).resolve().parents[1] / "check-swift-u
 
 
 class SwiftUsageTests(unittest.TestCase):
-    def test_unused_helpers_and_homonyms(self):
+    def test_write_only_state_and_homonyms(self):
         sources = {
             Path("App.swift"): """private struct Card: View {
     @State private var stale: String?
@@ -23,6 +23,7 @@ let card = Card(trailing: true)
             Path("Other.swift"): "func obsolete() {}\nobsolete()",
         }
         self.assertCountEqual(list(issues(sources)), [
+            "App.swift:2: no Swift read of stale",
             "App.swift:3: no Swift read of trailing",
             "App.swift:4: no Swift read of obsolete",
             "App.swift:5: no Swift read of unused",
@@ -36,6 +37,16 @@ private func extra() -> String { "" }
 let model = RowModel(extra: "text")
 """}
         self.assertEqual(len(list(issues(sources))), 2)
+
+    def test_direct_status_reads_exclude_journal_members(self):
+        sources = {Path("State.swift"): """struct StorageEstimateStatus: Sendable {
+    let stamp: Int
+    let title: String
+}
+let status = StorageEstimateStatus(stamp: journal.stamp, title: "")
+print(state.storageEstimateStatus.title)
+"""}
+        self.assertEqual(list(issues(sources)), ["State.swift:2: no Swift read of stamp"])
 
     def test_projections_interpolation_selectors_and_test_reads(self):
         sources = {

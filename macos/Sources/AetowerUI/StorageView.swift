@@ -180,9 +180,6 @@ public struct StorageView: View {
     @State private var selectedTreemapNodeID: String?
     @State private var storageExplorerPage = 0
     @State private var selectedExplorePane: StorageExplorePane = .browse
-    @State private var reclaimListMode: StorageReclaimListMode = .files
-    @State private var selectedReclaimFilePath: String?
-    @State private var selectedReclaimFolderPath: String?
     @State private var coldDataSort: StorageColdDataSort = .recommended
     @State private var selectedSimilarityFilter: StorageSimilarityFilter = .exactDuplicates
     @State private var screenshotQuickWinAgeDays = 7
@@ -1643,11 +1640,7 @@ public struct StorageView: View {
             focusExploreBrowseTable(filter: .all, scope: .all, sort: .recommended)
         }
 
-        if let firstItem = action.sampleItems.first {
-            selectedReclaimFilePath = firstItem.path
-            selectedReclaimFolderPath = nil
-            reclaimListMode = .files
-        } else {
+        if action.sampleItems.isEmpty {
             classificationExplanation = explanation(for: action)
         }
     }
@@ -1688,12 +1681,6 @@ public struct StorageView: View {
             focusExploreBrowseTable(filter: .all, scope: .all, sort: .largest)
             searchText = "codex"
         }
-
-        if let firstItem = action.items.first {
-            selectedReclaimFilePath = firstItem.path
-            selectedReclaimFolderPath = nil
-            reclaimListMode = .files
-        }
     }
 
     private func focusExploreBrowseTable(
@@ -1706,9 +1693,6 @@ public struct StorageView: View {
         selectedFilter = filter
         artifactScope = scope
         artifactSort = sort
-        reclaimListMode = .files
-        selectedReclaimFilePath = nil
-        selectedReclaimFolderPath = nil
         searchText = ""
     }
 
@@ -1724,9 +1708,6 @@ public struct StorageView: View {
         selectedFilter = .all
         artifactScope = .all
         artifactSort = .oldest
-        reclaimListMode = .files
-        selectedReclaimFilePath = nil
-        selectedReclaimFolderPath = nil
         searchText = "screen"
     }
 
