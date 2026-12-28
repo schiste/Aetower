@@ -53,17 +53,11 @@ struct StorageEstimateStatus: Sendable {
     let confidence: StorageEstimateConfidence
     let title: String
     let detail: String
-    let dirtyPathCount: Int
-    let lastChangeMillis: UInt64?
-    let lastRefreshMillis: UInt64?
 
     static let verified = StorageEstimateStatus(
         confidence: .verified,
         title: "Verified",
-        detail: "Latest storage totals come from a completed scan.",
-        dirtyPathCount: 0,
-        lastChangeMillis: nil,
-        lastRefreshMillis: nil
+        detail: "Latest storage totals come from a completed scan."
     )
 }
 
@@ -638,7 +632,6 @@ public final class AppState {
     @ObservationIgnored private var lastRepositoryInventoryFingerprintAuditMillis: UInt64 = 0
     @ObservationIgnored private var lastStorageOwnershipRefreshMillis: UInt64 = 0
     @ObservationIgnored fileprivate var storageOwnershipRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var lastStorageEstimateRefreshMillis: UInt64 = 0
     @ObservationIgnored private var ticksSinceFullSnapshot = 0
     @ObservationIgnored private let fullSnapshotFloorTicks = 5
     var processActionPreviewReports: [String: ProcessActionReportModel] {
@@ -742,8 +735,6 @@ public final class AppState {
     private var repositoryCloudflareProviderRunIDs: [String: String] = [:]
     @ObservationIgnored
     private let storageRootChangeMonitor = StorageRootChangeMonitor()
-    @ObservationIgnored
-    private var lastObservedSequence: UInt64
     @ObservationIgnored
     private var lastPublishedFrontmostBaseSignature: String?
     @ObservationIgnored
@@ -884,7 +875,6 @@ public final class AppState {
         self.hostState = initialSnapshot.host
         self.hostTrendState = initialSnapshot.hostTrend
         self.sensorDashboardPayload = SensorDashboardPayload(snapshot: initialSnapshot)
-        self.lastObservedSequence = initialSnapshot.sequence
         self.storageScanController.attach(self)
     }
 
@@ -2074,7 +2064,6 @@ public final class AppState {
                 if didPublishHotSlices {
                     snapshot = refreshedSnapshot
                 }
-                lastObservedSequence = refreshedSnapshot.sequence
                 ticksSinceFullSnapshot = 0
                 if didPublishHotSlices {
                     applyLocalFrontmostState(
@@ -2246,21 +2235,19 @@ public final class AppState {
 
     private func updateStorageEstimateStatus(report: StorageHygieneReportModel? = nil) {
         if let job = storageScanJob, job.isActive {
+            // Both journal reads synchronously flush pending filesystem events.
+            _ = StorageRootChangeJournal.summary()
+            _ = StorageRootChangeJournal.lastChangeMillis()
             storageEstimateStatus = StorageEstimateStatus(
                 confidence: .refreshing,
                 title: "Refreshing",
-                detail: "\(job.progress.phase) · \(job.progress.currentPathHint ?? "checking changed storage paths")",
-                dirtyPathCount: StorageRootChangeJournal.summary().dirtyPathCount,
-                lastChangeMillis: StorageRootChangeJournal.lastChangeMillis(),
-                lastRefreshMillis: lastStorageEstimateRefreshMillis == 0 ? nil : lastStorageEstimateRefreshMillis
+                detail: "\(job.progress.phase) · \(job.progress.currentPathHint ?? "checking changed storage paths")"
             )
             return
         }
 
         let currentReport = report ?? storageHygieneReport
         let summary = StorageRootChangeJournal.summary(sampleLimit: 3)
-        let lastRefresh = currentReport?.capturedAtMillis
-            ?? (lastStorageEstimateRefreshMillis == 0 ? nil : lastStorageEstimateRefreshMillis)
         let partialReport = currentReport?.isPartialResult == true
 
         guard summary.hasChanges, let lastChange = summary.lastChangeMillis else {
@@ -2269,10 +2256,7 @@ public final class AppState {
                 title: partialReport ? "Partial" : "Verified",
                 detail: partialReport
                     ? storagePartialEstimateDetail(currentReport)
-                    : "Latest storage totals come from a completed scan.",
-                dirtyPathCount: 0,
-                lastChangeMillis: nil,
-                lastRefreshMillis: lastRefresh
+                    : "Latest storage totals come from a completed scan."
             )
             return
         }
@@ -2283,10 +2267,7 @@ public final class AppState {
                 title: partialReport ? "Partial" : "Verified",
                 detail: partialReport
                     ? storagePartialEstimateDetail(currentReport)
-                    : "Latest storage totals include the recorded filesystem changes.",
-                dirtyPathCount: 0,
-                lastChangeMillis: lastChange,
-                lastRefreshMillis: currentReport.capturedAtMillis
+                    : "Latest storage totals include the recorded filesystem changes."
             )
             return
         }
@@ -2298,10 +2279,7 @@ public final class AppState {
             title: isQuiet ? "Refresh Ready" : "Watching",
             detail: isQuiet
                 ? "\(summary.dirtyPathCount) changed paths are ready for a bounded changed-only refresh."
-                : "\(summary.dirtyPathCount) changed paths recorded; waiting for filesystem activity to quiet.",
-            dirtyPathCount: summary.dirtyPathCount,
-            lastChangeMillis: lastChange,
-            lastRefreshMillis: lastRefresh
+                : "\(summary.dirtyPathCount) changed paths recorded; waiting for filesystem activity to quiet."
         )
     }
 
@@ -2679,16 +2657,11 @@ public final class AppState {
         if storageHygieneIsLoading || storageHygieneIsVerifyingCache { return }
 
         let dirtyPathCount = Self.clampedDirtyPathCount(situation.dirtyPaths.dirtyPathCount)
-        let lastRefresh = situation.cacheStatus.latestScanMillis
-            ?? (situation.hasCachedFacts ? situation.capturedAtMillis : nil)
         if !situation.hasCachedFacts {
             storageEstimateStatus = StorageEstimateStatus(
                 confidence: .needsFullScan,
                 title: "Scan Needed",
-                detail: "No cached storage situation is available. Run a scan to build one.",
-                dirtyPathCount: dirtyPathCount,
-                lastChangeMillis: situation.dirtyPaths.latestDirtyMillis,
-                lastRefreshMillis: lastRefresh
+                detail: "No cached storage situation is available. Run a scan to build one."
             )
             return
         }
@@ -2699,10 +2672,7 @@ public final class AppState {
                 title: "Partial",
                 detail: situation.cacheStatus.message.isEmpty
                     ? "Loaded partial storage index facts without scanning."
-                    : situation.cacheStatus.message,
-                dirtyPathCount: dirtyPathCount,
-                lastChangeMillis: situation.dirtyPaths.latestDirtyMillis,
-                lastRefreshMillis: lastRefresh
+                    : situation.cacheStatus.message
             )
             return
         }
@@ -2713,10 +2683,7 @@ public final class AppState {
                 title: "Stale",
                 detail: dirtyPathCount > 0
                     ? "\(dirtyPathCount) changed paths are queued for incremental refresh."
-                    : situation.cacheStatus.message,
-                dirtyPathCount: dirtyPathCount,
-                lastChangeMillis: situation.dirtyPaths.latestDirtyMillis,
-                lastRefreshMillis: lastRefresh
+                    : situation.cacheStatus.message
             )
             return
         }
@@ -2724,10 +2691,7 @@ public final class AppState {
         storageEstimateStatus = StorageEstimateStatus(
             confidence: .estimated,
             title: "Cached",
-            detail: "Loaded last known storage situation without scanning.",
-            dirtyPathCount: dirtyPathCount,
-            lastChangeMillis: situation.dirtyPaths.latestDirtyMillis,
-            lastRefreshMillis: lastRefresh
+            detail: "Loaded last known storage situation without scanning."
         )
     }
 
@@ -4695,10 +4659,7 @@ public final class AppState {
         storageEstimateStatus = StorageEstimateStatus(
             confidence: .needsFullScan,
             title: "Scan Needed",
-            detail: "No cached storage snapshot is available. Run a scan to build one.",
-            dirtyPathCount: summary.dirtyPathCount,
-            lastChangeMillis: summary.lastChangeMillis,
-            lastRefreshMillis: lastStorageEstimateRefreshMillis == 0 ? nil : lastStorageEstimateRefreshMillis
+            detail: "No cached storage snapshot is available. Run a scan to build one."
         )
         recordLocalDiagnosticsEvent(
             level: .info,
@@ -4858,13 +4819,13 @@ public final class AppState {
             storageHygieneIsLoading = true
             storageHygieneError = nil
             let modeLabel = StorageScanModeSelection.label(for: job.mode)
+            // Both journal reads synchronously flush pending filesystem events.
+            _ = StorageRootChangeJournal.summary()
+            _ = StorageRootChangeJournal.lastChangeMillis()
             storageEstimateStatus = StorageEstimateStatus(
                 confidence: .refreshing,
                 title: "Refreshing",
-                detail: "\(modeLabel) · \(job.progress.phase) · \(job.progress.currentPathHint ?? "checking changed storage paths")",
-                dirtyPathCount: StorageRootChangeJournal.summary().dirtyPathCount,
-                lastChangeMillis: StorageRootChangeJournal.lastChangeMillis(),
-                lastRefreshMillis: lastStorageEstimateRefreshMillis == 0 ? nil : lastStorageEstimateRefreshMillis
+                detail: "\(modeLabel) · \(job.progress.phase) · \(job.progress.currentPathHint ?? "checking changed storage paths")"
             )
         case "complete":
             storageHygieneIsLoading = true
@@ -4912,7 +4873,6 @@ public final class AppState {
             if report.scanMode != "instant_cached" {
                 storageCleanupMovedPaths.removeAll()
             }
-            lastStorageEstimateRefreshMillis = report.capturedAtMillis
             updateStorageEstimateStatus(report: report)
             repositorySummaryInputsGeneration += 1
             persistedStorageHygieneBaseline = prepared.baseline
