@@ -481,9 +481,9 @@ def docs_index_html(entries: dict[str, tuple[str, str, str]]) -> str:
     return "\n".join(parts)
 
 
-def build(output_dir: pathlib.Path) -> None:
+def iter_pages():
+    """Yield the route and rendered HTML of each page using the shared shell."""
     shell = (SITE / "templates" / "shell.html").read_text()
-    today = datetime.date.today().isoformat()
     pages: list[tuple[str, str, str, str, str]] = []  # path, title, desc, eyebrow, body
 
     # Explicit pages.
@@ -578,7 +578,6 @@ def build(output_dir: pathlib.Path) -> None:
         )
     )
 
-    sitemap_entries = [f"  <url><loc>{BASE_URL}/</loc><lastmod>{today}</lastmod></url>"]
     tools_faq_path = DOCS / "mcp-tools.faq.json"
     for path, title, description, eyebrow, body in pages:
         faqs = list(PAGE_FAQS.get(path, []))
@@ -602,13 +601,20 @@ def build(output_dir: pathlib.Path) -> None:
             .replace("{{EXTRA_HEAD}}", extra_head)
             .replace("{{CONTENT}}", content)
         )
+        yield path, page
+
+
+def build(output_dir: pathlib.Path) -> None:
+    today = datetime.date.today().isoformat()
+    sitemap_entries = [f"  <url><loc>{BASE_URL}/</loc><lastmod>{today}</lastmod></url>"]
+    for path, page in iter_pages():
         target = output_dir / path.strip("/") / "index.html"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(page)
         sitemap_entries.append(
             f"  <url><loc>{BASE_URL}{path}</loc><lastmod>{today}</lastmod></url>"
         )
-    print(f"built {len(pages)} pages")
+    print(f"built {len(sitemap_entries) - 1} pages")
 
     sitemap = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
