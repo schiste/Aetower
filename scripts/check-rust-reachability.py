@@ -51,9 +51,6 @@ def check(root):
         manifest = crate / "Cargo.toml"
         config = tomllib.loads(manifest.read_text())
         for module in private_forwarders(crate / "src"):
-            # Remaining B2 modules are removed in the next bounded batch.
-            if crate.name == "aetower-core" and module.stem in {"collector", "history"}:
-                continue
             issues.append(f"{module}: replace private wildcard forwarder with a crate alias")
         names = Counter()
         for path in sorted(crate.rglob("*.rs")):
