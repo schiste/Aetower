@@ -25,6 +25,21 @@ SEPARATORS = bytes.maketrans(
 )
 
 
+def private_forwarders(src):
+    # Only conventional, private, top-level modules. Public re-exports
+    # and modules defining additional items have separate API semantics.
+    root = src / "lib.rs"
+    if not root.is_file():
+        return
+    code = NON_CODE.sub(" ", root.read_text())
+    for name in re.findall(r"^mod\s+(\w+)\s*;", code, re.M):
+        module = src / f"{name}.rs"
+        if module.is_file() and re.fullmatch(
+            r"\s*pub\s+use\s+\w+\s*::\s*\*\s*;\s*", NON_CODE.sub(" ", module.read_text())
+        ):
+            yield module
+
+
 def check(root):
     counts = Counter()
     exports = []
@@ -35,6 +50,11 @@ def check(root):
         crate = root / member
         manifest = crate / "Cargo.toml"
         config = tomllib.loads(manifest.read_text())
+        for module in private_forwarders(crate / "src"):
+            # Remaining B2 modules are removed in the next bounded batch.
+            if crate.name == "aetower-core" and module.stem in {"collector", "history"}:
+                continue
+            issues.append(f"{module}: replace private wildcard forwarder with a crate alias")
         names = Counter()
         for path in sorted(crate.rglob("*.rs")):
             source = path.read_text()

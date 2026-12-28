@@ -1,21 +1,21 @@
 pub mod adapter_trait;
 mod adapters;
-mod attribution;
 mod bench;
 mod chau7;
 mod collector;
 mod config;
 mod crash_reports;
 mod engine;
-mod friction;
 mod history;
-mod identity;
 mod pipeline;
 
+use aetower_attribution as attribution;
 pub use aetower_attribution::build_entities;
 pub use aetower_collector::{Collector, RawHostSample, RawProcessSample, RawSnapshot};
+use aetower_friction as friction;
 pub use aetower_friction::apply as apply_friction;
 pub use aetower_history::History;
+use aetower_identity as identity;
 pub use aetower_identity::{EntitySeed, IdentityMap, resolve as resolve_identity};
 pub use bench::{BenchmarkConfig, BenchmarkReport, BenchmarkStats, run_benchmark};
 pub use engine::{Engine, RuntimeCollectionSettings};
