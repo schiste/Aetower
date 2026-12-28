@@ -170,33 +170,12 @@ struct RepositorySummary: Identifiable {
         aiRunCount > 0 || aiCostUsd > 0 || hasRepositoryResourceEstimate
     }
 
-    var scorecardCaveat: String? {
-        guard let scorecardReport else {
-            return "OpenSSF Scorecard has not been run for this repository; supply-chain attention is unchanged."
-        }
-        guard scorecardReport.status == "ok" else {
-            return "OpenSSF Scorecard is unavailable for this repository (\(scorecardReport.status)); supply-chain attention is unchanged."
-        }
-        guard scorecardReport.score != nil else {
-            return "OpenSSF Scorecard completed without an aggregate score; supply-chain attention is unchanged."
-        }
-        return nil
-    }
-
     var hasScorecardAttention: Bool {
         scorecardAttentionScore >= 5 || scorecardCriticalFailureCount > 0
     }
 
-    var hasGitHubProviderAttention: Bool {
-        githubProviderAttentionScore >= 5
-    }
-
     var cloudflareProviderAttentionScore: Double {
         project?.cloudflareAttentionScore ?? 0
-    }
-
-    var hasCloudflareProviderAttention: Bool {
-        cloudflareProviderAttentionScore >= 5
     }
 
     var requiresAttention: Bool {

@@ -6,10 +6,6 @@ struct GitHubOAuthDeviceCode: Equatable, Sendable {
     let verificationURI: String
     let expiresIn: Int
     let interval: Int
-
-    var verificationURL: URL? {
-        URL(string: verificationURI)
-    }
 }
 
 struct GitHubOAuthAccessToken: Equatable, Sendable {

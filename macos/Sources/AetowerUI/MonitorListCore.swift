@@ -49,15 +49,6 @@ enum SortKey: String, CaseIterable, Identifiable {
             return .gray
         }
     }
-
-    var usesMetricValue: Bool {
-        switch self {
-        case .friction, .cpu, .memory, .wakeups, .processCount, .disk, .network, .energy:
-            return true
-        case .alphabeticalAsc, .alphabeticalDesc, .oldestFirst, .newestFirst:
-            return false
-        }
-    }
 }
 
 enum MonitorColumnLayout {
