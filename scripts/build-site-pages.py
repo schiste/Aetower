@@ -20,7 +20,6 @@ import datetime
 import html
 import pathlib
 import re
-import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
@@ -357,7 +356,7 @@ def markdown_to_html(source: pathlib.Path) -> str:
         out.append("</tbody></table></div>")
         table = None
 
-    for index, raw in enumerate(lines):
+    for raw in lines:
         if raw.strip().startswith("```"):
             flush_paragraph()
             flush_table()
