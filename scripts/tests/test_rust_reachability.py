@@ -10,6 +10,22 @@ CHECK = runpy.run_path(str(Path(__file__).parents[1] / "check-rust-reachability.
 
 
 class RustReachabilityTests(unittest.TestCase):
+    def test_private_wildcard_forwarders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "example/src"
+            src.mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["example"]\n')
+            (src.parent / "Cargo.toml").write_text('[package]\nname = "example"\n')
+            (src / "lib.rs").write_text("mod redundant;\npub mod api;\nmod mixed;\n")
+            for name in ("redundant", "api", "mixed"):
+                (src / f"{name}.rs").write_text("// header\npub use dependency :: *;\n")
+            with (src / "mixed.rs").open("a") as out:
+                out.write("fn helper() {}\n")
+            self.assertEqual(CHECK(root), [
+                f"{src}/redundant.rs: replace private wildcard forwarder with a crate alias"
+            ])
+
     def test_workspace_references_and_synthetic_violations(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
