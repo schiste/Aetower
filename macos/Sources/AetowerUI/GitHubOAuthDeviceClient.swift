@@ -82,7 +82,7 @@ struct GitHubOAuthDeviceClient: Sendable {
             return .authorized(
                 GitHubOAuthAccessToken(
                     accessToken: accessToken,
-                    scopes: Self.scopes(from: response.scope),
+                    scopes: OAuthForm.scopes(response.scope?.split(separator: ",") ?? []),
                     tokenType: response.tokenType ?? "bearer"
                 )
             )
@@ -124,40 +124,12 @@ struct GitHubOAuthDeviceClient: Sendable {
         url: URL,
         parameters: [String: String]
     ) async throws -> T {
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Aetower", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(
-            "application/x-www-form-urlencoded",
-            forHTTPHeaderField: "Content-Type"
-        )
-        request.httpBody = Self.formBody(parameters)
-
+        let request = OAuthForm.request(url: url, parameters: parameters)
         let (data, response) = try await transport(request)
         guard (200..<300).contains(response.statusCode) else {
             throw GitHubOAuthDeviceClientError.httpStatus(response.statusCode)
         }
         return try decoder.decode(type, from: data)
-    }
-
-    private static func formBody(_ parameters: [String: String]) -> Data {
-        var components = URLComponents()
-        components.queryItems = parameters
-            .filter { !$0.value.isEmpty }
-            .map { URLQueryItem(name: $0.key, value: $0.value) }
-            .sorted { $0.name < $1.name }
-        return (components.percentEncodedQuery ?? "").data(using: .utf8) ?? Data()
-    }
-
-    private static func scopes(from value: String?) -> [String] {
-        let rawScopes = value?.split(separator: ",").map(String.init) ?? []
-        var seen = Set<String>()
-        return rawScopes.compactMap { rawScope in
-            let scope = rawScope.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !scope.isEmpty, seen.insert(scope).inserted else { return nil }
-            return scope
-        }
     }
 
     private static func urlSessionTransport(

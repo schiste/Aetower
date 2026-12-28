@@ -3,6 +3,17 @@ import XCTest
 @testable import AetowerUI
 
 final class GitHubOAuthDeviceClientTests: XCTestCase {
+    func testFormEncodingAndScopeNormalization() throws {
+        let request = OAuthForm.request(
+            url: try XCTUnwrap(URL(string: "https://github.test/token")),
+            parameters: ["z": "a&b", "empty": "", "a": "x y"]
+        )
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded")
+        XCTAssertEqual(request.httpBody, Data("a=x%20y&z=a%26b".utf8))
+        XCTAssertEqual(OAuthForm.scopes([" read ", "a b", "read", " "]), ["read", "a b"])
+    }
+
     func testRequestsDeviceCodeWithClientIDAndScopes() async throws {
         let recorder = OAuthRequestRecorder()
         let client = GitHubOAuthDeviceClient(

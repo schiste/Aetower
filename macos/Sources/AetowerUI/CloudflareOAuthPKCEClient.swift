@@ -127,8 +127,7 @@ struct CloudflareOAuthPKCEClient: Sendable {
         redirectURI: String,
         codeVerifier: String
     ) async throws -> CloudflareOAuthAccessToken {
-        let response = try await postForm(
-            CloudflareOAuthAccessTokenResponse.self,
+        let request = OAuthForm.request(
             url: tokenEndpoint,
             parameters: [
                 "client_id": clientID,
@@ -138,6 +137,11 @@ struct CloudflareOAuthPKCEClient: Sendable {
                 "redirect_uri": redirectURI,
             ]
         )
+        let (data, http) = try await transport(request)
+        guard (200..<300).contains(http.statusCode) else {
+            throw CloudflareOAuthClientError.httpStatus(http.statusCode)
+        }
+        let response = try decoder.decode(CloudflareOAuthAccessTokenResponse.self, from: data)
         guard let accessToken = response.accessToken, !accessToken.isEmpty else {
             throw CloudflareOAuthClientError.oauthFailed(
                 response.errorDescription ?? response.error ?? "Cloudflare OAuth returned no token."
@@ -147,13 +151,13 @@ struct CloudflareOAuthPKCEClient: Sendable {
             accessToken: accessToken,
             refreshToken: response.refreshToken,
             expiresIn: response.expiresIn,
-            scopes: Self.scopes(from: response.scope),
+            scopes: OAuthForm.scopes(response.scope?.split { $0 == " " || $0 == "," } ?? []),
             tokenType: response.tokenType ?? "bearer"
         )
     }
 
     func revoke(accessToken: String, clientID: String) async throws {
-        let request = formRequest(
+        let request = OAuthForm.request(
             url: revokeEndpoint,
             parameters: [
                 "client_id": clientID,
@@ -235,51 +239,6 @@ struct CloudflareOAuthPKCEClient: Sendable {
             error: items.first { $0.name == "error" }?.value,
             errorDescription: items.first { $0.name == "error_description" }?.value
         )
-    }
-
-    private func postForm<T: Decodable>(
-        _ type: T.Type,
-        url: URL,
-        parameters: [String: String]
-    ) async throws -> T {
-        let request = formRequest(url: url, parameters: parameters)
-        let (data, response) = try await transport(request)
-        guard (200..<300).contains(response.statusCode) else {
-            throw CloudflareOAuthClientError.httpStatus(response.statusCode)
-        }
-        return try decoder.decode(type, from: data)
-    }
-
-    private func formRequest(url: URL, parameters: [String: String]) -> URLRequest {
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Aetower", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(
-            "application/x-www-form-urlencoded",
-            forHTTPHeaderField: "Content-Type"
-        )
-        request.httpBody = Self.formBody(parameters)
-        return request
-    }
-
-    private static func formBody(_ parameters: [String: String]) -> Data {
-        var components = URLComponents()
-        components.queryItems = parameters
-            .filter { !$0.value.isEmpty }
-            .map { URLQueryItem(name: $0.key, value: $0.value) }
-            .sorted { $0.name < $1.name }
-        return (components.percentEncodedQuery ?? "").data(using: .utf8) ?? Data()
-    }
-
-    private static func scopes(from value: String?) -> [String] {
-        let rawScopes = value?.split { $0 == " " || $0 == "," }.map(String.init) ?? []
-        var seen = Set<String>()
-        return rawScopes.compactMap { rawScope in
-            let scope = rawScope.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !scope.isEmpty, seen.insert(scope).inserted else { return nil }
-            return scope
-        }
     }
 
     private static func urlSessionTransport(
