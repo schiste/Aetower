@@ -1,0 +1,136 @@
+# Aetower audit ledger
+
+Discovery baseline is `schiste/Aetower`, `master` at `23120fc06eab929e57396b91fd16c998dca3b418`. Paths and lines below refer to that snapshot.
+
+Check a box only after both backend and frontend have completed A (manifest and exclusions), B (timed gate with a negative control), C (remediation) and D (tests and diff review). Work in order, one topic at a time, backend first in separate PRs per `AGENTS.md`. Keep change batches to 3–5 files per commit/PR. Preserve external contracts, including CLI, MCP, FFI, storage, URLs and wire formats.
+
+Green uses direct execution. Yellow limits each turn to one module or directory, with max discovery and xhigh patching. Red requires a transition table or interface design and a frontier planner or human sign-off before lightweight workers modify code.
+
+## Wave 1 · Subtract first
+
+- [ ] #4 Dead code, zombie exports and orphan artifacts — green · Phase A
+- [ ] #13 Bundle, dependency and supply-chain bloat — green
+
+## Wave 2 · Harden trust and architectural boundaries
+
+- [ ] #11 Configuration hygiene and secret isolation — green
+- [ ] #5 Type safety and boundary validation — green
+- [ ] #12 Redundant defensive checks and silent defaults — green
+- [ ] #14 Architectural layer boundaries — red
+
+## Wave 3 · Domain correctness and concurrency
+
+- [ ] #1 Implicit state machines and lifecycle flags — red
+- [ ] #7 Error swallowing and silent failures — green
+- [ ] #8 Races and concurrency hazards — red
+- [ ] #9 Duplicate business logic and semantic drift — red
+
+## Wave 4 · Latency, CPU and memory
+
+- [ ] #2 Memory leaks and resource cleanup — yellow
+- [ ] #3 Data fetching, I/O cascades and sequential async work — yellow
+- [ ] #6 Over-fetching and payload bloat — green
+- [ ] #10 CPU hotspots and render thrashing — yellow
+- [ ] #15 Cache invalidation, stampedes and memory bounds — yellow
+
+## Wave 1 · #4 · Phase A
+
+### Repository and tooling
+
+- `rust/Cargo.toml:1` defines 22 Rust 2024 workspace members. `rust-toolchain.toml:2` pins 1.92.0. The backend includes binaries, libraries, build and release tools, SQLite storage and the native bridge.
+- `macos/Package.swift:19` defines a Swift 6 package for macOS 15. The app depends on AetowerUI and AetowerBridge, which links to generated AetowerBindings through the FFI system library. AetowerUITests is a separate root.
+- `wrangler.toml:2` serves the assembled Cloudflare Pages directory. There is no tracked package.json, TypeScript workspace or JS package runner.
+- CI uses `.github/workflows/quality.yml:47,65` for existing reachability checks. See `scripts/ci-local.sh:641` for the full gate, including SwiftLint, Semgrep, Clippy, Rust tests, generated binding checks and Swift tests. The Rust suite uses `scripts/test-rust-workspace.sh`, Swift uses `swift test --package-path macos` after the Rust build, and Python tests live in `scripts/tests/`.
+
+### Scope and method
+
+This is a read-only discovery report. Only this ledger was created. No deletion, gate change, build or source edit was made. The checkout was a fresh, shallow clone of the default branch. The local Aethyme broker and Explore commands were unavailable, so session coordination and peer freshness are unknown. Evidence comes from the checked-out revision, independent of prior audit reports.
+
+- Backend roots under `rust/crates/` are `aetower-cli/src/main.rs:120`, `aetower-helper/src/main.rs:95`, `aetower-mcp/src/main.rs:12`, `aetower-bench/src/main.rs:16`, `uniffi-bindgen-swift/src/main.rs:1`, `aetower-ffi/build.rs:1` and `aetower-ffi/src/lib.rs:1076`. Traced module declarations, test roots, dependencies, re-exports, handler references, generated names and startup paths across 95 Rust files. The MCP binary proxies stdio to a socket. The app starts the server through the bridge.
+- Frontend roots include `macos/Sources/AetowerApp/AetowerApp.swift:1091,1136,1282,1294` (main app, tabs, HUD and menu bar), SwiftPM resources and tests. Checked 97 handwritten Swift sources and 31 Swift test sources. Checked the generated binding separately for foreign calls.
+- Web roots include `site/index.html:1`, `scripts/prepare-cloudflare-site.sh:20–27`, `scripts/build-site-pages.py:485–609` and `infra/release-router/wrangler.jsonc:10,15–18`. Ran the page generator with directory creation and writes intercepted in memory. Parsed 35 distinct output pages and the standalone homepage separately. Compared classes, selector ancestry, CSS variables and asset paths. No client script injects classes.
+- Searches included `pub use`, `pub fn`, `mod`, `#[cfg(test)]`, `#[uniffi::export]`, `@main`, `#selector`, `@objc`, `Bundle.module`, `@State`, `#[deprecated]`, `#if false`, `rollout`, and commented declaration/statement prefixes. Checked suspected names with whole-word searches across source, tests, scripts, docs and generated files. Separated reads from initializer labels, assignments, forwarding calls and identically named symbols. Used Python AST name loads for build tools and checked sourced shell functions and script references.
+
+### Existing CI baseline
+
+| Read-only command | Wall time, one local run | Result and blind spots |
+| --- | ---: | --- |
+| `python3 -B scripts/check-rust-reachability.py` | 0.136 s | Exit 0. Lines 39–64 count identifiers across tests and re-exports. Equal names can mask unrelated exports. The export scan exempts the entire FFI crate. |
+| `python3 -B scripts/check-ui-reachability.py` | 0.231 s | Exit 0. Lines 19–29 and 49–50 inspect private declarations in AetowerUI only and count writes and comments. Lines 32–44 scan shell CSS against pooled HTML and generator text, missing homepage-only rules and template-specific mismatches. |
+
+These are existing checks on Linux with Python 3.12.14. Cargo, rustc and Swift are absent. No native typecheck, unit or integration suite, feature build, UI exercise or synthetic gate test was run in Phase A. Source observations establish repository use only. Confirm platform behavior on macOS before cleanup.
+
+### Backend manifest
+
+Rust paths in this table are relative to `rust/crates/`. Confidence describes the observed reference pattern. Risk describes changing it.
+
+| ID and location | Evidence and consequence | Confidence / risk | Proposed action |
+| --- | --- | --- | --- |
+| B1 · `aetower-core/src/attribution.rs:1`, `friction.rs:1`, `identity.rs:1` in the same directory | Each private module consists of a wildcard re-export. `lib.rs:3,10,12` loads them for `bench.rs:6` and `pipeline.rs:5`. Live indirection obscures ownership. | High / low | Replace the three module declarations with private crate aliases and retire only the forwarding files. Keep `lib.rs:15–22` unchanged. |
+| B2 · `aetower-core/src/collector.rs:1`, `aetower-core/src/history.rs:1` | Same forwarding pattern wired at `lib.rs:6,11`. `engine.rs:31–32,2289` needs the types, including CollectorConfig. | High / low | Use private crate aliases in a second batch. Preserve all type identities and external re-exports. |
+| B3 · `scripts/build-site-pages.py:23` (repo root) | Unused `sys` import. No AST load. | High / low | Drop the import. |
+| B4 · `scripts/build-site-pages.py:360` (repo root) | Markdown renderer enumerates lines but never reads `index`. | High / low | Iterate over lines directly. Compare rendered pages byte for byte with the date fixed. |
+
+### Backend contract holds
+
+| Location under `rust/crates/` | Evidence | Confidence / risk | Disposition |
+| --- | --- | --- | --- |
+| `aetower-mcp/src/reports/repository_scorecard.rs:133,137,164` | `repository_scorecard_json` calls the timeout wrapper. Neither that chain nor `repository_scorecard_json_from_scorecard_json` has an independent workspace caller. The tool and FFI use the cached path at `src/tools/repository.rs:36` and `aetower-ffi/src/lib.rs:1891`. | High / high | Retain public exports at `aetower-mcp/src/lib.rs:63–66`. External callers cannot be ruled out. |
+| `aetower-mcp/src/reports/storage/report.rs:370` | `storage_hygiene_deep_scan_json` appears in re-exports at `reports/storage/mod.rs:615` and `lib.rs:69` only beyond its declaration. | High / high | Preserve the library entry point. |
+| `aetower-core/src/lib.rs:17,19` | Public aliases `apply_friction` and `resolve_identity` have no direct workspace users. The underlying operations remain live. | High / high | Keep the aliases when flattening B1–B2. |
+| `aetower-diagnostics/src/lib.rs:446` | `flush_persistence` has seven test callers at lines 997–1540. The private flush also serves `read_recent` at 597. | High / high | Keep the public method pending API review. Only consider test scoping if internal ownership is established. Never remove the live flush. |
+| `aetower-ffi/src/lib.rs:1742` | `storage_hygiene_json` has generated Swift declarations at `macos/Sources/AetowerBindings/aetower_ffi.swift:756,1428`. The handwritten wrapper calls `storageHygieneModeJson` at `macos/Sources/AetowerBridge/EngineBridge.swift:268`. | High / high | Preserve the UniFFI ABI and generated sources. |
+
+### Native frontend manifest
+
+Paths start at `macos/Sources/AetowerUI/` unless another target is named. SwiftPM lists only the executable as a product at `macos/Package.swift:24–26`. Treat all public declarations as holds until their external use is resolved.
+
+| ID and location | Evidence and consequence | Confidence / risk | Proposed action |
+| --- | --- | --- | --- |
+| F1 · `macos/Sources/AetowerApp/AetowerApp.swift:243,258` | Private `capabilityStateLabel` and `capabilityHealthLabel` have no callers in their file. The Settings and Chau7 views use their own helpers at `SettingsView.swift:1988–1989` and `Chau7View.swift:428`. | High / low | Remove only the two unused app definitions. |
+| F2 · `MonitorListCore.swift:53` | `SortKey.usesMetricValue` has no read. It duplicates a sort classification that must be kept in sync. | High / low | Remove the computed property. Preserve sort cases, titles and ordering. |
+| F3 · `GitHubOAuthDeviceClient.swift:10` | `verificationURL` has no read. `GitHubOAuthConnectorView.swift:163,259–261` uses `verificationURI` directly. | High / low | Drop the computed URL only. Keep the device flow and URI field. |
+| F4 · `RepositorySummaryModel.swift:173,190,198` | `scorecardCaveat`, `hasGitHubProviderAttention` and `hasCloudflareProviderAttention` only appear at declaration. Unrendered messages and thresholds can drift. | High / low | Remove these getters only. Retain raw scores and live attention policy. |
+| F5 · `ProcessTreeView.swift:54,626` | Private `ProcessTreeNode.isLast` is never read. Its argument asks for `treeNodes.count` per row. The getter at line 61 builds the tree. | High / low | Drop the argument and property. Keep the current row identity and ordering at line 51. |
+| F6 · `AppState.swift:746,887,2077` | `lastObservedSequence` is initialized and overwritten without a read. | High / low | Remove only this field and its writes. Leave the live sequence checks intact. |
+| F7 · `AppState.swift:56–58` | `StorageEstimateStatus.dirtyPathCount`, `lastChangeMillis` and `lastRefreshMillis` are populated at lines 64–66, 2253–2304, 2689–2730, 4699–4701 and 4865–4867. Consumers at `StorageView.swift:519–591` and tests use title, confidence and detail. | High / medium | Remove unused status fields and initializer arguments. Keep journal reads needed by refresh logic, detail text and diagnostics. Verify any eliminated calls are side-effect free. |
+| F8 · `StorageView.swift:183–185` | `reclaimListMode`, `selectedReclaimFilePath` and `selectedReclaimFolderPath` are write-only at 1647–1649, 1693–1695, 1709–1711 and 1727–1729. No binding consumes them. | High / medium | Remove obsolete state and writes. Preserve the empty-sample explanation at 1651, filters and search. Check selection and navigation manually. `StorageReclaimPolicy.swift:3` still has a test at `macos/Tests/AetowerUITests/StorageReclaimPolicyTests.swift:60`. |
+
+### Native frontend holds
+
+| ID and location | Evidence and consequence | Confidence / risk | Proposed action |
+| --- | --- | --- | --- |
+| H1 · `EntityDetailView.swift:290` | No app, preview or test construction. The monitor renders its inspector inline at `MainListView.swift:553–594`. The only outside name references are `AgentPresentation.swift:4` and `scripts/quality-guard.py:25`. `EnergyTranslation.swift:54,89` is used only by this tree at lines 689 and 646. | High / medium | Confirm the public view is internal to the executable before retiring the tree, two dependent helpers, comment and allowlist entry together. Preserve the active inspector. |
+| H2 · `DesignSystem/AetowerComponents.swift:9,59` | No constructors for `AetowerStorageOwnershipSegment` or `AetowerStorageReclaimMark`. Only these consume `DesignSystem/DesignTokens.swift:49,51,52,130`. | High / medium | After public-surface review, prune only that group. Preserve owner and strata marks at `StorageView.swift:4219,4328` and minimum width used by the impact bar at `AetowerComponents.swift:133`. |
+| H3 · `DesignSystem/DesignTokens.swift:28,44,47,99,163,167,178` | No code users for `pill`, `sidebarWidth`, `storageLegendMinWidth`, `frictionLabel`, `rowHover`, `cardHover`, `trendArrow`. Comments mention pills. | High / medium | Retain pending API review. If internal, remove these declarations individually without changing live styling. |
+| H4 · `AppState.swift:501`, `LocalMcpController.swift:18,98,156` | The controller writes a timestamp read only by the unconsumed public `localMcpLastHealthCheckDate` projection. | High / medium | Review the projection and timestamp together. Preserve health checks and scheduling. |
+| H5 · `AppState.swift:533,3123`, `RuntimeDiagnosticsModels.swift:96` | Public `uiRefreshTelemetry` is populated without an app or test read. The separate telemetry window and event path are active. | High / medium | Verify observation and client use before removing the summary projection. Keep event recording at `AppState.swift:3106,3151`. |
+| H6 · `macos/Sources/AetowerBridge/EngineBridge.swift:31,59,158,164` | No app, UI or test caller for `latestUiSnapshotIfNewer`, `latestSequence`, `setFanMinRpm`, `resetFanAuto`. | High / high | Preserve these public bridge methods and their native endpoints. |
+| H7 · `macos/Sources/AetowerBridge/EngineBridge.swift:262,271,286,307,315` | Same result for `storageHygieneJSON`, `storageHygieneIndexedJSON`, `repositoryWorkspaceRefreshJSON`, `storageHygieneOverviewJSON`, `storageHygieneActionsJSON`. | High / high | Preserve the wrapper contracts. Forwarding to a generated method does not establish an upstream caller. |
+| H8 · `macos/Sources/AetowerBridge/EngineBridge.swift:466,505,509,531` | Same result for `loadHistoryPage`, `maintainHistoryStore`, `latestDiagnostics`, `exportDiagnosticsJSON`. | High / high | Preserve the public methods and generated bindings. |
+
+### Web frontend manifest
+
+| ID and location | Evidence and consequence | Confidence / risk | Proposed action |
+| --- | --- | --- | --- |
+| W1 · `site/index.html:52` | `--purple-deep` has one definition and no consumer. | High / low | Remove this custom property. |
+| W2 · `site/index.html:508` | `.stop-copy > p .mono` matches zero nodes in four tour paragraphs. Three list items use the separate rule at 528. | High / low | Remove lines 508–511 only. |
+| W3 · `site/templates/shell.html:70` | No generated page uses class `mono`. The homepage has its own stylesheet. | High / low | Remove just the selector from the list. Retain the `code` rule at 71. |
+| W4 · `site/templates/shell.html:90` | No generated page uses class `brand-text`. The homepage uses its own rule at `site/index.html:116,972`. | High / low | Remove the shell rule at 90–95. Retain homepage styling. |
+
+### Exclusions and negative findings
+
+- All 49 unique MCP descriptors have handlers. Listing and dispatch share the registry at `rust/crates/aetower-mcp/src/tools/descriptors.rs:128–161` via `src/lib.rs:1370–1373,1403`. Preserve operator-only entries, function pointers and the socket startup at `rust/crates/aetower-ffi/src/lib.rs:1581`. The adapter registry in `rust/crates/aetower-core/src/adapters.rs:361,424,435,802` is live.
+- SQLite startup at `rust/crates/aetower-persistence/src/lib.rs:524–526` reaches configuration and migration at 2079–2144. No orphan migration or ORM model was established. No unbound Rust module or unreferenced direct Cargo dependency name surfaced. Name presence alone cannot prove use in every build configuration.
+- Preserve cross-crate fixtures such as `rust/crates/aetower-model/src/process.rs:85`. A local test-only configuration would hide this helper from downstream test builds. Preserve UniFFI exports, generated Swift and C, the re-export at `macos/Sources/AetowerBridge/EngineBridge.swift:1` and platform-specific implementations.
+- All eight `WorkspaceTab` cases at `macos/Sources/AetowerUI/Navigation/NavigationModel.swift:16–24` are mounted at `macos/Sources/AetowerApp/AetowerApp.swift:1138–1194`. Preserve URL, CLI and accessibility slugs. Keep AppKit callbacks, `LagMonitor.swift:62,95` (selector), `AethymeAgentContractKit.swift:137` (bundle lookup), Codable fields and SwiftUI protocol requirements.
+- All six site PNGs are referenced at `site/index.html:22,1011,1081,1110,1139,1169`. Preserve brand assets copied by `scripts/prepare-cloudflare-site.sh:14–15,49–63` and the dashboard linked at `docs/observability.md:13`. No orphan web page was confirmed. Preserve the Worker default handler at `infra/release-router/src/worker.js:22–23`, HTMLParser callbacks at `scripts/check-site-config.py:19,25,29` and shell functions sourced across CI files.
+- No confirmed permanent rollout switch, commented-out executable block or deprecated unbound handler surfaced. Dynamic usage, external consumers and unbuilt platform variants remain limitations.
+
+### Phase boundary
+
+**A complete for this snapshot. B, C and D pending.** There are 16 proposed cleanup groups (B1–B4, F1–F8, W1–W4). Holds are excluded from that count. No later topic has started.
+
+For B, extend the existing pre-build scripts before touching production code. Start with a synthetic private wildcard forwarding module and a legitimate public re-export control. Then cover unused build-script names, private app declarations, write-only state and separate homepage versus generated-page selector checks. Preserve framework callbacks and generated names. Record actual failure diagnostics and wall times under two seconds. Use native compiler checks for cases where text alone is ambiguous.
+
+In C, keep backend and frontend separate. For example, split the five Rust forwarding files into groups of three and two with their module declarations, counting gate and test files toward each 3–5 file limit. Do not remove any public contract on the strength of a local search. In D, compare before/after native builds and tests on macOS, rerun the gates, verify binding and rendered-output stability where applicable, and review each diff for contract changes, races and swallowed errors before committing.
