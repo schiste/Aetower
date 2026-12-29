@@ -810,7 +810,7 @@ public struct Chau7View: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        ForEach(profile.topStacks.prefix(4)) { stack in
+                        ForEach(profile.visibleStacks) { stack in
                             sampledStackRow(stack)
                         }
                     }

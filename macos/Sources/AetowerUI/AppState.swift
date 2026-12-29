@@ -2736,7 +2736,7 @@ public final class AppState {
     func runEntityProfile(
         entityID: String,
         durationSeconds: UInt32 = 5,
-        topStacks: UInt32 = 6
+        topStacks: UInt32 = EntityProfileReportModel.visibleStackLimit
     ) {
         let bridge = self.bridge
         setEntityAnalysisLoading(entityID, kind: .profile, isLoading: true)
