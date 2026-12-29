@@ -58,7 +58,7 @@ if [ -z "${AETOWER_SIGN_IDENTITY:-}" ]; then
     )"
     if [ -n "$detected_identity" ]; then
         export AETOWER_SIGN_IDENTITY="$detected_identity"
-        printf 'using detected Developer ID identity: %s\n' "$AETOWER_SIGN_IDENTITY"
+        printf 'using detected Developer ID identity\n'
     fi
 fi
 

@@ -121,7 +121,7 @@ if [ ! -d "$TAP_DIR/.git" ]; then
     mkdir -p "$(dirname "$TAP_DIR")"
     if ! git ls-remote "$TAP_REPO_URL" >/dev/null 2>&1; then
         if [ "$CREATE_REPO" -ne 1 ]; then
-            echo "tap repository does not exist or is not reachable: $TAP_REPO_URL" >&2
+            echo "tap repository does not exist or is not reachable" >&2
             echo "create it first, or rerun with --create when gh is authenticated" >&2
             exit 1
         fi
@@ -134,9 +134,7 @@ fi
 
 REMOTE_URL="$(git -C "$TAP_DIR" remote get-url origin)"
 if [ "$REMOTE_URL" != "$TAP_REPO_URL" ]; then
-    echo "tap checkout origin mismatch:" >&2
-    echo "  expected: $TAP_REPO_URL" >&2
-    echo "  actual:   $REMOTE_URL" >&2
+    echo "tap checkout origin differs from the configured repository. Check --repo-url and --tap-dir" >&2
     exit 1
 fi
 
