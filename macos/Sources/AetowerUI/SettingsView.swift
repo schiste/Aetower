@@ -25,6 +25,7 @@ public struct SettingsView: View {
     /// only when the user applies them, so endpoint edits are genuinely staged.
     @State private var integrationDraft = SettingsIntegrationDraft()
     @State private var credentialDraft = CredentialDraft()
+    @State private var commandLineTool = CommandLineToolInstaller()
     @State private var browserActivity: Task<Void, Never>?
     @State private var confirmationTimer: Task<Void, Never>?
     @State private var browserAttributionState: BrowserAttributionViewState = .notConfigured
@@ -137,6 +138,7 @@ public struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .onAppear {
+            commandLineTool.refresh()
             loadIntegrationDraftIfNeeded()
             refreshBrowserAttributionStatusIfConfigured()
         }
@@ -150,6 +152,7 @@ public struct SettingsView: View {
             if browserAttributionIsBusy { cancelBrowserActivity() }
         }
         .onDisappear {
+            commandLineTool.stop()
             cancelBrowserActivity()
             cancelConfirmation()
             focusedField = nil
@@ -524,7 +527,7 @@ public struct SettingsView: View {
     }
 
     private var hasInstalledCommandLineTool: Bool {
-        CommandLineToolInstaller.currentState() == .installed
+        commandLineTool.state == .installed
     }
 
     private var oneClickMcpClientStatuses: [LocalMcpClientRegistrationStatus] {
@@ -1561,7 +1564,7 @@ public struct SettingsView: View {
     private var aiClientsSection: some View {
         @Bindable var settings = settings
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.lg) {
-            CommandLineToolCard()
+            CommandLineToolCard(installer: commandLineTool)
 
             SettingsCard(
                 title: "Local AI client MCP access",
@@ -3193,14 +3196,8 @@ private struct SettingsChecklistRow: View {
     }
 }
 
-/// The "Install Command Line Tool" card: symlinks the bundled `aetower` CLI
-/// onto `$PATH` so it can be run from any shell. Self-contained state so it can
-/// drop into the AI-clients section without threading through AppState.
 private struct CommandLineToolCard: View {
-    @State private var state: CommandLineToolInstaller.State = .notInstalled
-    @State private var message: String?
-    @State private var recoveryCommand: String?
-    @State private var isError = false
+    let installer: CommandLineToolInstaller
 
     var body: some View {
         SettingsCard(
@@ -3222,38 +3219,42 @@ private struct CommandLineToolCard: View {
                 .foregroundStyle(AetowerDesign.Ink.secondary)
 
             HStack(spacing: AetowerDesign.Spacing.sm) {
-                Button(state == .installed ? "Reinstall" : "Install Command Line Tool") {
-                    run(CommandLineToolInstaller.install)
+                if installer.state == .installed || installer.state == .notInstalled {
+                    Button(installer.state == .installed ? "Reinstall" : "Install Command Line Tool") {
+                        installer.perform(.install)
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else if installer.state != .checking {
+                    Button("Check Again") { installer.refresh() }
+                        .buttonStyle(.bordered)
                 }
-                .buttonStyle(.borderedProminent)
 
-                if state == .installed {
+                if installer.state == .installed {
                     Button("Uninstall") {
-                        run(CommandLineToolInstaller.uninstall)
+                        installer.perform(.uninstall)
                     }
                     .buttonStyle(.bordered)
                 }
 
-                if let recoveryCommand {
-                    Button("Copy sudo command") {
-                        copyToPasteboard(recoveryCommand)
-                    }
-                    .buttonStyle(.bordered)
+                if installer.isBusy {
+                    ProgressView().controlSize(.small)
                 }
             }
+            .disabled(installer.isBusy)
 
-            if let message {
+            if let message = installer.message {
                 Text(message)
                     .font(AetowerDesign.Typography.caption)
-                    .foregroundStyle(isError ? AetowerDesign.Status.warning : AetowerDesign.Ink.secondary)
+                    .foregroundStyle(installer.isError ? AetowerDesign.Status.warning : AetowerDesign.Ink.secondary)
                     .textSelection(.enabled)
             }
         }
-        .onAppear { state = CommandLineToolInstaller.currentState() }
+        .onAppear { installer.refresh() }
     }
 
     private var statusLabel: String {
-        switch state {
+        switch installer.state {
+        case .checking: return "Checking…"
         case .installed: return "Installed"
         case .notInstalled: return "Not installed"
         case .conflict: return "Conflict"
@@ -3262,31 +3263,7 @@ private struct CommandLineToolCard: View {
     }
 
     private var statusColor: Color {
-        switch state {
-        case .installed: return AetowerDesign.Status.success
-        case .notInstalled: return AetowerDesign.Status.warning
-        case .conflict, .unavailable: return AetowerDesign.Status.warning
-        }
-    }
-
-    private func run(_ action: () throws -> String) {
-        recoveryCommand = nil
-        do {
-            message = try action()
-            isError = false
-        } catch {
-            isError = true
-            message = error.localizedDescription
-            if let installError = error as? CommandLineToolInstaller.InstallError {
-                recoveryCommand = installError.recoveryCommand
-            }
-        }
-        state = CommandLineToolInstaller.currentState()
-    }
-
-    private func copyToPasteboard(_ value: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
+        installer.state == .installed ? AetowerDesign.Status.success : AetowerDesign.Status.warning
     }
 }
 
