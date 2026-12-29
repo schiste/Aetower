@@ -7782,29 +7782,60 @@ fn storage_scan_job_recovers_persisted_partial_state() {
     let _ = fs::remove_dir_all(root);
 }
 
+fn running_record(id: &str, now: u64) -> StorageScanPersistedRecord {
+    StorageScanPersistedRecord {
+        job_id: format!("frozen-{id}"),
+        signature: format!("signature-{id}"),
+        volume_key: "test-volume".to_owned(),
+        roots: Vec::new(),
+        dirty_paths: Vec::new(),
+        max_depth: 1,
+        limit: 1,
+        mode: "fast_changed_only".to_owned(),
+        throttle_hint: "normal".to_owned(),
+        status: "running".to_owned(),
+        progress: StorageScanJobProgress::new(now, None),
+        started_at_millis: now,
+        updated_at_millis: now,
+        completed_at_millis: None,
+        result_available: false,
+        resume_available: true,
+    }
+}
+
+#[test]
+fn storage_scan_state_rolls_back_checkpoint_on_expiry_failure() -> rusqlite::Result<()> {
+    let guard = storage_index_test_guard();
+    let now = storage_now_millis();
+    let old = running_record("old", now);
+    must_ok(
+        StorageScanStateStore::persist(old.clone()),
+        "first checkpoint",
+    );
+    let connection = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    connection.execute_batch(
+        "UPDATE storage_scan_job_state SET updated_at_millis = 0;
+         CREATE TRIGGER reject_expiry BEFORE DELETE ON storage_scan_job_state
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    )?;
+    assert!(StorageScanStateStore::load_resume_candidate(&old.signature).is_none());
+    let fresh = running_record("new", now);
+    assert!(StorageScanStateStore::persist(fresh.clone()).is_err());
+    assert!(StorageScanStateStore::load_status_for_job(&fresh.job_id).is_none());
+    assert!(StorageScanStateStore::load_status_for_job(&old.job_id).is_some());
+    connection.execute_batch("DROP TRIGGER reject_expiry")?;
+    must_ok(StorageScanStateStore::persist(fresh.clone()), "retry");
+    assert!(StorageScanStateStore::load_status_for_job(&old.job_id).is_none());
+    assert!(StorageScanStateStore::load_resume_candidate(&fresh.signature).is_some());
+    Ok(())
+}
+
 #[test]
 fn storage_scan_state_rejects_late_progress_after_any_terminal_status() {
     let _guard = storage_index_test_guard();
     for terminal in ["complete", "failed", "cancelled"] {
         let now = storage_now_millis();
-        let mut record = StorageScanPersistedRecord {
-            job_id: format!("frozen-{terminal}"),
-            signature: format!("signature-{terminal}"),
-            volume_key: "test-volume".to_owned(),
-            roots: Vec::new(),
-            dirty_paths: Vec::new(),
-            max_depth: 1,
-            limit: 1,
-            mode: "fast_changed_only".to_owned(),
-            throttle_hint: "normal".to_owned(),
-            status: "running".to_owned(),
-            progress: StorageScanJobProgress::new(now, None),
-            started_at_millis: now,
-            updated_at_millis: now,
-            completed_at_millis: None,
-            result_available: false,
-            resume_available: true,
-        };
+        let mut record = running_record(terminal, now);
         must_ok(
             StorageScanStateStore::persist(record.clone()),
             "running job",

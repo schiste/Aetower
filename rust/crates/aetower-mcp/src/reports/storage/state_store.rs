@@ -80,13 +80,15 @@ impl StorageScanStateStore {
         fs::create_dir_all(&directory).map_err(|error| format!("create_dir:{error}"))?;
         let path = directory.join(STORAGE_INDEX_FILE_NAME);
         let connection = Connection::open(path).map_err(|error| format!("open_failed:{error}"))?;
-        let _ = connection.busy_timeout(Duration::from_millis(2_000));
+        connection
+            .busy_timeout(Duration::from_millis(2_000))
+            .map_err(|error| format!("timeout:{error}"))?;
         StorageSizeIndex::prepare_schema(&connection).map_err(|error| format!("schema:{error}"))?;
         Ok(connection)
     }
 
     pub(super) fn persist(record: StorageScanPersistedRecord) -> Result<u64, String> {
-        let connection = Self::open_connection()?;
+        let mut connection = Self::open_connection()?;
         let progress_json = serde_json::to_string(&record.progress)
             .map_err(|error| format!("encode_progress:{error}"))?;
         let roots_json = serde_json::to_string(&record.roots)
@@ -94,7 +96,10 @@ impl StorageScanStateStore {
         let dirty_paths_json = serde_json::to_string(&record.dirty_paths)
             .map_err(|error| format!("encode_dirty_paths:{error}"))?;
         let persisted_at_millis = storage_now_millis();
-        let changed = connection
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("begin:{error}"))?;
+        let changed = transaction
             .execute(
                 "INSERT INTO storage_scan_job_state (
                     job_id,
@@ -161,14 +166,36 @@ impl StorageScanStateStore {
         if changed == 0 {
             return Err("storage scan job is already terminal".to_owned());
         }
-        Self::prune_old(&connection, persisted_at_millis);
+        // Old active and terminal records share the same retention window.
+        // Publish the checkpoint and its cleanup as one durable change.
+        let cutoff = persisted_at_millis.saturating_sub(STORAGE_SCAN_STATE_MAX_AGE_MILLIS);
+        transaction
+            .execute(
+                "DELETE FROM storage_scan_job_state WHERE updated_at_millis < ?1",
+                params![cutoff.min(i64::MAX as u64) as i64],
+            )
+            .map_err(|error| format!("prune:{error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("commit:{error}"))?;
         Ok(persisted_at_millis)
     }
 
     pub(super) fn load_resume_candidate(signature: &str) -> Option<StorageScanPersistedState> {
-        let connection = Self::open_connection().ok()?;
+        match Self::read_resume_candidate(signature) {
+            Ok(candidate) => candidate,
+            Err(_) => {
+                // Starting fresh is allowed, but schema and decoding failures
+                // must remain observable without publishing paths or row data.
+                let _ = writeln!(std::io::stderr(), "storage_scan_resume_read_failed");
+                None
+            }
+        }
+    }
+
+    fn read_resume_candidate(signature: &str) -> Result<Option<StorageScanPersistedState>, String> {
+        let connection = Self::open_connection()?;
         let now_millis = storage_now_millis();
-        Self::prune_old(&connection, now_millis);
         let min_updated_millis = now_millis.saturating_sub(STORAGE_SCAN_STATE_MAX_AGE_MILLIS);
         let mut statement = connection
             .prepare(
@@ -181,7 +208,7 @@ impl StorageScanStateStore {
                  ORDER BY updated_at_millis DESC
                  LIMIT 1",
             )
-            .ok()?;
+            .map_err(|error| format!("prepare_resume:{error}"))?;
         statement
             .query_row(
                 params![signature, min_updated_millis.min(i64::MAX as u64) as i64],
@@ -202,26 +229,8 @@ impl StorageScanStateStore {
                     })
                 },
             )
-            .ok()
-    }
-
-    fn prune_old(connection: &Connection, now_millis: u64) {
-        let cutoff = now_millis.saturating_sub(STORAGE_SCAN_STATE_MAX_AGE_MILLIS);
-        let _ = connection.execute(
-            "UPDATE storage_scan_job_state
-             SET status = 'failed',
-                 resume_available = 0,
-                 completed_at_millis = COALESCE(completed_at_millis, updated_at_millis)
-             WHERE updated_at_millis < ?1
-               AND status IN ('queued', 'running', 'paused')",
-            params![cutoff.min(i64::MAX as u64) as i64],
-        );
-        let _ = connection.execute(
-            "DELETE FROM storage_scan_job_state
-             WHERE updated_at_millis < ?1
-               AND status NOT IN ('queued', 'running', 'paused')",
-            params![cutoff.min(i64::MAX as u64) as i64],
-        );
+            .optional()
+            .map_err(|error| format!("read_resume:{error}"))
     }
 
     #[cfg(test)]
