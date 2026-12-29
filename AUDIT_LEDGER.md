@@ -1,6 +1,8 @@
 # Aetower audit ledger
 
-Discovery baseline is `schiste/Aetower`, `master` at `23120fc06eab929e57396b91fd16c998dca3b418`. Paths and lines below refer to that snapshot.
+Discovery baseline is `schiste/Aetower`, `master` at `23120fc06eab929e57396b91fd16c998dca3b418`. The opening discovery uses that snapshot. Later entries give locations at the time of each inspection.
+
+See [the integrated assessment](AUDIT_STATUS.md) for measurements and verification gaps across the nine original scorecard categories. The original findings and evidence below remain in chronological order.
 
 Check a box only after both backend and frontend have completed A (manifest and exclusions), B (timed gate with a negative control), C (remediation) and D (tests and diff review). Work in order, one topic at a time, backend first in separate PRs per `AGENTS.md`. Keep change batches to 3–5 files per commit/PR. Preserve external contracts, including CLI, MCP, FFI, storage, URLs and wire formats.
 
@@ -9,29 +11,29 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 ## Wave 1 · Subtract first
 
 - [x] #4 Dead code, zombie exports and orphan artifacts — green · PRs #70–77
-- [x] #13 Bundle, dependency and supply-chain bloat — green · PRs #78–80 (combined macOS quality passed)
+- [x] #13 Bundle, dependency and supply-chain bloat — green · PRs #78–80
 
 ## Wave 2 · Harden trust and architectural boundaries
 
-- [x] #11 Configuration hygiene and secret isolation — green · PRs #81–91, native CI pending
-- [x] #5 Type safety and boundary validation — green · scoped checks passed, storage race tracked separately
-- [x] #12 Redundant defensive checks and silent defaults — green · scoped checks passed
-- [x] #14 Architectural layer boundaries — red · design reviewed, scoped checks passed
+- [x] #11 Configuration hygiene and secret isolation — green · PRs #81–91
+- [x] #5 Type safety and boundary validation — green · PRs #92–103
+- [x] #12 Redundant defensive checks and silent defaults — green · PRs #104–108
+- [x] #14 Architectural layer boundaries — red · PRs #109–117
 
 ## Wave 3 · Domain correctness and concurrency
 
-- [x] #1 Implicit state machines and lifecycle flags — red · planner reviewed, scoped checks passed
-- [x] #7 Error swallowing and silent failures — green · scoped checks passed
-- [x] #8 Races and concurrency hazards — red · planner reviewed, scoped checks passed
-- [x] #9 Duplicate business logic and semantic drift — red · planner reviewed, scoped checks passed
+- [x] #1 Implicit state machines and lifecycle flags — red · PRs #118–121
+- [x] #7 Error swallowing and silent failures — green · PRs #122–129
+- [x] #8 Races and concurrency hazards — red · PRs #130–136
+- [x] #9 Duplicate business logic and semantic drift — red · PRs #137–151
 
 ## Wave 4 · Latency, CPU and memory
 
-- [x] #2 Memory leaks and resource cleanup — yellow · scoped checks passed
-- [x] #3 Data fetching, I/O cascades and sequential async work — yellow · scoped checks passed
-- [x] #6 Over-fetching and payload bloat — green · scoped checks passed
-- [x] #10 CPU hotspots and render thrashing — yellow · scoped checks passed
-- [x] #15 Cache invalidation, stampedes and memory bounds — yellow · scoped checks passed
+- [x] #2 Memory leaks and resource cleanup — yellow · PRs #152–162 and #164–169
+- [x] #3 Data fetching, I/O cascades and sequential async work — yellow · PRs #170–182
+- [x] #6 Over-fetching and payload bloat — green · PRs #183–194
+- [x] #10 CPU hotspots and render thrashing — yellow · PRs #195–206
+- [x] #15 Cache invalidation, stampedes and memory bounds — yellow · PRs #207–224
 
 ## Wave 1 · #4 · Phase A
 
@@ -1213,3 +1215,14 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 ### Combined review · B–D · Source coverage and caveats
 
 - The expanded check caught both sections in 0.008 s. After replacing the three literals with the corresponding typed styles, twelve focused tests, Swift parsing, usage, reachability and the working-tree quality check passed. Only typography and text hierarchy references changed in the view.
+
+## Integrated assessment · 6a8e98d
+
+The [status report](AUDIT_STATUS.md) revisits all nine categories from the historical review. The initial [discovery PR](https://github.com/schiste/Aetower/pull/69) contained only the requested ledger. The implementation series used 3–5 files per change. The superseded [#163](https://github.com/schiste/Aetower/pull/163) was closed. [#164](https://github.com/schiste/Aetower/pull/164) corrected the regression before [#165](https://github.com/schiste/Aetower/pull/165) replaced that change. The ordered checklist above maps topics to PR ranges.
+
+- Follow-up work after the four waves covers safety, execution consent, release preparation, attribution, CI and documentation in [#225](https://github.com/schiste/Aetower/pull/225) through [#254](https://github.com/schiste/Aetower/pull/254). Storage, lifecycle, persistence, formatting and release fixtures continued through [#277](https://github.com/schiste/Aetower/pull/277). The CLI and installer work spans [#278](https://github.com/schiste/Aetower/pull/278) through [#282](https://github.com/schiste/Aetower/pull/282). Public disclosures and the combined design review finish in [#283](https://github.com/schiste/Aetower/pull/283) through [#289](https://github.com/schiste/Aetower/pull/289).
+- Full diff from `23120fc` passed the pre-push quality guard with zero issues and `git diff --check`. The two-language baseline comparison went from 265 to 208 Rust fingerprints and 57 to 46 Swift UI fingerprints. No new fingerprints were admitted. Production checks measured 1.35% and 0.87% respectively. The separate Rust comparison including test code remains above 2% at 2.46%.
+- Linux tests passed 730 Rust cases across the isolated MCP and other workspace runs. Instrumented binaries passed 729 cases, excluding doctests and skipping the manual live-database harness. Measured line coverage changed from 76.50% to 77.81% across the workspace and from 12.78% to 92.51% in the CLI, including inline tests. The final source archive passed 634 script cases with two additional Darwin-only skips. Its native SwiftUI build and signed release are unverified here.
+- The script and static gate results are scoped. Timings are local measurements for particular checks and controls. The full suite, compilers, coverage, dependency refresh and multi-language clone comparisons take longer than two seconds. Hosted macOS builds were queued when the assessment was written.
+
+- Gitleaks 8.30.1 reported no leaks across the audited commits. SwiftLint 0.65.1 passed in strict mode over the configured targets. Semgrep 1.190.0 passed the local rules with metrics off. ShellCheck 0.11.0 passed all scripts and both hooks at the CI warning threshold. The Linux lint runs used isolated tools outside the checkout. The macOS application build, release and hardware checks remain separate.
