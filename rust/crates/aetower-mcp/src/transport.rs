@@ -11,7 +11,7 @@
 //! this module exposes only what dispatch needs to talk over the wire.
 
 use std::{
-    env, fs,
+    fs,
     io::{BufReader, Read, Write},
     net::Shutdown,
     os::fd::AsRawFd,
@@ -186,8 +186,8 @@ pub fn is_socket_listener_reachable(socket_path: impl AsRef<Path>) -> bool {
 }
 
 pub fn default_socket_path() -> PathBuf {
-    if let Some(override_path) = env::var_os("AETOWER_MCP_SOCKET_PATH") {
-        return PathBuf::from(override_path);
+    if let Some(override_path) = crate::config::socket_override() {
+        return override_path;
     }
     let base = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
     base.join(".aetower").join("mcp.sock")
