@@ -53,6 +53,45 @@ final class RepositoryReadWindowTests: XCTestCase {
         XCTAssertFalse(window.reusable(.scorecard("/2"), mode: "auto", now: start.advanced(by: .seconds(3602))))
     }
 
+    func testBulkScorecardsPreserveOnlyTheSelectedDetailUntilItsOriginalExpiry() {
+        var window = RepositoryReadWindow()
+        let start = ContinuousClock.now
+        let selected = RepositoryReadWindow.Key.detail("/a")
+        for root in ["/a", "/b"] {
+            XCTAssertTrue(window.requestDetail(root, mode: "instant", force: false))
+            _ = window.finish(.detail(root), success: true, now: start)
+        }
+        XCTAssertFalse(window.requestDetail("/a", mode: "instant", force: false))
+        for index in 1...(3 * RepositoryReadWindow.capacity) {
+            let key = RepositoryReadWindow.Key.scorecard("/score-\(index)")
+            window.begin(key, mode: "auto")
+            let evicted = window.finish(key, success: true, now: start.advanced(by: .milliseconds(index)))
+            XCTAssertFalse(evicted.contains(selected))
+        }
+        XCTAssertEqual(window.roots.count, RepositoryReadWindow.capacity)
+        XCTAssertFalse(window.roots.contains("/b"))
+        XCTAssertFalse(window.requestDetail("/a", mode: "instant", force: false))
+        XCTAssertEqual(window.expired(now: start.advanced(by: .seconds(300))), [selected])
+    }
+
+    func testFailedDetailRefreshCannotPinAnOldModeOrTheError() {
+        var window = RepositoryReadWindow()
+        let start = ContinuousClock.now
+        let key = RepositoryReadWindow.Key.detail("/a")
+        XCTAssertTrue(window.requestDetail("/a", mode: "instant", force: false))
+        _ = window.finish(key, success: true, now: start)
+        XCTAssertTrue(window.requestDetail("/a", mode: "deep", force: true))
+        _ = window.finish(key, success: false, now: start)
+        XCTAssertFalse(window.reusable(key, mode: "instant", now: start))
+        XCTAssertFalse(window.reusable(key, mode: "deep", now: start))
+        for index in 1...RepositoryReadWindow.capacity {
+            let score = RepositoryReadWindow.Key.scorecard("/score-\(index)")
+            window.begin(score, mode: "auto")
+            _ = window.finish(score, success: true, now: start.advanced(by: .milliseconds(index)))
+        }
+        XCTAssertFalse(window.roots.contains("/a"))
+    }
+
     func testTrashInvalidatesDescendantsAndAncestorsAtDirectoryBoundaries() {
         var window = RepositoryReadWindow()
         window.begin(.detail("/src/app"), mode: "instant")

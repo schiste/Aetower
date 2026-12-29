@@ -34,6 +34,7 @@ struct RepositoryReadWindow {
     private var running: [Key: String] = [:]
     private var settled: [Key: Entry] = [:]
     private var nextExpiry: ContinuousClock.Instant?
+    private var preferredDetail: Key?
 
     var roots: Set<String> { Set(running.keys.map(\.root)).union(settled.keys.map(\.root)) }
 
@@ -41,6 +42,16 @@ struct RepositoryReadWindow {
         if let active = running[key] { return active == mode }
         guard let entry = settled[key] else { return false }
         return entry.mode == mode && entry.success && now < entry.expires
+    }
+
+    /// Keep the last selected detail through a bulk Scorecard run, including
+    /// when navigation reuses a previous result. Return true for a new read.
+    mutating func requestDetail(_ root: String, mode: String, force: Bool) -> Bool {
+        let key = Key.detail(root)
+        preferredDetail = key
+        if !force, reusable(key, mode: mode) { return false }
+        begin(key, mode: mode)
+        return true
     }
 
     mutating func begin(_ key: Key, mode: String) {
@@ -52,6 +63,7 @@ struct RepositoryReadWindow {
         _ key: Key, success: Bool, now: ContinuousClock.Instant = .now
     ) -> Set<Key> {
         guard let mode = running.removeValue(forKey: key) else { return [] }
+        if !success, preferredDetail == key { preferredDetail = nil }
         let seconds = switch key {
         case .detail: 300
         case .scorecard: 3_600
@@ -61,7 +73,8 @@ struct RepositoryReadWindow {
         nextExpiry = min(nextExpiry ?? expires, expires)
         // Active requests are never evicted to meet a settled-result budget.
         if settled.count > Self.capacity,
-           let oldest = settled.filter({ $0.key != key }).min(by: { $0.value.finished < $1.value.finished }) {
+           let oldest = settled.filter({ $0.key != key && $0.key != preferredDetail })
+            .min(by: { $0.value.finished < $1.value.finished }) {
             settled[oldest.key] = nil
             return [oldest.key]
         }
@@ -71,7 +84,7 @@ struct RepositoryReadWindow {
     mutating func expired(now: ContinuousClock.Instant = .now) -> Set<Key> {
         guard let deadline = nextExpiry, now >= deadline else { return [] }
         let keys = Set(settled.compactMap { $0.value.expires <= now ? $0.key : nil })
-        for key in keys { settled[key] = nil }
+        for key in keys { discard(key) }
         nextExpiry = settled.values.map(\.expires).min()
         return keys
     }
@@ -87,8 +100,9 @@ struct RepositoryReadWindow {
 
     @discardableResult
     mutating func cancelPending() -> Set<Key> {
-        defer { running.removeAll() }
-        return Set(running.keys)
+        let keys = Set(running.keys)
+        for key in keys { discard(key) }
+        return keys
     }
 
     mutating func invalidate(roots: Set<String>, allDetails: Bool) -> Set<Key> {
@@ -96,10 +110,13 @@ struct RepositoryReadWindow {
             if allDetails, case .detail = key { return true }
             return roots.contains(key.root)
         }
-        for key in keys {
-            running[key] = nil
-            settled[key] = nil
-        }
+        for key in keys { discard(key) }
         return keys
+    }
+
+    private mutating func discard(_ key: Key) {
+        running[key] = nil
+        settled[key] = nil
+        if preferredDetail == key { preferredDetail = nil }
     }
 }
