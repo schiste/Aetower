@@ -187,8 +187,19 @@ the machine without starting a second monitor.
   recommendation, cost, and support-bundle tools.
 - Operator actions are visible by default for trusted local clients, hideable in
   Settings, and still preview- and approval-gated.
-- Ships an `aetower` CLI with `top`, `storage`, `repos`, `alerts`, `findings`,
-  `doctor`, `tab`, and `call` workflows.
+
+### CLI commands
+
+Run `aetower` followed by a command. Keep the app running for live queries.
+
+- Use `top` to rank apps and process groups by resource pressure and `host`
+  to check system load. Review `findings` and `alerts` for recommendations
+  and budget warnings.
+- Inspect disk usage with `storage` and repository health with `repos`.
+- Use `tab` to open a workspace and `doctor` to check the connection.
+- Discover available MCP tools with `tools` and invoke one with `call`.
+- Add or remove the command-line link with `install` or `uninstall`.
+- Generate shell completions with `completions` or a manual page with `man`.
 
 ## 10. Diagnostics
 
