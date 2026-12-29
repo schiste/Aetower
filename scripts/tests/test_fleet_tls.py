@@ -25,6 +25,13 @@ def check_transport(service, tls):
 
 
 class FleetTLS(unittest.TestCase):
+    def test_loopback_preflight(self):
+        workflow = (UI.parents[2] / ".github/workflows/quality.yml").read_text()
+        self.assertIn("FleetTransportTests.swift", workflow.partition("Install dependency policy tool")[0])
+        probe = (UI.parents[1] / "Tests/AetowerUITests/FleetTransportTests.swift").read_text()
+        for token in ("listener.stateUpdateHandler", "case .ready:", "ContinuousClock", "FleetKey.authenticated("):
+            self.assertIn(token, probe)
+
     def test_transport(self):
         service = (UI / "FleetService.swift").read_text()
         tls = (UI / "FleetKey.swift").read_text()

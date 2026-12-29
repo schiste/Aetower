@@ -118,6 +118,24 @@ jobs:
       - name: Check static landing page budget
         run: python3 -m unittest discover -s scripts/tests -p test_site_budget.py
 
+      - name: Verify Fleet TLS on loopback before building the workspace
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          probe=$(mktemp -d "$RUNNER_TEMP/Fleet.XXXXXX")
+          mkdir -p "$probe/Sources/AetowerUI" "$probe/Tests/TransportTests"
+          cp macos/Sources/AetowerUI/{FleetKey,KeychainHelper}.swift "$probe/Sources/AetowerUI/"
+          cp macos/Tests/AetowerUITests/FleetTransportTests.swift "$probe/Tests/TransportTests/"
+          cat > "$probe/Package.swift" <<'SWIFT'
+          // swift-tools-version: 6.0
+          import PackageDescription
+          let package = Package(name: "FleetProbe", platforms: [.macOS(.v15)], targets: [
+              .target(name: "AetowerUI"),
+              .testTarget(name: "TransportTests", dependencies: ["AetowerUI"])
+          ])
+          SWIFT
+          swift test --package-path "$probe"
+
       # Cache just the version-pinned tool; keep its advisory database fetch fresh.
       - name: Restore cargo-deny
         if: runner.arch != 'X64'
