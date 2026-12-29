@@ -135,16 +135,16 @@ impl AetowerMcpServer {
             .data_source
             .query_diagnostics(history_diagnostics_query(start_millis, 64))
             .map_err(tool_error)?;
-        let data_quality = load_history_snapshots_raw(
+        let data_quality = load_history_quality_points(
             &*self.data_source,
             start_millis,
             snapshot.captured_at_millis,
             DEFAULT_HISTORY_QUALITY_MAX_SNAPSHOTS,
         )
         .ok()
-        .map(|snapshots| {
+        .map(|points| {
             build_history_data_quality_report(
-                &snapshots,
+                &points,
                 start_millis,
                 snapshot.captured_at_millis,
                 DEFAULT_HISTORY_EXPECTED_INTERVAL_MILLIS,
@@ -173,7 +173,7 @@ impl AetowerMcpServer {
         let start_millis = snapshot
             .captured_at_millis
             .saturating_sub(args.window_hours.saturating_mul(60 * 60 * 1000));
-        let snapshots = load_history_snapshots_raw(
+        let points = load_history_quality_points(
             &*self.data_source,
             start_millis,
             snapshot.captured_at_millis,
@@ -181,7 +181,7 @@ impl AetowerMcpServer {
         )
         .map_err(tool_error)?;
         tool_json(build_history_data_quality_report(
-            &snapshots,
+            &points,
             start_millis,
             snapshot.captured_at_millis,
             args.expected_interval_millis.max(1),
