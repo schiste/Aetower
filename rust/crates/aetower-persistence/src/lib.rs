@@ -39,6 +39,9 @@ use aetower_model::SystemSnapshot;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+mod mutation;
+use mutation::{Mutation, MutationError};
+
 const SNAPSHOT_FORMAT_VERSION: i64 = 2;
 const MAX_PENDING_HISTORY_WRITES: u64 = 64;
 /// Upper bound on how long a history read waits for the background writer
@@ -559,10 +562,7 @@ enum HistoryCommand {
     /// so an abandoned reply channel (bounded-wait timeout) never swallows a
     /// recorded write error.
     Flush(mpsc::Sender<()>),
-    Prune(u64, mpsc::Sender<Result<u64, String>>),
-    PruneKeepLatest(u64, mpsc::Sender<Result<u64, String>>),
-    TrimQuarantineKeepLatest(u64, mpsc::Sender<Result<u64, String>>),
-    ClearAll(mpsc::Sender<Result<(), String>>),
+    Mutate(Mutation, mpsc::Sender<Result<u64, MutationError>>),
     Shutdown,
 }
 
@@ -1601,7 +1601,7 @@ impl HistoryStore {
         self.conn
             .execute(
                 "DELETE FROM history_rollups WHERE bucket_start_millis < ?1",
-                params![cutoff_millis as i64],
+                params![sqlite_integer(cutoff_millis)?],
             )
             .map(|deleted| deleted as u64)
             .map_err(|error| format!("prune history rollups: {error}"))
@@ -1850,69 +1850,9 @@ impl HistoryWriter {
                     HistoryCommand::Flush(reply) => {
                         let _ = reply.send(());
                     }
-                    HistoryCommand::Prune(cutoff_millis, reply) => {
-                        let result = conn
-                            .execute(
-                                "DELETE FROM snapshots WHERE captured_at_millis < ?1",
-                                params![cutoff_millis as i64],
-                            )
-                            .and_then(|deleted_snapshots| {
-                                conn.execute(
-                                    "DELETE FROM snapshot_quarantine WHERE captured_at_millis < ?1",
-                                    params![cutoff_millis as i64],
-                                )
-                                .map(|deleted_quarantine| {
-                                    deleted_snapshots as u64 + deleted_quarantine as u64
-                                })
-                            })
-                            .map_err(|e| format!("prune: {e}"));
-                        let _ = reply.send(result);
-                    }
-                    HistoryCommand::PruneKeepLatest(keep, reply) => {
-                        let result = conn
-                            .execute(
-                                "DELETE FROM snapshots
-                                 WHERE id IN (
-                                     SELECT id FROM snapshots
-                                     ORDER BY captured_at_millis DESC, id DESC
-                                     LIMIT -1 OFFSET ?1
-                                 )",
-                                params![keep as i64],
-                            )
-                            .map(|deleted| deleted as u64)
-                            .map_err(|e| format!("prune keep latest: {e}"));
-                        let _ = reply.send(result);
-                    }
-                    HistoryCommand::TrimQuarantineKeepLatest(keep, reply) => {
-                        let result = conn
-                            .execute(
-                                "DELETE FROM snapshot_quarantine
-                                 WHERE id IN (
-                                     SELECT id FROM snapshot_quarantine
-                                     ORDER BY captured_at_millis DESC, id DESC
-                                     LIMIT -1 OFFSET ?1
-                                 )",
-                                params![keep as i64],
-                            )
-                            .map(|deleted| deleted as u64)
-                            .map_err(|e| format!("trim quarantine keep latest: {e}"));
-                        let _ = reply.send(result);
-                    }
-                    HistoryCommand::ClearAll(reply) => {
-                        let result = conn
-                            .execute("DELETE FROM snapshots", [])
-                            .map_err(|e| format!("clear snapshots: {e}"))
-                            .and_then(|_| {
-                                conn.execute("DELETE FROM snapshot_quarantine", [])
-                                    .map_err(|e| format!("clear quarantine: {e}"))
-                            })
-                            .and_then(|_| {
-                                conn.execute("DELETE FROM history_rollups", [])
-                                    .map_err(|e| format!("clear rollups: {e}"))
-                            })
-                            .map(|_| ());
-                        pending_for_thread.store(0, Ordering::Relaxed);
-                        let _ = reply.send(result);
+                    HistoryCommand::Mutate(operation, reply) => {
+                        // Only Store owns pending slots, including any queued behind Clear.
+                        let _ = reply.send(operation.execute(&mut conn));
                     }
                     HistoryCommand::Shutdown => break,
                 }
@@ -1996,40 +1936,29 @@ impl HistoryWriter {
         Ok(drained)
     }
 
-    fn prune(&self, cutoff_millis: u64) -> Result<u64, String> {
+    fn mutate(&self, operation: Mutation) -> Result<u64, MutationError> {
         let (tx, rx) = mpsc::channel();
         self.command_tx
-            .send(HistoryCommand::Prune(cutoff_millis, tx))
-            .map_err(|error| format!("history writer queue: {error}"))?;
+            .send(HistoryCommand::Mutate(operation, tx))
+            .map_err(MutationError::Queue)?;
         rx.recv()
-            .map_err(|error| format!("history writer prune: {error}"))?
+            .map_err(|error| MutationError::Reply(operation.reply_context(), error))?
     }
 
-    fn prune_keep_latest(&self, keep: u64) -> Result<u64, String> {
-        let (tx, rx) = mpsc::channel();
-        self.command_tx
-            .send(HistoryCommand::PruneKeepLatest(keep.max(1), tx))
-            .map_err(|error| format!("history writer queue: {error}"))?;
-        rx.recv()
-            .map_err(|error| format!("history writer prune_keep_latest: {error}"))?
+    fn prune(&self, cutoff_millis: u64) -> Result<u64, MutationError> {
+        self.mutate(Mutation::Prune(cutoff_millis))
     }
 
-    fn trim_quarantine_keep_latest(&self, keep: u64) -> Result<u64, String> {
-        let (tx, rx) = mpsc::channel();
-        self.command_tx
-            .send(HistoryCommand::TrimQuarantineKeepLatest(keep.max(1), tx))
-            .map_err(|error| format!("history writer queue: {error}"))?;
-        rx.recv()
-            .map_err(|error| format!("history writer trim_quarantine_keep_latest: {error}"))?
+    fn prune_keep_latest(&self, keep: u64) -> Result<u64, MutationError> {
+        self.mutate(Mutation::KeepSnapshots(keep))
     }
 
-    fn clear_all(&self) -> Result<(), String> {
-        let (tx, rx) = mpsc::channel();
-        self.command_tx
-            .send(HistoryCommand::ClearAll(tx))
-            .map_err(|error| format!("history writer queue: {error}"))?;
-        rx.recv()
-            .map_err(|error| format!("history writer clear: {error}"))?
+    fn trim_quarantine_keep_latest(&self, keep: u64) -> Result<u64, MutationError> {
+        self.mutate(Mutation::KeepQuarantine(keep))
+    }
+
+    fn clear_all(&self) -> Result<(), MutationError> {
+        self.mutate(Mutation::Clear).map(|_| ())
     }
 
     fn pending_writes(&self) -> u64 {
@@ -2298,6 +2227,7 @@ fn upsert_history_rollups(conn: &Connection, snapshot: &SystemSnapshot) -> Resul
 
 #[cfg(test)]
 mod tests {
+    mod mutations;
     mod retention;
 
     use super::*;
