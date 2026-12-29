@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-# One-shot direct-download release: preflight -> package (sign + notarize +
-# staple) -> generate/append the Sparkle appcast -> corresponding source
-# archive -> third-party notices. Reads the same AETOWER_* environment as the
+# One-shot direct-download release: preflight -> package (bundle notices,
+# sign, notarize and staple) -> generate/append the Sparkle appcast ->
+# corresponding source archive. Reads the same AETOWER_* environment as the
 # individual scripts (see
 # docs/direct-download-release.md).
 #
@@ -28,7 +28,7 @@ has_installer_identity() {
     security find-identity -v -p basic 2>/dev/null | grep -q "Developer ID Installer:"
 }
 
-printf '\n=== 1/8 release preflight ===\n'
+printf '\n=== 1/7 release preflight ===\n'
 sh "$ROOT/scripts/release-preflight.sh"
 
 if [ "$WITH_PKG" != 0 ] && ! has_installer_identity; then
@@ -40,30 +40,27 @@ if [ "$WITH_PKG" != 0 ] && ! has_installer_identity; then
     WITH_PKG=0
 fi
 
-printf '\n=== 2/8 package (build + sign + notarize) ===\n'
+printf '\n=== 2/7 package (build + bundle notices + sign + notarize) ===\n'
 sh "$ROOT/scripts/package-macos.sh"
 
-printf '\n=== 3/8 generate Sparkle appcast ===\n'
+printf '\n=== 3/7 generate Sparkle appcast ===\n'
 sh "$ROOT/scripts/generate-sparkle-appcast.sh"
 
 if [ "$WITH_PKG" != 0 ]; then
-    printf '\n=== 4/8 signed installer package (.pkg) ===\n'
+    printf '\n=== 4/7 signed installer package (.pkg) ===\n'
     sh "$ROOT/scripts/package-macos-pkg.sh"
 fi
 
 if [ "$WITH_DMG" = 1 ]; then
-    printf '\n=== 5/8 disk image (.dmg) ===\n'
+    printf '\n=== 5/7 disk image (.dmg) ===\n'
     sh "$ROOT/scripts/package-macos-dmg.sh"
 fi
 
-printf '\n=== 6/8 Homebrew cask ===\n'
+printf '\n=== 6/7 Homebrew cask ===\n'
 sh "$ROOT/scripts/generate-homebrew-cask.sh"
 
-printf '\n=== 7/8 generate corresponding source archive ===\n'
+printf '\n=== 7/7 generate corresponding source archive ===\n'
 sh "$ROOT/scripts/generate-source-archive.sh"
-
-printf '\n=== 8/8 generate third-party notices ===\n'
-sh "$ROOT/scripts/generate-third-party-notices.sh"
 
 printf '\n=== release artifacts ready ===\n'
 printf '  app:     %s\n' "$DIST_DIR/Aetower.app"
@@ -72,7 +69,7 @@ printf '  archive: %s\n' "$DIST_DIR/Aetower.zip"
 [ "$WITH_DMG" = 1 ] && printf '  dmg:     %s\n' "${AETOWER_DMG_PATH:-$DIST_DIR/Aetower.dmg}"
 printf '  appcast: %s/appcast.xml\n' "$ARCHIVES_DIR"
 printf '  source:  %s/source/Aetower-source.tar.gz\n' "$DIST_DIR"
-printf '  notices: %s/THIRD-PARTY-NOTICES.md\n' "$DIST_DIR"
+printf '  notices: %s\n' "${AETOWER_THIRD_PARTY_NOTICES_PATH:-$DIST_DIR/THIRD-PARTY-NOTICES.md}"
 printf '\nPublish step (manual): upload the contents of\n  %s\n' "$ARCHIVES_DIR"
 printf 'so that:\n'
 printf '  - appcast.xml is reachable at AETOWER_APPCAST_URL\n'

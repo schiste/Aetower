@@ -6,6 +6,7 @@ APP_DIR="$ROOT/dist/Aetower.app"
 APP_BIN="$APP_DIR/Contents/MacOS/Aetower"
 APP_PLIST="$APP_DIR/Contents/Info.plist"
 APP_ICON="$APP_DIR/Contents/Resources/Aetower.icns"
+APP_NOTICES="$APP_DIR/Contents/Resources/THIRD-PARTY-NOTICES.md"
 FFI_LIB="$APP_DIR/Contents/Frameworks/libaetower_ffi.dylib"
 HELPER_BIN="$APP_DIR/Contents/Helpers/aetower-helper"
 MCP_PROXY_BIN="$APP_DIR/Contents/Helpers/aetower-mcp"
@@ -36,12 +37,18 @@ if [ "$REBUILD" -eq 1 ] || [ ! -d "$APP_DIR" ]; then
     # for publishing out of the smoke build, including values from .env.
     AETOWER_DIST_DIR="$ROOT/dist" AETOWER_APP_DIR="$APP_DIR" \
         AETOWER_ZIP_PATH="$ROOT/dist/Aetower.zip" AETOWER_RELEASE_ARCHIVE="$ROOT/dist/Aetower.zip" \
+        AETOWER_THIRD_PARTY_NOTICES_PATH="$ROOT/dist/THIRD-PARTY-NOTICES.md" \
         sh "$ROOT/scripts/package-macos.sh"
 fi
 
 [ -x "$APP_BIN" ]
 [ -f "$APP_PLIST" ]
 [ -f "$APP_ICON" ]
+if [ ! -s "$APP_NOTICES" ] || ! grep -Fxq '# Third-Party Dependency Inventory' "$APP_NOTICES" ||
+    ! grep -Fxq '## Upstream license texts' "$APP_NOTICES"; then
+    echo "Missing or incomplete bundled third-party notices." >&2
+    exit 1
+fi
 [ -f "$FFI_LIB" ]
 [ -x "$MCP_PROXY_BIN" ]
 [ -x "$CLI_BIN" ]

@@ -10,9 +10,9 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 BUILD = (
-    "release-preflight", "package-macos", "generate-sparkle-appcast",
+    "release-preflight", "package-macos", "generate-third-party-notices", "generate-sparkle-appcast",
     "package-macos-pkg", "package-macos-dmg", "generate-homebrew-cask",
-    "generate-source-archive", "generate-third-party-notices",
+    "generate-source-archive",
 )
 MATRIX = "verify-sparkle-distribution-matrix"
 PREPARE = ["prepare-release-payload", "prepare-cloudflare-site"]
@@ -69,6 +69,7 @@ class ReleaseReuseTests(unittest.TestCase):
                 'set -eu\nname=${0##*/}\nname=${name%.sh}\n'
                 'printf "%s %s\\n" "$name" "$*" >> "$EVENTS"\n'
                 'if [ "$name" = "${FAIL_STEP:-}" ]; then exit 31; fi\n'
+                'if [ "$name" = package-macos ]; then sh scripts/generate-third-party-notices.sh; fi\n'
                 'if [ "$name" = prepare-release-payload ]; then\n'
                 '  printf "%s %s\\n" "$AETOWER_INCLUDE_DMG_IN_SITE" "$AETOWER_INCLUDE_PKG_IN_SITE" > selections\n'
                 'fi\n'
@@ -160,7 +161,8 @@ class ReleaseReuseTests(unittest.TestCase):
                 artifact.write_bytes(original)
 
     def test_producer_and_matrix_failures_stop_before_payload(self):
-        for step in ("release-preflight", "package-macos-dmg", "package-macos-pkg", MATRIX):
+        for step in ("release-preflight", "generate-third-party-notices",
+                     "package-macos-dmg", "package-macos-pkg", MATRIX):
             self.env["FAIL_STEP"] = step
             events = self.invoke(success=False)
             self.assertEqual(events[-1].split()[0], step)
