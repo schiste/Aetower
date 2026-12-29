@@ -1,0 +1,1445 @@
+{
+  "tools": [
+    {
+      "description": "Return the latest live Aetower snapshot. Optionally skip output unless the sequence advanced.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "last_sequence": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_current_snapshot"
+    },
+    {
+      "description": "Return a concise host summary plus the top friction entities.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "top_entities": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_host_summary"
+    },
+    {
+      "description": "Separate host-level pressure from Aetower self overhead by reporting memory compression, swap, wakeups, thermal state, Aetower rows, and external resource leaders.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_limit": {
+            "default": 6,
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_host_pressure_report"
+    },
+    {
+      "description": "Return normalized resource cost rollups for machine, entity, repository, and session scopes. Supports optional scope/id filtering.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Optional exact rollup id, entity_id, session_id, or repository_path.",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "machine",
+              "entity",
+              "repository",
+              "session"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_resource_cost_rollups"
+    },
+    {
+      "description": "Return the full entity snapshot for one entity_id.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_entity_details"
+    },
+    {
+      "description": "Return the latest self-observability and runtime lag metrics for Aetower itself.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "aetower_runtime_lag"
+    },
+    {
+      "description": "Run a bounded live watch of Aetower's own runtime overhead, memory peak, MCP pressure, UI latency, and optional self vmmap attribution.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_seconds": {
+            "default": 20,
+            "maximum": 300,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "include_memory_breakdown": {
+            "default": false,
+            "type": "boolean"
+          },
+          "interval_millis": {
+            "default": 5000,
+            "maximum": 60000,
+            "minimum": 250,
+            "type": "integer"
+          },
+          "top_regions": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_watch_self"
+    },
+    {
+      "description": "Explain current Aetower observer overhead by correlating runtime lag, self CPU/wakeups, UI render latency, MCP request pressure, history work, and recent adapter diagnostics.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "event_limit": {
+            "default": 64,
+            "maximum": 256,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window_minutes": {
+            "default": 10,
+            "maximum": 120,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_runtime_burst_explanation"
+    },
+    {
+      "description": "Compare two persisted time points and return host plus per-entity deltas for friction, CPU, memory, wakeups, and process count, including boot-boundary metadata when the snapshots span a reboot.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "before_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "before_millis",
+          "after_millis"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_diff_snapshots"
+    },
+    {
+      "description": "Summarize detected boot-session boundaries, pre-reboot pressure, and correlated sleep/wake/panic markers for a time range.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_millis": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_reboot_report"
+    },
+    {
+      "description": "Explain current anomalous entities by highlighting the dominant changed metrics and recent supporting events.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window_minutes": {
+            "maximum": 1440,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_explain_anomalies"
+    },
+    {
+      "description": "Return a per-process tree for one entity with subtree burden, grouping scope, and expansion reasons.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_entity_process_tree"
+    },
+    {
+      "description": "Return the highest-signal current findings across host load, diagnostics, history health, and top friction groups.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_top_findings"
+    },
+    {
+      "description": "Return current host alerts such as memory pressure and wakeup storms with impacted entity IDs.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "top_entities": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_host_alerts"
+    },
+    {
+      "description": "Return a focused crash/freeze investigation bundle with current pressure, recent changes, diagnostics, history diff, and optional process trees.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "diagnostics_limit": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "end_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "entity_limit": {
+            "maximum": 25,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "findings_limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "include_process_trees": {
+            "type": "boolean"
+          },
+          "start_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_minutes": {
+            "maximum": 1440,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_investigation_bundle"
+    },
+    {
+      "description": "Return a grouped entity family view for one entity_id using runtime/session/repo relationships.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_entity_group_tree"
+    },
+    {
+      "description": "Return grouped AI runtime insights including burden leaders, approval queue, delegated sessions, recent changes, and recent persisted history trends.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "history_limit": {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "history_window_hours": {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_ai_runtime_report"
+    },
+    {
+      "description": "Return a concise feed of recent timeline changes and entity change summaries.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window_minutes": {
+            "maximum": 1440,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_recent_changes"
+    },
+    {
+      "description": "Return operator-grade capability state, health, and next-action labels for permissions and adapters.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "aetower_capability_status"
+    },
+    {
+      "description": "Return persisted history coverage and store size information for a time range.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "end_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_millis": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_millis",
+          "end_millis"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_history_summary"
+    },
+    {
+      "description": "Return a bounded page of persisted snapshots for a time range, newest first.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "before_millis_exclusive": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "start_millis": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_millis",
+          "end_millis"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_history_page"
+    },
+    {
+      "description": "Return persisted history store health, thresholds, and recent history-related diagnostics.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "window_hours": {
+            "maximum": 720,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_history_store_health"
+    },
+    {
+      "description": "Analyze persisted snapshot ordering and coverage for gaps, duplicate timestamps, sequence regressions, and boot boundaries.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_interval_millis": {
+            "maximum": 3600000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_snapshots": {
+            "maximum": 20000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window_hours": {
+            "maximum": 720,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_history_data_quality"
+    },
+    {
+      "description": "Discover local Git repository roots with a cheap inventory-only scan. Skips heavy artifact directories and returns per-root coverage without sizing files.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "max_depth": {
+            "default": 5,
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths. Defaults to common developer repository roots.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_repository_inventory"
+    },
+    {
+      "description": "Run an explicit OpenSSF Scorecard repository readiness scan for one GitHub repository root. Uses cached results unless refresh is true; never runs during default repository discovery.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "description": "Scorecard source mode. auto tries the public API, then falls back to the local scorecard CLI.",
+            "enum": [
+              "auto",
+              "public_api",
+              "live_cli"
+            ],
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Bypass the local Scorecard cache and run the selected source again.",
+            "type": "boolean"
+          },
+          "repo_root": {
+            "description": "Absolute path to the local Git repository root.",
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "default": 30,
+            "maximum": 120,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo_root"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_repository_scorecard"
+    },
+    {
+      "description": "Diagnose the cache-first storage pipeline by reporting filesystem ledger ingestion, dirty queue state, latest incremental measurement, and the persisted situation snapshot. Bounded metadata only; never walks the filesystem.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_pipeline_debug"
+    },
+    {
+      "description": "Return the fastest cache-first storage situation: last known summary bytes, top offenders, dirty-path freshness, volume state, and cache status. Never waits on or launches a filesystem walk unless refresh/background_scan is explicitly requested.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "background_scan": {
+            "default": false,
+            "description": "Alias for refresh; useful for clients that name side effects explicitly.",
+            "type": "boolean"
+          },
+          "dirty_paths": {
+            "description": "Optional paths to prioritize during the background refresh.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "limit": {
+            "default": 12,
+            "description": "Number of top offenders to return.",
+            "maximum": 40,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_depth": {
+            "default": 5,
+            "description": "Depth for the optional background refresh only.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "Read mode is always cache-first; non-instant values only affect the optional background refresh.",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Return cached facts immediately and start a background scan.",
+            "type": "boolean"
+          },
+          "refresh_mode": {
+            "description": "Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant.",
+            "type": "string"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_situation"
+    },
+    {
+      "description": "Return cache-first local storage hygiene facts from Aetower's persistent index. Read-only: never launches or waits on a deep scan; set refresh=true to start an optional background scan.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "background_scan": {
+            "default": false,
+            "description": "Alias for refresh; useful for clients that name side effects explicitly.",
+            "type": "boolean"
+          },
+          "dirty_paths": {
+            "description": "Optional paths to prioritize during the background refresh.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "limit": {
+            "default": 80,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_depth": {
+            "default": 5,
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "Read mode is cache-first by default. If refresh=true and refresh_mode is omitted, non-instant modes are used for the background scan.",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Return cached facts immediately and start a background scan.",
+            "type": "boolean"
+          },
+          "refresh_mode": {
+            "description": "Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant.",
+            "type": "string"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_hygiene"
+    },
+    {
+      "description": "Return a compact cache-first storage overview: summary, top findings, guardrails, top repo footprints, cache status, and diagnostics. Never waits on a deep scan.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "background_scan": {
+            "default": false,
+            "description": "Alias for refresh; useful for clients that name side effects explicitly.",
+            "type": "boolean"
+          },
+          "dirty_paths": {
+            "description": "Optional paths to prioritize during the background refresh.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "limit": {
+            "default": 80,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_depth": {
+            "default": 5,
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "Read mode is cache-first by default; non-instant values only affect the optional background refresh.",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Return cached facts immediately and start a background scan.",
+            "type": "boolean"
+          },
+          "refresh_mode": {
+            "description": "Background scan mode: fast_changed_only, deep_native, or forensic_verified.",
+            "type": "string"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_hygiene_overview"
+    },
+    {
+      "description": "Return cache-first cleanup tiers, recipes, bundles, guardrails, and diagnostics without the raw artifact list. Never waits on a deep scan.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "background_scan": {
+            "default": false,
+            "description": "Alias for refresh; useful for clients that name side effects explicitly.",
+            "type": "boolean"
+          },
+          "dirty_paths": {
+            "description": "Optional paths to prioritize during the background refresh.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "limit": {
+            "default": 80,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_depth": {
+            "default": 5,
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "Read mode is cache-first by default; non-instant values only affect the optional background refresh.",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Return cached facts immediately and start a background scan.",
+            "type": "boolean"
+          },
+          "refresh_mode": {
+            "description": "Background scan mode: fast_changed_only, deep_native, or forensic_verified.",
+            "type": "string"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_hygiene_actions"
+    },
+    {
+      "description": "Return one page of ranked storage items plus cache status and diagnostics. Default pages are served directly from the persistent index and never wait on a deep scan.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "background_scan": {
+            "default": false,
+            "description": "Alias for refresh; useful for clients that name side effects explicitly.",
+            "type": "boolean"
+          },
+          "dirty_paths": {
+            "description": "Optional paths to prioritize during the background refresh.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "limit": {
+            "default": 80,
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_depth": {
+            "default": 5,
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "Read mode is cache-first by default; non-instant values only affect the optional background refresh.",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Return cached facts immediately and start a background scan.",
+            "type": "boolean"
+          },
+          "refresh_mode": {
+            "description": "Background scan mode: fast_changed_only, deep_native, or forensic_verified.",
+            "type": "string"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "sort_descending": {
+            "default": true,
+            "description": "Sort descending when true. Defaults to true for largest-first pages.",
+            "type": "boolean"
+          },
+          "sort_key": {
+            "description": "Server-side sort key for the returned page. Defaults to size; score orders by the composite reclaim-recommendation score.",
+            "enum": [
+              "size",
+              "path",
+              "modified",
+              "accessed",
+              "tier",
+              "kind",
+              "score"
+            ],
+            "type": "string"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_hygiene_items_page"
+    },
+    {
+      "description": "Return growth intelligence straight from the persistent storage index: per-repo and per-root daily growth rates with trend, days-to-disk-full forecasts, and a since-last-scan diff of appeared and tier-changed items. No filesystem walk.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "window_days": {
+            "default": 30,
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_growth_insights"
+    },
+    {
+      "description": "Return cache-first storage detail for one repository root: repo intelligence, top artifacts, cleanup actions, cache status, and diagnostics.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "background_scan": {
+            "default": false,
+            "description": "Alias for refresh; useful for clients that name side effects explicitly.",
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "Read mode is cache-first by default; non-instant values only affect the optional background refresh.",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Return cached facts immediately and start a background scan.",
+            "type": "boolean"
+          },
+          "refresh_mode": {
+            "description": "Background scan mode: fast_changed_only, deep_native, or forensic_verified.",
+            "type": "string"
+          },
+          "repo_root": {
+            "type": "string"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_root"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_storage_hygiene_repo_detail"
+    },
+    {
+      "description": "Start an explicit background deep storage scan using deep_native mode and return job status immediately. Does not wait for scan results.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 120,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_depth": {
+            "default": 8,
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "roots": {
+            "description": "Optional absolute paths or ~/ paths.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "throttle_hint": {
+            "description": "Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_storage_hygiene_deep_scan"
+    },
+    {
+      "description": "Ask the running Aetower app to collect a vmmap-style memory region breakdown for one entity.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "type": "string"
+          },
+          "top_regions": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_memory_breakdown"
+    },
+    {
+      "description": "Ask the running Aetower app to run a short sampled profile for one entity and summarize hot threads, queues, and stacks.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_seconds": {
+            "maximum": 15,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "top_stacks": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_profile_entity"
+    },
+    {
+      "description": "Ask the running Aetower app to sample one entity and return heuristic wakeup attribution by thread, queue, and dominant sampled cause.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_seconds": {
+            "maximum": 15,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "entity_id": {
+            "type": "string"
+          },
+          "top_stacks": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_wakeup_attribution"
+    },
+    {
+      "description": "Inspect one running process by PID with current attribution, ps state, children, and safety notes.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "pid": {
+            "minimum": 2,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pid"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_process_inspect"
+    },
+    {
+      "description": "List open files and sockets for one process using lsof with a bounded result limit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pid": {
+            "minimum": 2,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pid"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_process_open_resources"
+    },
+    {
+      "description": "Run a short bounded sample for one process and summarize the hottest sampled threads.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_seconds": {
+            "maximum": 15,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pid": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "top_stacks": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pid"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_process_sample"
+    },
+    {
+      "description": "Preview or execute a guarded process action. Defaults to dry_run=true. A successful preview issues a short-lived, one-time approval_token bound to the action, PID set, and stable process identities. Execution requires that token and a native operator confirmation dialog; Aetower rejects PID reuse or target-set drift before invoking macOS. Executed reports include command_result, target_outcomes, and bounded verification status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "terminate",
+              "force-kill",
+              "suspend",
+              "resume",
+              "terminate-tree",
+              "force-kill-tree",
+              "lower-priority",
+              "normal-priority"
+            ],
+            "type": "string"
+          },
+          "action_id": {
+            "description": "Optional correlation id. When executing, it must match the preview that issued approval_token.",
+            "type": "string"
+          },
+          "approval_token": {
+            "description": "One-time token returned by a successful dry-run preview; required for execution.",
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "pid": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "restore_nice_value": {
+            "description": "For normal-priority, restore this exact nice value instead of assuming 0.",
+            "maximum": 20,
+            "minimum": -20,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pid",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "aetower_process_action"
+    },
+    {
+      "description": "Return recent operator process actions recorded by Aetower diagnostics.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window_minutes": {
+            "maximum": 10080,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_process_action_history"
+    },
+    {
+      "description": "Return diagnostics ring and persisted diagnostics health.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "aetower_diagnostics_overview"
+    },
+    {
+      "description": "Return diagnostics grouped by subsystem, event type, and level with counts, latest samples, and noise-reduction recommendations.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_persisted": {
+            "type": "boolean"
+          },
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "minimum_level": {
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          },
+          "query_limit": {
+            "default": 1000,
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "search": {
+            "type": "string"
+          },
+          "since_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subsystem": {
+            "enum": [
+              "engine",
+              "collector",
+              "identity",
+              "attribution",
+              "friction",
+              "history",
+              "persistence",
+              "telemetry",
+              "gpu",
+              "ffi",
+              "ui",
+              "adapter-chromium",
+              "adapter-docker",
+              "adapter-helper",
+              "adapter-chau7",
+              "adapter-vscode"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_diagnostics_summary"
+    },
+    {
+      "description": "Query recent or persisted diagnostics by level, subsystem, text, and time window.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "include_persisted": {
+            "type": "boolean"
+          },
+          "limit": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "minimum_level": {
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          },
+          "search": {
+            "type": "string"
+          },
+          "since_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subsystem": {
+            "enum": [
+              "engine",
+              "collector",
+              "identity",
+              "attribution",
+              "friction",
+              "history",
+              "persistence",
+              "telemetry",
+              "gpu",
+              "ffi",
+              "ui",
+              "adapter-chromium",
+              "adapter-docker",
+              "adapter-helper",
+              "adapter-chau7",
+              "adapter-vscode"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_query_diagnostics"
+    },
+    {
+      "description": "Return a machine-readable preview of what an Aetower support bundle would contain for a given privacy tier.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "diagnostics_limit": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "history_window_hours": {
+            "maximum": 720,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "privacy_tier": {
+            "enum": [
+              "redacted",
+              "operator-mode",
+              "full"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_support_bundle_manifest"
+    },
+    {
+      "description": "Return structured remediation recommendations derived from host load, history health, diagnostics, and entity recommendations. Items may include a suggested_action (e.g. \"suspend\", \"lower-priority\") with target_pid and target_label. In MCP operator-action mode, use aetower_process_action with dry_run:true to preview, then dry_run:false only after explicit operator confirmation.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_recommendations"
+    },
+    {
+      "description": "Return a merged health view across runtime lag, diagnostics, history store, capabilities, host load, and MCP state.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "history_window_hours": {
+            "maximum": 720,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_session_health"
+    },
+    {
+      "description": "Return a scoped, privacy-tiered export payload for current snapshot, history, diagnostics, and session health.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "diagnostics_limit": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "end_millis": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "history_limit": {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "include_ai_runtime_report": {
+            "type": "boolean"
+          },
+          "include_diagnostics": {
+            "type": "boolean"
+          },
+          "include_history": {
+            "type": "boolean"
+          },
+          "include_session_health": {
+            "type": "boolean"
+          },
+          "include_snapshot": {
+            "type": "boolean"
+          },
+          "privacy_tier": {
+            "enum": [
+              "redacted",
+              "operator-mode",
+              "full"
+            ],
+            "type": "string"
+          },
+          "start_millis": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "aetower_export_query"
+    }
+  ]
+}
