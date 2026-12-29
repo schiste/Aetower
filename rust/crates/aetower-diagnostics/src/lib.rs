@@ -228,7 +228,7 @@ pub struct DiagnosticsStore {
 
 #[derive(Debug)]
 struct DiagnosticsState {
-    events: VecDeque<DiagnosticsEvent>,
+    events: VecDeque<Arc<DiagnosticsEvent>>,
     capacity: usize,
     next_id: u64,
     dropped_events: u64,
@@ -298,7 +298,7 @@ impl DiagnosticsStore {
         Ok(Self {
             inner: Arc::new(Mutex::new(DiagnosticsState {
                 coalesced_events: seed_coalescing_state(&events),
-                events,
+                events: events.into_iter().map(Arc::new).collect(),
                 capacity,
                 next_id,
                 dropped_events: 0,
@@ -327,7 +327,7 @@ impl DiagnosticsStore {
             guard.events.pop_front();
             guard.dropped_events = guard.dropped_events.saturating_add(1);
         }
-        guard.events.push_back(event);
+        guard.events.push_back(Arc::new(event));
     }
 
     pub fn recent(&self, limit: usize) -> Vec<DiagnosticsEvent> {
@@ -337,6 +337,7 @@ impl DiagnosticsStore {
             .iter()
             .rev()
             .take(limit.max(1))
+            .map(Arc::as_ref)
             .cloned()
             .collect()
     }
@@ -438,19 +439,23 @@ impl DiagnosticsStore {
     pub fn query(&self, query: &DiagnosticsQuery) -> Vec<DiagnosticsEvent> {
         let guard = self.inner.lock();
         let limit = query.limit.max(1);
-        let mut events = if query.include_persisted {
-            let mut persisted = guard
+        let persisted = if query.include_persisted {
+            guard
                 .persistence
                 .as_ref()
                 .map(|persistence| persistence.read_recent(limit.saturating_mul(4)))
-                .unwrap_or_default();
-            persisted.extend(guard.events.iter().cloned());
-            persisted
+                .unwrap_or_default()
         } else {
-            guard.events.iter().cloned().collect::<Vec<_>>()
+            VecDeque::new()
         };
+        // Pin the same ring generation as the log read without copying event payloads.
+        let ring = guard.events.clone();
         drop(guard);
 
+        let mut events = persisted
+            .iter()
+            .chain(ring.iter().map(Arc::as_ref))
+            .collect::<Vec<_>>();
         if query.include_persisted {
             events.sort_by(|left, right| {
                 left.timestamp_millis
@@ -467,13 +472,10 @@ impl DiagnosticsStore {
             .filter(|value| !value.is_empty())
             .map(|value| value.to_ascii_lowercase());
 
-        let mut filtered = events
-            .into_iter()
-            .filter(|event| diagnostics_event_matches(event, query, normalized_search.as_deref()))
-            .collect::<Vec<_>>();
-        filtered.sort_by(|left, right| right.timestamp_millis.cmp(&left.timestamp_millis));
-        filtered.truncate(limit);
-        filtered
+        events
+            .retain(|event| diagnostics_event_matches(event, query, normalized_search.as_deref()));
+        events.sort_by(|left, right| right.timestamp_millis.cmp(&left.timestamp_millis));
+        events.into_iter().take(limit).cloned().collect()
     }
 
     pub fn query_json(&self, query: &DiagnosticsQuery) -> String {
@@ -644,13 +646,13 @@ impl PersistedDiagnostics {
             .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error.to_string()))?
     }
 
-    fn read_recent(&self, limit: usize) -> Vec<DiagnosticsEvent> {
+    fn read_recent(&self, limit: usize) -> VecDeque<DiagnosticsEvent> {
         self.flush().ok();
         let file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(_) => return Vec::new(),
+            Err(_) => return VecDeque::new(),
         };
-        let mut retained = VecDeque::with_capacity(limit.max(1));
+        let mut retained = VecDeque::new();
         for line in BufReader::new(file).lines().map_while(Result::ok) {
             let Ok(mut event) = serde_json::from_str::<DiagnosticsEvent>(&line) else {
                 continue;
@@ -661,7 +663,7 @@ impl PersistedDiagnostics {
             }
             retained.push_back(event);
         }
-        retained.into_iter().collect()
+        retained
     }
 
     fn flush(&self) -> io::Result<()> {
