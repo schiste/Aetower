@@ -21,7 +21,9 @@ class HistoryChoiceTests(unittest.TestCase):
         state = (UI / "AppState.swift").read_text()
         self.assertRegex(state, r"historySnapshots: \[SystemSnapshot\] = \[\] \{\s*didSet \{ historyRevision &\+= 1")
         self.assertIn("pageResult.snapshots.sorted", state)
-        self.assertIn("self.historySnapshots.sort", state)
+        self.assertIn("(uniqueOlder + previous).sorted", state)
+        self.assertIn("self.historySnapshots = combined", state)
+        self.assertNotIn("self.historySnapshots.sort", state)
 
     def test_flags_render_time_recomputation(self):
         self.assertEqual(len(list(problems("state.historySnapshots\n.sorted { $0.time < $1.time }"))), 1)
