@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{Read, Write},
     net::TcpStream,
     os::unix::fs::PermissionsExt,
     os::unix::net::UnixStream,
@@ -4221,153 +4221,146 @@ fn http_get_unix(socket_path: &str, path: &str, timeout: Duration) -> Result<Str
     read_http_body(&mut stream)
 }
 
+enum BodyFraming {
+    Fixed(usize),
+    Chunked { offset: usize, decoded: Vec<u8> },
+    UntilClose,
+}
+
+fn body_framing(head: &[u8]) -> Result<BodyFraming, String> {
+    let mut lines = std::str::from_utf8(head)
+        .map_err(|error| format!("http response headers are not utf-8: {error}"))?
+        .lines();
+    let mut status = lines.next().unwrap_or_default().split_ascii_whitespace();
+    if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err("unsupported HTTP response version".to_owned());
+    }
+    let code = status
+        .next()
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| "invalid HTTP status".to_owned())?;
+    if !(200..300).contains(&code) {
+        return Err(format!("adapter returned HTTP {code}"));
+    }
+
+    let mut length = None;
+    let mut chunked = false;
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or("malformed HTTP header")?;
+        if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err("invalid HTTP header name".to_owned());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            for raw in value.split(',').map(str::trim) {
+                let size = raw
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| {
+                        n <= MAX_ADAPTER_HTTP_RESPONSE_BYTES
+                            && raw.bytes().all(|b| b.is_ascii_digit())
+                    })
+                    .ok_or("invalid content-length header")?;
+                if length.replace(size).is_some_and(|prior| prior != size) {
+                    return Err("conflicting content-length headers".to_owned());
+                }
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
+                return Err("unsupported HTTP transfer encoding".to_owned());
+            }
+            chunked = true;
+        }
+    }
+    match (length, chunked) {
+        (Some(_), true) => Err("ambiguous HTTP response framing".to_owned()),
+        (Some(size), false) => Ok(BodyFraming::Fixed(size)),
+        (None, true) => Ok(BodyFraming::Chunked {
+            offset: 0,
+            decoded: Vec::new(),
+        }),
+        (None, false) => Ok(BodyFraming::UntilClose),
+    }
+}
+
 fn read_http_body(stream: &mut impl Read) -> Result<String, String> {
     let mut response = Vec::new();
     let mut buffer = [0u8; ADAPTER_HTTP_READ_CHUNK_BYTES];
-
+    let mut frame = None;
     loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => return decode_http_body(&response),
-            Ok(read_bytes) => {
-                response.extend_from_slice(&buffer[..read_bytes]);
-                if response.len() > MAX_ADAPTER_HTTP_RESPONSE_BYTES {
-                    return Err(format!(
-                        "http response exceeded {} bytes",
-                        MAX_ADAPTER_HTTP_RESPONSE_BYTES
-                    ));
-                }
-                if let Some(body) = complete_http_body(&response)? {
-                    return Ok(body);
-                }
-            }
-            Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                if let Some(body) = complete_http_body(&response)? {
-                    return Ok(body);
-                }
-                return Err(format!("read failed: {error}"));
-            }
-            Err(error) => return Err(format!("read failed: {error}")),
-        }
-    }
-}
-
-fn complete_http_body(response: &[u8]) -> Result<Option<String>, String> {
-    let Some(header_end) = find_http_header_end(response) else {
-        return Ok(None);
-    };
-    let headers = parse_http_headers(response, header_end)?;
-    let body_start = header_end + 4;
-    let body = &response[body_start..];
-
-    if let Some(content_length) = http_content_length(headers)? {
-        if body.len() < content_length {
-            return Ok(None);
-        }
-        return decode_utf8_body(&body[..content_length]).map(Some);
-    }
-
-    if http_uses_chunked_transfer(headers) {
-        return decode_chunked_body(body)?
-            .map(|bytes| decode_utf8_body(&bytes))
-            .transpose();
-    }
-
-    Ok(None)
-}
-
-fn decode_http_body(response: &[u8]) -> Result<String, String> {
-    let header_end = find_http_header_end(response)
-        .ok_or_else(|| "http response missing header terminator".to_owned())?;
-    let headers = parse_http_headers(response, header_end)?;
-    let body_start = header_end + 4;
-    let body = &response[body_start..];
-
-    if let Some(content_length) = http_content_length(headers)? {
-        if body.len() < content_length {
+        let count = stream
+            .read(&mut buffer)
+            .map_err(|error| format!("read failed: {error}"))?;
+        let previous = response.len();
+        if count > MAX_ADAPTER_HTTP_RESPONSE_BYTES - previous {
             return Err(format!(
-                "http response body incomplete: expected {content_length} bytes, got {}",
-                body.len()
+                "http response exceeded {MAX_ADAPTER_HTTP_RESPONSE_BYTES} bytes"
             ));
         }
-        return decode_utf8_body(&body[..content_length]);
-    }
-
-    if http_uses_chunked_transfer(headers) {
-        let Some(decoded) = decode_chunked_body(body)? else {
-            return Err("http chunked response body incomplete".to_owned());
-        };
-        return decode_utf8_body(&decoded);
-    }
-
-    decode_utf8_body(body)
-}
-
-fn find_http_header_end(response: &[u8]) -> Option<usize> {
-    response.windows(4).position(|window| window == b"\r\n\r\n")
-}
-
-fn parse_http_headers(response: &[u8], header_end: usize) -> Result<&str, String> {
-    std::str::from_utf8(&response[..header_end])
-        .map_err(|error| format!("http response headers are not utf-8: {error}"))
-}
-
-fn http_content_length(headers: &str) -> Result<Option<usize>, String> {
-    for line in headers.lines().skip(1) {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            return value
-                .trim()
-                .parse::<usize>()
-                .map(Some)
-                .map_err(|error| format!("invalid content-length header: {error}"));
+        response.extend_from_slice(&buffer[..count]);
+        if frame.is_none() {
+            let start = previous.saturating_sub(3);
+            let Some(end) = response[start..].windows(4).position(|w| w == b"\r\n\r\n") else {
+                if count == 0 {
+                    return Err("http response missing header terminator".to_owned());
+                }
+                continue;
+            };
+            let end = start + end;
+            frame = Some((end + 4, body_framing(&response[..end])?));
+        }
+        let (start, framing) = frame.as_mut().ok_or("missing HTTP framing")?;
+        let body = &response[*start..];
+        match framing {
+            BodyFraming::Fixed(size) => {
+                if let Some(data) = body.get(..*size) {
+                    return decode_utf8_body(data);
+                }
+            }
+            BodyFraming::Chunked { offset, decoded } => {
+                if decode_chunks(body, offset, decoded)? {
+                    return decode_utf8_body(decoded);
+                }
+            }
+            BodyFraming::UntilClose if count == 0 => return decode_utf8_body(body),
+            BodyFraming::UntilClose => {}
+        }
+        if count == 0 {
+            return Err("http response body incomplete".to_owned());
         }
     }
-    Ok(None)
 }
 
-fn http_uses_chunked_transfer(headers: &str) -> bool {
-    headers.lines().skip(1).any(|line| {
-        let Some((name, value)) = line.split_once(':') else {
-            return false;
-        };
-        name.trim().eq_ignore_ascii_case("transfer-encoding")
-            && value
-                .split(',')
-                .any(|encoding| encoding.trim().eq_ignore_ascii_case("chunked"))
-    })
-}
-
-fn decode_chunked_body(body: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let mut cursor = 0;
-    let mut decoded = Vec::new();
-
+// Commit a chunk only after its complete data and trailing CRLF have arrived.
+fn decode_chunks(body: &[u8], offset: &mut usize, decoded: &mut Vec<u8>) -> Result<bool, String> {
     loop {
-        let Some(line_end) = find_crlf(&body[cursor..]) else {
-            return Ok(None);
+        let remaining = &body[*offset..];
+        let Some(end) = find_crlf(remaining) else {
+            return Ok(false);
         };
-        let size_line = std::str::from_utf8(&body[cursor..cursor + line_end])
-            .map_err(|error| format!("http chunk header is not utf-8: {error}"))?;
-        let size_text = size_line.split(';').next().unwrap_or_default().trim();
-        let size = usize::from_str_radix(size_text, 16)
-            .map_err(|error| format!("invalid chunk size: {error}"))?;
-        cursor += line_end + 2;
-
-        if body.len() < cursor + size + 2 {
-            return Ok(None);
-        }
-        decoded.extend_from_slice(&body[cursor..cursor + size]);
-        cursor += size;
-
-        if body.get(cursor..cursor + 2) != Some(b"\r\n") {
+        let line =
+            std::str::from_utf8(&remaining[..end]).map_err(|_| "invalid HTTP chunk header")?;
+        let raw = line.split(';').next().unwrap_or_default().trim();
+        let size = usize::from_str_radix(raw, 16)
+            .ok()
+            .filter(|&n| {
+                n <= MAX_ADAPTER_HTTP_RESPONSE_BYTES && raw.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .ok_or("invalid chunk size")?;
+        let data = &remaining[end + 2..];
+        let Some((chunk, trailer)) = data.split_at_checked(size) else {
+            return Ok(false);
+        };
+        let Some(delimiter) = trailer.get(..2) else {
+            return Ok(false);
+        };
+        if delimiter != b"\r\n" {
             return Err("malformed chunked response body".to_owned());
         }
-        cursor += 2;
-
         if size == 0 {
-            return Ok(Some(decoded));
+            return Ok(true);
         }
+        decoded.extend_from_slice(chunk);
+        *offset = body.len() - (trailer.len() - 2);
     }
 }
 
@@ -4471,6 +4464,56 @@ mod tests {
         assert_eq!(parsed.target_type.as_deref(), Some("page"));
         assert_eq!(parsed.id.as_deref(), Some("1"));
         assert_eq!(parsed.title.as_deref(), Some("Docs"));
+    }
+
+    #[test]
+    fn http_rejects_ambiguous_or_malformed_responses() {
+        for head in [
+            "Content-Length: 2\r\nContent-Length: 3",
+            "Content-Length: 2\r\nTransfer-Encoding: chunked",
+            "Content-Length: +2",
+            "Transfer-Encoding: unsupported",
+        ] {
+            let frame = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n[]");
+            assert!(read_http_body(&mut frame.as_bytes()).is_err(), "{head}");
+        }
+        let status = "HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\n\r\n[]";
+        assert!(read_http_body(&mut status.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn http_rejects_lengths_outside_the_response_budget() {
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+            usize::MAX
+        );
+        assert!(read_http_body(&mut header.as_bytes()).is_err());
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            super::MAX_ADAPTER_HTTP_RESPONSE_BYTES + 1
+        );
+        assert!(read_http_body(&mut header.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn http_accepts_matching_lengths_and_close_delimited_bodies() {
+        for head in [
+            "Content-Length: 2, 2\r\nContent-Length: 2",
+            "Connection: close",
+        ] {
+            let frame = format!("HTTP/1.0 200 OK\r\n{head}\r\n\r\n[]");
+            assert_eq!(read_http_body(&mut frame.as_bytes()).unwrap(), "[]");
+        }
+    }
+
+    #[test]
+    fn http_handles_fragmented_headers_and_chunk_extensions() {
+        let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;ext=value\r\nab\r\n1\r\nc\r\n0\r\n\r\n";
+        for split in 1..wire.len() {
+            let mut reader = wire[..split].chain(&wire[split..]);
+            assert_eq!(read_http_body(&mut reader).unwrap(), "abc");
+            assert!(read_http_body(&mut &wire[..split]).is_err());
+        }
     }
 
     #[test]
