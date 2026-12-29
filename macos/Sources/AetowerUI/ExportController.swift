@@ -509,11 +509,11 @@ final class ExportController {
             case .full:
                 return string
             case .redacted:
-                if shouldRedactStringValue(string, key: normalizedKey) {
+                if shouldRedactStringValue(string) {
                     return "<redacted>"
                 }
             case .operatorMode:
-                if isSensitiveExportKey(normalizedKey) || shouldRedactStringValue(string, key: normalizedKey) {
+                if isSensitiveExportKey(normalizedKey) || shouldRedactStringValue(string) {
                     return sanitizedOperatorStringValue(string, key: normalizedKey)
                 }
             }
@@ -567,20 +567,15 @@ final class ExportController {
             || key.contains("path")
     }
 
-    private static func shouldRedactStringValue(_ value: String, key: String) -> Bool {
-        guard !value.isEmpty else {
-            return false
-        }
-        if isSensitiveExportKey(key) {
-            return true
-        }
-        if value.hasPrefix("/") || value.hasPrefix("file://") || value.hasPrefix("http://") || value.hasPrefix("https://") {
-            return true
-        }
-        if value.contains("/Users/") || value.contains("/var/") || value.contains(".sock") {
-            return true
-        }
-        return false
+    // The tier-specific key rules run before this content-only check.
+    private static func shouldRedactStringValue(_ value: String) -> Bool {
+        value.hasPrefix("/")
+            || value.hasPrefix("file://")
+            || value.hasPrefix("http://")
+            || value.hasPrefix("https://")
+            || value.contains("/Users/")
+            || value.contains("/var/")
+            || value.contains(".sock")
     }
 
     private static func redactSensitiveFieldsOperatorMode(_ value: Any?) -> Any {
