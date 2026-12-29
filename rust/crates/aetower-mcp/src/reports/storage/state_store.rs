@@ -1,5 +1,7 @@
 use super::*;
 
+mod dirty_revision;
+
 #[derive(Clone, Debug)]
 pub(super) struct StorageScanPersistedState {
     pub(super) progress: StorageScanJobProgress,
@@ -1286,6 +1288,7 @@ impl StorageSizeIndex {
         Self::ensure_storage_growth_delta_indexes(connection)?;
         Self::ensure_storage_growth_rollups(connection)?;
         Self::ensure_storage_dirty_path_columns(connection)?;
+        dirty_revision::install(connection)?;
         Self::ensure_materialized_storage_index_schema(connection)?;
         Self::ensure_repository_artifact_columns(connection)?;
         Self::ensure_storage_scan_generation_schema(connection)?;
@@ -2130,9 +2133,8 @@ impl StorageSizeIndex {
         match result {
             Ok(()) => {
                 metrics.storage_index_writes = metrics.storage_index_writes.saturating_add(1);
-                if self.active_scan_generation.get().is_none() {
-                    self.mark_dirty_path_clean(&path, now_millis);
-                }
+                // A single size row is not a completed walk. Acknowledge only
+                // after the full scan or incremental batch has been flushed.
             }
             Err(error) => self.record_write_error(format!("size_index_row:{}:{error}", path)),
         }
@@ -2680,15 +2682,18 @@ impl StorageSizeIndex {
 
     #[cfg(test)]
     pub(super) fn mark_dirty_paths_clean(&self, paths: &[String], now_millis: u64) {
-        if let Err(error) = self.mark_dirty_paths_clean_checked(paths, now_millis) {
+        if let Err(error) =
+            self.mark_dirty_paths_clean_checked(paths, now_millis, self.dirty_revision())
+        {
             self.record_write_error(format!("mark_dirty_paths_clean:{error}"));
         }
     }
 
-    pub(super) fn mark_dirty_paths_clean_checked(
+    fn settle_dirty_paths(
         &self,
         paths: &[String],
-        now_millis: u64,
+        action: &'static str,
+        apply: impl FnOnce(&Connection) -> rusqlite::Result<()>,
     ) -> Result<(), String> {
         if paths.is_empty() {
             return Ok(());
@@ -2696,60 +2701,62 @@ impl StorageSizeIndex {
         let Some(connection) = self.connection.as_ref() else {
             return Err(self.status.clone());
         };
-        let transaction = connection
-            .unchecked_transaction()
-            .map_err(|error| format!("mark_dirty_paths_clean_transaction:{error}"))?;
-        let mut dirty_update = transaction
-            .prepare(
+        let settle = || {
+            let transaction = connection.unchecked_transaction()?;
+            apply(&transaction)?;
+            transaction.commit()
+        };
+        settle().map_err(|error| {
+            self.record_queue_error(action, &error);
+            action.to_owned()
+        })
+    }
+
+    pub(super) fn mark_dirty_paths_clean_checked(
+        &self,
+        paths: &[String],
+        now_millis: u64,
+        cutoff: dirty_revision::DirtyRevision,
+    ) -> Result<(), String> {
+        self.settle_dirty_paths(paths, "mark_dirty_paths_clean", |transaction| {
+            let mut dirty_update = transaction.prepare(
                 "UPDATE storage_dirty_path
                  SET status = 'clean',
                      last_seen_millis = MAX(last_seen_millis, ?2),
                      deferred_at_millis = NULL
-                 WHERE path = ?1
-                    OR substr(path, 1, ?3) = ?4",
-            )
-            .map_err(|error| format!("prepare_dirty_path_clean:{error}"))?;
-        let mut gap_update = transaction
-            .prepare(
+                 WHERE status = 'dirty'
+                   AND change_revision <= ?5
+                   AND (path = ?1 OR substr(path, 1, ?3) = ?4)",
+            )?;
+            let mut gap_update = transaction.prepare(
                 "UPDATE storage_unknown_gap
                  SET unresolved = 0,
                      last_seen_millis = MAX(last_seen_millis, ?2)
                  WHERE unresolved <> 0
+                   AND change_revision <= ?5
                    AND (root_path = ?1 OR substr(root_path, 1, ?3) = ?4)",
-            )
-            .map_err(|error| format!("prepare_unknown_gap_clean:{error}"))?;
-        for path in paths {
-            let child_prefix = format!("{path}/");
-            let bindings = params![
-                path,
-                now_millis.min(i64::MAX as u64) as i64,
-                child_prefix.len().min(i64::MAX as usize) as i64,
-                child_prefix,
-            ];
-            dirty_update
-                .execute(bindings)
-                .map_err(|error| format!("clean_dirty_path:{path}:{error}"))?;
-            let child_prefix = format!("{path}/");
-            gap_update
-                .execute(params![
+            )?;
+            for path in paths {
+                let child_prefix = format!("{path}/");
+                let bindings = params![
                     path,
                     now_millis.min(i64::MAX as u64) as i64,
-                    child_prefix.len().min(i64::MAX as usize) as i64,
+                    child_prefix.chars().count().min(i64::MAX as usize) as i64,
                     child_prefix,
-                ])
-                .map_err(|error| format!("clean_unknown_gap:{path}:{error}"))?;
-        }
-        drop(dirty_update);
-        drop(gap_update);
-        transaction
-            .commit()
-            .map_err(|error| format!("commit_dirty_paths_clean:{error}"))?;
-        Ok(())
+                    cutoff.0,
+                ];
+                dirty_update.execute(bindings)?;
+                gap_update.execute(bindings)?;
+            }
+            Ok(())
+        })
     }
 
     #[cfg(test)]
     pub(super) fn mark_dirty_paths_deferred(&self, paths: &[String], now_millis: u64) {
-        if let Err(error) = self.mark_dirty_paths_deferred_checked(paths, now_millis) {
+        if let Err(error) =
+            self.mark_dirty_paths_deferred_checked(paths, now_millis, self.dirty_revision())
+        {
             self.record_write_error(format!("mark_dirty_paths_deferred:{error}"));
         }
     }
@@ -2758,39 +2765,23 @@ impl StorageSizeIndex {
         &self,
         paths: &[String],
         now_millis: u64,
+        cutoff: dirty_revision::DirtyRevision,
     ) -> Result<(), String> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let Some(connection) = self.connection.as_ref() else {
-            return Err(self.status.clone());
-        };
-        let transaction = connection
-            .unchecked_transaction()
-            .map_err(|error| format!("mark_dirty_paths_deferred_transaction:{error}"))?;
-        let mut statement = transaction
-            .prepare(
+        self.settle_dirty_paths(paths, "mark_dirty_paths_deferred", |transaction| {
+            let mut statement = transaction.prepare(
                 "UPDATE storage_dirty_path
                  SET deferred_at_millis = ?2
-                 WHERE path = ?1 AND status = 'dirty'",
-            )
-            .map_err(|error| format!("prepare_dirty_path_deferred:{error}"))?;
-        for path in paths {
-            statement
-                .execute(params![path, now_millis.min(i64::MAX as u64) as i64])
-                .map_err(|error| format!("defer_dirty_path:{path}:{error}"))?;
-        }
-        drop(statement);
-        transaction
-            .commit()
-            .map_err(|error| format!("commit_dirty_paths_deferred:{error}"))?;
-        Ok(())
-    }
-
-    fn mark_dirty_path_clean(&self, path: &str, now_millis: u64) {
-        if let Err(error) = self.mark_dirty_paths_clean_checked(&[path.to_owned()], now_millis) {
-            self.record_write_error(format!("mark_dirty_path_clean:{path}:{error}"));
-        }
+                 WHERE path = ?1 AND status = 'dirty' AND change_revision <= ?3",
+            )?;
+            for path in paths {
+                statement.execute(params![
+                    path,
+                    now_millis.min(i64::MAX as u64) as i64,
+                    cutoff.0
+                ])?;
+            }
+            Ok(())
+        })
     }
 
     fn coalesced_dirty_queue_path(&self, path: &str, roots: &[PathBuf]) -> String {
