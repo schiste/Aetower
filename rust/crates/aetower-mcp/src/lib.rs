@@ -3060,18 +3060,7 @@ fn sanitized_path_string(value: &str) -> String {
 }
 
 pub(crate) fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0usize;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} {}", UNITS[unit])
-    } else {
-        format!("{value:.2} {}", UNITS[unit])
-    }
+    aetower_byte_format::ByteStyle::Mcp.render(bytes)
 }
 
 pub(crate) fn format_bps(bytes_per_second: u64) -> String {

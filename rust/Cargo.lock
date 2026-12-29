@@ -149,6 +149,7 @@ dependencies = [
 name = "aetower-mcp"
 version = "0.1.0"
 dependencies = [
+ "aetower-byte-format",
  "aetower-diagnostics",
  "aetower-model",
  "aetower-policy",

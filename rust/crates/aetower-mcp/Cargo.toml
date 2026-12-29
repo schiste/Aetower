@@ -8,6 +8,7 @@ license.workspace = true
 name = "aetower_mcp"
 
 [dependencies]
+aetower-byte-format = { path = "../aetower-byte-format" }
 aetower-diagnostics = { path = "../aetower-diagnostics" }
 aetower-model = { path = "../aetower-model" }
 aetower-policy = { path = "../aetower-policy" }
