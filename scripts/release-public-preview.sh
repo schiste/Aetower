@@ -2,7 +2,8 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${AETOWER_RELEASE_ENV_FILE:-$ROOT/.env.release.local}"
+# shellcheck source=scripts/release-environment.sh
+. "$ROOT/scripts/release-environment.sh"
 
 usage() {
     cat <<EOF
@@ -92,10 +93,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
+    load_release_environment "$@"
 else
     echo "release env file not found: $ENV_FILE" >&2
     echo "copy .env.release.example to .env.release.local and fill private values." >&2
