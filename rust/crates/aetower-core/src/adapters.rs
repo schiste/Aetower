@@ -27,6 +27,7 @@ use tungstenite::{Message, connect};
 use url::Url;
 
 mod cdp;
+mod helper_processes;
 mod registry;
 mod reputation;
 mod signing;
@@ -111,7 +112,7 @@ struct AdapterState {
     last_privileged_helper_fetch_millis: u64,
     last_privileged_helper_success_millis: u64,
     privileged_helper_last_error: Option<String>,
-    cached_privileged_helper_sample: Option<PrivilegedHelperSnapshot>,
+    cached_privileged_helper_sample: Option<Arc<helper_processes::HelperProcesses>>,
     last_endpoint_security_fetch_millis: u64,
     last_endpoint_security_success_millis: u64,
     endpoint_security_last_error: Option<String>,
@@ -956,11 +957,7 @@ impl AdapterManager {
             enrich_vscode_entity(entity);
 
             if let Some(helper) = privileged_helper_sample.as_ref() {
-                if let Some(process) = helper
-                    .processes
-                    .iter()
-                    .find(|process| helper_process_matches(entity, process))
-                {
+                if let Some(process) = helper.matching(entity) {
                     entity.components.push(ComponentSnapshot {
                         kind: ComponentKind::AdapterContext,
                         title: format!("Privileged sockets · {}", process.process_name),
@@ -1393,8 +1390,9 @@ fn refresh_privileged_helper_cache(state: &Arc<Mutex<AdapterState>>) {
     );
     match fetch_privileged_helper_sample(&path) {
         Ok(fetched) => {
+            let sample = Arc::new(helper_processes::HelperProcesses::new(fetched.processes));
             let mut guard = state.lock();
-            guard.cached_privileged_helper_sample = Some(fetched);
+            guard.cached_privileged_helper_sample = Some(sample);
             guard.last_privileged_helper_fetch_millis = now;
             guard.last_privileged_helper_success_millis = now;
             guard.privileged_helper_last_error = None;
@@ -3147,27 +3145,6 @@ fn parse_connection_string(raw: &str) -> NetworkConnection {
             state: explicit_state.unwrap_or_else(|| "listen".to_owned()),
         }
     }
-}
-
-fn helper_process_matches(entity: &EntitySnapshot, process: &PrivilegedProcessSample) -> bool {
-    let display_name = entity.display_name.to_ascii_lowercase();
-    let process_name = process.process_name.to_ascii_lowercase();
-    let executable_name = entity
-        .executable_path
-        .as_deref()
-        .and_then(|path| Path::new(path).file_name())
-        .and_then(|name| name.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let helper_executable = process
-        .executable_name
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    display_name.contains(&process_name)
-        || process_name.contains(&display_name)
-        || (!helper_executable.is_empty() && executable_name == helper_executable)
 }
 
 fn enrich_with_endpoint_security(entity: &mut EntitySnapshot, sample: &EndpointSecuritySample) {
