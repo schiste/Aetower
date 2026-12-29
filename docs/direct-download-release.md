@@ -109,38 +109,33 @@ Run the public pipeline:
 sh scripts/release-public-preview.sh
 ```
 
-This runs, in order:
+The release runs these steps in order.
 
-1. `scripts/release-preflight.sh` — verifies signing identity, notary profile,
-   appcast URL, public key, and final release metadata are present.
-2. `scripts/package-macos.sh` — builds, embeds + inside-out signs
-   `Sparkle.framework`, generates and embeds the app icon, code-signs with the
-   hardened runtime, notarizes, and (optionally) staples. Produces
+1. `scripts/release-preflight.sh` checks the signing identity, notary profile,
+   appcast URL, public key and release metadata.
+2. `scripts/package-macos.sh` builds the app with its icon and Sparkle framework.
+   It runs `scripts/generate-third-party-notices.sh` once before signing.
+   The generated `dist/THIRD-PARTY-NOTICES.md` includes the Cargo and SwiftPM
+   inventory, macOS dependency license texts and Sparkle notices. The script
+   copies it into the app resources, compares both files, signs the nested
+   components and app, notarizes and optionally staples. The outputs are
    `dist/Aetower.app` and `dist/Aetower.zip`.
-3. `scripts/generate-sparkle-appcast.sh` — copies the zip into the archives
-   directory (`dist/appcast/` by default) under a version-and-build-specific
-   filename and runs Sparkle's `generate_appcast` to (re)write
-   `dist/appcast/appcast.xml`, signing each entry with the EdDSA key and
-   applying the download URL prefix.
-4. `scripts/generate-source-archive.sh` — generates the versioned
-   corresponding source archive from the clean release commit.
-5. `scripts/package-macos-dmg.sh` — builds a signed/notarized drag-and-drop
-   DMG with the `Aetower.app` icon, `/Applications` symlink, and branded
-   install background.
-6. `scripts/package-macos-pkg.sh` — builds a signed/notarized installer PKG
-   for installer and managed deployment workflows.
-7. `scripts/generate-third-party-notices.sh` — generates
-   `dist/THIRD-PARTY-NOTICES.md` from the locked Rust Cargo graph and SwiftPM
-   package resolution.
-8. `scripts/verify-sparkle-distribution-matrix.sh --require-dmg --require-pkg`
-   — verifies ZIP, appcast, Homebrew cask, DMG, and PKG all resolve to the same
-   Sparkle-enabled bundle.
-9. `scripts/prepare-release-payload.sh` — stages the release payload
-   (`dist/releases-payload`), syncing the currently-published history first.
-10. `scripts/prepare-cloudflare-site.sh` — stages the website
-    (`dist/cloudflare-site`), which deploys separately from the payload.
-11. Optional `scripts/publish-homebrew-tap.sh` — publishes the generated cask
-    to the real tap repository when `--publish-homebrew-tap` is set.
+3. `scripts/generate-sparkle-appcast.sh` copies the ZIP to the versioned
+   archive and generates the signed Sparkle feed in `dist/appcast/`.
+4. `scripts/package-macos-pkg.sh` builds and notarizes the selected PKG
+   for managed installations.
+5. `scripts/package-macos-dmg.sh` builds and notarizes the selected DMG
+   with the app icon, Applications symlink and branded background.
+6. `scripts/generate-homebrew-cask.sh` writes the cask using the immutable ZIP.
+7. `scripts/generate-source-archive.sh` creates the corresponding source from
+   the clean release commit and writes versioned and latest checksums.
+8. The preview wrapper compares notices and archive aliases, checks source
+   digests and runs `scripts/verify-sparkle-distribution-matrix.sh` to check
+   the app, ZIPs, cask and selected installers.
+9. `scripts/prepare-release-payload.sh` syncs published history and stages
+   the checked releases in `dist/releases-payload/`.
+10. `scripts/prepare-cloudflare-site.sh` stages the website separately.
+11. Optional publishing flags enable Cloudflare or Homebrew publication.
 
 The individual scripts can also be run directly with the same environment.
 
@@ -152,12 +147,11 @@ Use the full local release set command when preparing a public preview:
 sh scripts/release-public-preview.sh
 ```
 
-This runs the signed/notarized macOS ZIP release, generates the Sparkle appcast,
-generates the Homebrew cask artifact, generates the corresponding source
-archive, generates signed/notarized DMG and PKG installers, generates
-third-party dependency/license notices, verifies the Sparkle distribution
-matrix, and prepares the Cloudflare Pages payload. It does not publish to
-Cloudflare or the Homebrew tap by default.
+By default this prepares the release locally. Use `--prepare-only` to
+stage a previously built release with the same version and build number.
+It requires the original app, both ZIPs, cask, source archives, checksums,
+external notices, appcast and selected installers. Missing or mismatched
+notices require a new build. Preparation never signs or notarizes again.
 
 The generated cask becomes a real Homebrew distribution only after it is pushed
 to the `Aeptus/homebrew-aetower` tap. Publish that tap explicitly; see

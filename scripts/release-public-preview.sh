@@ -150,6 +150,12 @@ require_product "$AETOWER_HOMEBREW_CASK_PATH"
 require_product "$SOURCE_BASE-source.tar.gz"
 require_product "$SOURCE_BASE-$VERSION_BUILD-source.tar.gz"
 require_product "$AETOWER_THIRD_PARTY_NOTICES_PATH"
+BUNDLED_NOTICES="$APP_DIR/Contents/Resources/THIRD-PARTY-NOTICES.md"
+require_product "$BUNDLED_NOTICES"
+cmp -s "$BUNDLED_NOTICES" "$AETOWER_THIRD_PARTY_NOTICES_PATH" || {
+    echo "Release notices differ from the copy in the app." >&2
+    exit 1
+}
 
 # The published aliases must refer to the exact immutable artifacts. Read only
 # the digest from the manifest because its original build directory may differ.
