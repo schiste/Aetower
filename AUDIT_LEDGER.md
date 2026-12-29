@@ -1125,3 +1125,17 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 - `rust/crates/aetower-mcp/src/lib.rs:3129,3335,3387,3439,3493,3566,5453` repeats the test data-source interface for seven cases. Medium. Use one test adapter and explicit fixture behavior. Retain the distinct error sources, probes, ordering, limits and timestamp filters. Keep production and trait contracts byte-identical.
 - `scripts/verify-sparkle-distribution-matrix.sh:195–210`, `verify-published-release.sh:191` and `mirror-live-release-payload.sh:98–99` parse a cask with divergent shell expressions. Medium. Use one reader for the generated version and digest. Reject ambiguous metadata without executing remote input.
 - `scripts/release-candidate.sh:38–46`, `release-public-preview.sh:94–103`, `publish-homebrew-tap.sh:30–35`, `generate-source-archive.sh:7–12`, `verify-public-preview.sh:104–109`, `verify-published-release.sh:7–12` and `package-macos.sh:28–38` independently source trusted local configuration. High. A relative filename can be checked in the current directory and then sourced from PATH. Source that exact file, retain optional, warning and required behavior and keep package override precedence.
+
+### Fixture and release reuse · B–D
+
+- Seven MCP sources share one test-only implementation. The 100,137 production bytes were unchanged. All 386 MCP tests passed with one manual case ignored. Strict Clippy, rustfmt and the clone check passed. The full Rust test-inclusive fingerprint count fell from 212 to 208. The production-only rate stayed below 2%.
+- The release loader tests failed on two, then three, then the remaining two direct readers. Relative, absolute, missing, shadowed and space-containing names now resolve consistently while preserving export state, arguments and package precedence. The exact branch archive passed 601 script cases with two Darwin skips.
+- The cask gate rejected all three old readers. The shared parser validates one version/build pair and one lowercase SHA-256 literal, with no evaluation of untrusted input. Six focused tests include the real generator with local stand-ins. Nineteen adjacent checks and warning-level ShellCheck passed. No publishing or external release traffic.
+
+### Release cache · A · Reader invalidation
+
+- `scripts/quality-package-smoke.sh:13–24,53–80` omits the new environment reader from the tracked input list. An edit between commits may restore a stale package. The bypass also misses explicit opt-in to loading notarization from the local file. Medium. Include the helper and force a rebuild for that opt-in. Test with inert smoke scripts and a fixture repository.
+
+### Release cache · B–D · Input coverage
+
+- The gate caught the missing helper and reproduced an identical key across an uncommitted edit. With the helper included, the same source produces a stable key and changing that file invalidates it. Explicit loading of local notarization settings skips the cache. Thirteen focused tests and ShellCheck passed. No signed package was created.

@@ -13,7 +13,7 @@ DISABLE_CACHE="${AETOWER_QUALITY_DISABLE_CACHE:-${AETOWER_PREPUSH_DISABLE_CACHE:
 export CARGO_BIN
 
 cache_allowed() {
-    if [ "$DISABLE_CACHE" = "1" ]; then
+    if [ "$DISABLE_CACHE" = "1" ] || [ "${AETOWER_PACKAGE_LOAD_NOTARIZATION:-0}" = "1" ]; then
         return 1
     fi
     if [ "${AETOWER_NOTARIZE:-0}" = "1" ] || [ "${AETOWER_STAPLE:-0}" = "1" ]; then
@@ -72,6 +72,7 @@ package_cache_key() {
             scripts/import-app-icon.sh \
             scripts/normalize-app-icon.py \
             scripts/package-macos.sh \
+            scripts/release-environment.sh \
             scripts/check-release-config.py \
             scripts/relocate-macos-executable.py \
             scripts/smoke-package.sh \
