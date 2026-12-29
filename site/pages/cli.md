@@ -49,8 +49,8 @@ to refresh read commands until interrupted.
 The CLI ships inside the app bundle, so it arrives through every install
 channel:
 
-- **Installer package (.pkg)** — symlinks `aetower` onto your `PATH`
-  automatically.
+- **Installer package (.pkg)** — links `/usr/local/bin/aetower` when the name is
+  available and the directory is writable. Existing entries stay in place.
 - **Homebrew tap** — `brew tap aeptus/aetower && brew install --cask aetower`
   links the command into Homebrew's `bin` directory.
 - **DMG / ZIP** — add it from Settings → AI Clients ("Install Command Line
