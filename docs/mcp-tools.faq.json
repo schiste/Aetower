@@ -145,27 +145,27 @@
  },
  {
   "q": "How do I scan developer storage for reclaimable artifacts?",
-  "a": "Use the `aetower_storage_hygiene` MCP tool (or `aetower call aetower_storage_hygiene` from the shell). Scan bounded local developer storage roots for build artifacts, logs, caches, and dependency trees. Read-only: reports size, age, safety tier, caveats, and review guidance without deleting anything."
+  "a": "Use the `aetower_storage_hygiene` MCP tool (or `aetower call aetower_storage_hygiene` from the shell). Return cache-first local storage hygiene facts from Aetower's persistent index. Read-only: never launches or waits on a deep scan; set refresh=true to start an optional background scan."
  },
  {
   "q": "What cleanup actions are available, with guardrails, without rescanning?",
-  "a": "Use the `aetower_storage_hygiene_actions` MCP tool (or `aetower call aetower_storage_hygiene_actions` from the shell). Return cleanup tiers, recipes, bundles, guardrails, and diagnostics without the raw artifact list."
+  "a": "Use the `aetower_storage_hygiene_actions` MCP tool (or `aetower call aetower_storage_hygiene_actions` from the shell). Return cache-first cleanup tiers, recipes, bundles, guardrails, and diagnostics without the raw artifact list. Never waits on a deep scan."
  },
  {
   "q": "How do I run a deeper storage scan than the default?",
-  "a": "Use the `aetower_storage_hygiene_deep_scan` MCP tool (or `aetower call aetower_storage_hygiene_deep_scan` from the shell). Run an explicit deep storage scan using the deep_native mode. Heavier than the default fast scan."
+  "a": "Use the `aetower_storage_hygiene_deep_scan` MCP tool (or `aetower call aetower_storage_hygiene_deep_scan` from the shell). Start an explicit background deep storage scan using deep_native mode and return job status immediately. Does not wait for scan results."
  },
  {
   "q": "How do I page through the ranked storage items?",
-  "a": "Use the `aetower_storage_hygiene_items_page` MCP tool (or `aetower call aetower_storage_hygiene_items_page` from the shell). Return one page of ranked storage items plus diagnostics. Pages in instant_cached mode are served directly from the persistent index at full depth."
+  "a": "Use the `aetower_storage_hygiene_items_page` MCP tool (or `aetower call aetower_storage_hygiene_items_page` from the shell). Return one page of ranked storage items plus cache status and diagnostics. Default pages are served directly from the persistent index and never wait on a deep scan."
  },
  {
   "q": "How much disk space can I reclaim right now, and where?",
-  "a": "Use the `aetower_storage_hygiene_overview` MCP tool (or `aetower call aetower_storage_hygiene_overview` from the shell). Return a compact storage overview: summary, top findings, guardrails, top repo footprints, and scan diagnostics."
+  "a": "Use the `aetower_storage_hygiene_overview` MCP tool (or `aetower call aetower_storage_hygiene_overview` from the shell). Return a compact cache-first storage overview: summary, top findings, guardrails, top repo footprints, cache status, and diagnostics. Never waits on a deep scan."
  },
  {
   "q": "What is taking up space inside this one repository?",
-  "a": "Use the `aetower_storage_hygiene_repo_detail` MCP tool (or `aetower call aetower_storage_hygiene_repo_detail` from the shell). Return storage detail for one repository root: repo intelligence, top artifacts, cleanup actions, and diagnostics."
+  "a": "Use the `aetower_storage_hygiene_repo_detail` MCP tool (or `aetower call aetower_storage_hygiene_repo_detail` from the shell). Return cache-first storage detail for one repository root: repo intelligence, top artifacts, cleanup actions, cache status, and diagnostics."
  },
  {
   "q": "Is the cache-first storage pipeline healthy?",

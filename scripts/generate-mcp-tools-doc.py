@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Generate docs/mcp-tools.md from the running app's live tool list.
+"""Build or verify the public read-only MCP reference.
 
-Runs `aetower tools --json` against the bundled CLI, so the reference
-documents exactly what an MCP client sees — names, descriptions, and input
-schemas — rather than a hand-maintained copy that can drift. Re-run after
-tool changes; the release checklist covers regenerating it.
+Use --offline for deterministic regeneration and --check in CI. With no
+arguments, query the bundled CLI and refresh missing example outputs locally.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import pathlib
 import re
@@ -18,6 +17,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CLI = ROOT / "dist" / "Aetower.app" / "Contents" / "Helpers" / "aetower"
 OUT = ROOT / "docs" / "mcp-tools.md"
+FIXTURE = ROOT / "rust/crates/aetower-mcp/src/tools/descriptors/tests/tools-list.json"
 
 
 
@@ -86,13 +86,18 @@ def tool_question(name: str) -> str:
     return question
 
 
-def schema_rows(schema: dict) -> list[str]:
+def schema_rows(schema: dict, *, forensic_read: bool = False) -> list[str]:
     properties = schema.get("properties") or {}
     required = set(schema.get("required") or [])
     rows = []
     for name in sorted(properties):
         spec = properties[name]
         kind = spec.get("type", "any")
+        if kind == "array" and "items" in spec:
+            item = spec["items"]
+            if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+                raise ValueError(f"{name} must describe its array items")
+            kind = f"array of {item['type']}s"
         if "enum" in spec:
             kind = " · ".join(f"`{v}`" for v in spec["enum"])
         notes = []
@@ -100,10 +105,19 @@ def schema_rows(schema: dict) -> list[str]:
             notes.append("required")
         for key in ("minimum", "maximum", "default"):
             if key in spec:
-                notes.append(f"{key} {spec[key]}")
-        if spec.get("description"):
+                value = spec[key]
+                if isinstance(value, bool):
+                    value = json.dumps(value)
+                notes.append(f"{key} {value}")
+        if "maxItems" in spec:
+            notes.append(f"maximum {spec['maxItems']} items")
+        # These projections can synchronously walk in forensic mode despite
+        # the shared mode field's more general cache-first description.
+        if forensic_read and name == "mode":
+            notes.append("Cache-first by default. Explicit forensic_verified can scan synchronously.")
+        elif spec.get("description"):
             notes.append(str(spec["description"]))
-        rows.append(f"| `{name}` | {kind} | {'; '.join(notes) or '—'} |")
+        rows.append(f"| `{name}` | {kind} | {' · '.join(notes) or '—'} |")
     return rows
 
 
@@ -368,7 +382,7 @@ def example_block(name: str, schema: dict, seeds: dict, cache: dict) -> list[str
         "```",
     ]
 
-def main() -> None:
+def live_tools() -> list[dict]:
     if not CLI.exists():
         print(f"error: CLI not found at {CLI}", file=sys.stderr)
         raise SystemExit(1)
@@ -378,45 +392,32 @@ def main() -> None:
     if raw.returncode != 0:
         print(f"error: aetower tools failed: {raw.stderr.strip()}", file=sys.stderr)
         raise SystemExit(1)
-    tools = parse_tools(raw.stdout)
-    tools.sort(key=lambda t: t["name"])
+    return parse_tools(raw.stdout)
+
+
+def reference_pages(tools: list[dict], live: bool) -> dict[pathlib.Path, str]:
+    # The guarded action is documented separately regardless of local Settings.
+    tools = sorted((t for t in tools if t["name"] != OPERATOR_TOOL), key=lambda t: t["name"])
     cache = load_examples_cache()
     missing = [t["name"] for t in tools if t["name"] not in cache and t["name"] not in EXAMPLE_SKIP]
     seeds = {}
-    if missing:
+    if live and missing:
         print(f"collecting example seeds… ({len(missing)} examples missing)", file=sys.stderr)
         seeds = seed_values()
 
-    # The one guarded operator tool disappears from `aetower tools` when the
-    # generating machine has operator actions hidden in Settings. The published
-    # count must reflect the full registered surface either way.
-    served_names = {t["name"] for t in tools}
-    operator_hidden = OPERATOR_TOOL not in served_names
-    total = len(tools) + (1 if operator_hidden else 0)
-    if operator_hidden:
-        operator_note = (
-            f"This reference documents the {len(tools)} read-only tools; the "
-            f"operator action `{OPERATOR_TOOL}` is covered in "
-            "[Local MCP](local-mcp.md)."
-        )
-    else:
-        operator_note = (
-            "See [Local MCP](local-mcp.md) for the runtime model and client "
-            "registration."
-        )
-
+    total = len(tools) + 1
     lines = [
         "# MCP tool reference",
         "",
-        "> Generated from the running app with `aetower tools --json` "
-        "(`scripts/generate-mcp-tools-doc.py`). Do not edit by hand.",
+        "> Generated from MCP tool descriptors by `scripts/generate-mcp-tools-doc.py`. Do not edit by hand.",
         "",
         f"Aetower's local MCP server exposes **{total} tools** — "
         f"{total - 1} read-only tools plus one guarded operator action. "
         "Operator actions are visible to trusted local clients by "
         "default, every action stays preview- and approval-gated, and Settings "
         "can hide operator actions to force a read-only surface. "
-        f"{operator_note}",
+        f"This reference documents the {len(tools)} read-only tools. The "
+        f"operator action `{OPERATOR_TOOL}` is covered in [Local MCP](local-mcp.md).",
         "",
         "Call any tool from the shell with "
         "`aetower call <name> [--json]`, or from any MCP client over the "
@@ -441,23 +442,61 @@ def main() -> None:
         lines.append(f"*{question}*")
         lines.append("")
         lines.append(description)
-        rows = schema_rows(tool.get("inputSchema") or {})
+        if tool["name"] == "aetower_storage_hygiene_deep_scan":
+            lines.extend(["", "The table shows advertised schema defaults. If omitted from the request, "
+                          "the server uses depth 5 and limit 80. Pass both explicitly for predictable results."])
+        forensic_read = tool["name"] in {
+            "aetower_storage_hygiene_overview", "aetower_storage_hygiene_actions",
+            "aetower_storage_hygiene_items_page", "aetower_storage_hygiene_repo_detail",
+        }
+        if forensic_read:
+            lines.extend(["", "For background verification, omit `mode` and set `refresh=true` and "
+                          "`refresh_mode=forensic_verified`. See [Local MCP](local-mcp.md)."])
+        if tool["name"] == "aetower_storage_hygiene_overview":
+            lines.extend(["", "The read uses a fixed limit of 40. The `limit` parameter applies to refresh."])
+        rows = schema_rows(tool.get("inputSchema") or {}, forensic_read=forensic_read)
         if rows:
             lines.append("")
             lines.append("| Parameter | Type | Notes |")
             lines.append("|---|---|---|")
             lines.extend(rows)
-        lines.extend(example_block(tool["name"], tool.get("inputSchema") or {}, seeds, cache))
+        if live or tool["name"] in cache:
+            lines.extend(example_block(tool["name"], tool.get("inputSchema") or {}, seeds, cache))
         lines.append("")
 
-    OUT.write_text("\n".join(lines).rstrip() + "\n")
-    sidecar = OUT.with_suffix(".faq.json")
-    sidecar.write_text(json.dumps(faq_entries, indent=1, ensure_ascii=False) + "\n")
-    print(
-        f"wrote {OUT} ({total} tools, {len(tools)} documented"
-        f"{', operator tool hidden on this machine' if operator_hidden else ''})"
-        f" and {sidecar.name}"
-    )
+    return {
+        OUT: "\n".join(lines).rstrip() + "\n",
+        OUT.with_suffix(".faq.json"): json.dumps(faq_entries, indent=1, ensure_ascii=False) + "\n",
+    }
+
+
+def offline_pages() -> dict[pathlib.Path, str]:
+    tools = parse_tools(FIXTURE.read_text())
+    if not any(t["name"] == OPERATOR_TOOL for t in tools):
+        raise ValueError("the checked registry must include the guarded action")
+    return reference_pages(tools, live=False)
+
+
+def stale_pages(pages: dict[pathlib.Path, str]) -> list[pathlib.Path]:
+    return [path for path, body in pages.items() if not path.is_file() or path.read_text() != body]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--offline", action="store_true", help="use locked descriptors and cached examples only")
+    mode.add_argument("--check", action="store_true", help="verify both committed pages offline")
+    args = parser.parse_args()
+    pages = offline_pages() if args.offline or args.check else reference_pages(live_tools(), live=True)
+    if args.check:
+        errors = stale_pages(pages)
+        if errors:
+            raise SystemExit("Stale MCP reference " + ", ".join(path.name for path in errors)
+                             + ". Run python3 scripts/generate-mcp-tools-doc.py --offline")
+        return
+    for path, body in pages.items():
+        path.write_text(body)
+        print(f"wrote {path.name}")
 
 
 if __name__ == "__main__":

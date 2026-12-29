@@ -222,6 +222,17 @@ def check_published_tool_count(validator: ClaimsValidator) -> None:
     """Every published '<N> tools' figure must match the registered descriptor count."""
     descriptors = read_text(ROOT / "rust/crates/aetower-mcp/src/tools/descriptors.rs")
     registered = len(set(re.findall(r'"(aetower_[a-z_]+)"', descriptors)))
+    try:
+        generator = runpy.run_path(str(ROOT / "scripts/generate-mcp-tools-doc.py"))
+        stale = generator["stale_pages"](generator["offline_pages"]())
+        validator.require(
+            not stale,
+            "MCP reference and FAQ",
+            "checked against the locked tool registry" if not stale else
+            "regenerate with --offline: " + ", ".join(path.name for path in stale),
+        )
+    except (OSError, ValueError, KeyError) as error:
+        validator.fail("MCP reference and FAQ", str(error))
     published_sources = [
         ROOT / "docs/mcp-tools.md",
         ROOT / "site/llms.txt",

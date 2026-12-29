@@ -1,8 +1,8 @@
 # MCP tool reference
 
-> Generated from the running app with `aetower tools --json` (`scripts/generate-mcp-tools-doc.py`). Do not edit by hand.
+> Generated from MCP tool descriptors by `scripts/generate-mcp-tools-doc.py`. Do not edit by hand.
 
-Aetower's local MCP server exposes **49 tools** — 48 read-only tools plus one guarded operator action. Operator actions are visible to trusted local clients by default, every action stays preview- and approval-gated, and Settings can hide operator actions to force a read-only surface. This reference documents the 48 read-only tools; the operator action `aetower_process_action` is covered in [Local MCP](local-mcp.md).
+Aetower's local MCP server exposes **49 tools** — 48 read-only tools plus one guarded operator action. Operator actions are visible to trusted local clients by default, every action stays preview- and approval-gated, and Settings can hide operator actions to force a read-only surface. This reference documents the 48 read-only tools. The operator action `aetower_process_action` is covered in [Local MCP](local-mcp.md).
 
 Call any tool from the shell with `aetower call <name> [--json]`, or from any MCP client over the bundled `aetower-mcp` helper.
 
@@ -14,8 +14,8 @@ Return grouped AI runtime insights including burden leaders, approval queue, del
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `history_limit` | integer | minimum 1; maximum 500 |
-| `history_window_hours` | integer | minimum 1; maximum 168 |
+| `history_limit` | integer | minimum 1 · maximum 500 |
+| `history_window_hours` | integer | minimum 1 · maximum 168 |
 
 Example — `aetower call aetower_ai_runtime_report`:
 
@@ -186,9 +186,9 @@ Return diagnostics grouped by subsystem, event type, and level with counts, late
 | Parameter | Type | Notes |
 |---|---|---|
 | `include_persisted` | boolean | — |
-| `limit` | integer | minimum 1; maximum 100 |
+| `limit` | integer | minimum 1 · maximum 100 |
 | `minimum_level` | `trace` · `debug` · `info` · `warn` · `error` | — |
-| `query_limit` | integer | minimum 1; maximum 5000; default 1000 |
+| `query_limit` | integer | minimum 1 · maximum 5000 · default 1000 |
 | `search` | string | — |
 | `since_millis` | integer | minimum 0 |
 | `subsystem` | `engine` · `collector` · `identity` · `attribution` · `friction` · `history` · `persistence` · `telemetry` · `gpu` · `ffi` · `ui` · `adapter-chromium` · `adapter-docker` · `adapter-helper` · `adapter-chau7` · `adapter-vscode` | — |
@@ -247,10 +247,10 @@ Compare two persisted time points and return host plus per-entity deltas for fri
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `after_millis` | integer | required; minimum 0 |
-| `before_millis` | integer | required; minimum 0 |
-| `entity_ids` | array | — |
-| `limit` | integer | minimum 1; maximum 100 |
+| `after_millis` | integer | required · minimum 0 |
+| `before_millis` | integer | required · minimum 0 |
+| `entity_ids` | array of strings | maximum 100 items |
+| `limit` | integer | minimum 1 · maximum 100 |
 
 Example — `aetower call aetower_diff_snapshots --arg before_millis=<epoch-millis> --arg after_millis=<epoch-millis>`:
 
@@ -451,9 +451,9 @@ Explain current anomalous entities by highlighting the dominant changed metrics 
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `entity_ids` | array | — |
-| `limit` | integer | minimum 1; maximum 100 |
-| `window_minutes` | integer | minimum 1; maximum 1440 |
+| `entity_ids` | array of strings | maximum 100 items |
+| `limit` | integer | minimum 1 · maximum 100 |
+| `window_minutes` | integer | minimum 1 · maximum 1440 |
 
 Example — `aetower call aetower_explain_anomalies`:
 
@@ -472,10 +472,10 @@ Return a scoped, privacy-tiered export payload for current snapshot, history, di
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `diagnostics_limit` | integer | minimum 1; maximum 5000 |
+| `diagnostics_limit` | integer | minimum 1 · maximum 5000 |
 | `end_millis` | integer | minimum 0 |
-| `entity_ids` | array | — |
-| `history_limit` | integer | minimum 1; maximum 500 |
+| `entity_ids` | array of strings | maximum 100 items |
+| `history_limit` | integer | minimum 1 · maximum 500 |
 | `include_ai_runtime_report` | boolean | — |
 | `include_diagnostics` | boolean | — |
 | `include_history` | boolean | — |
@@ -538,9 +538,9 @@ Analyze persisted snapshot ordering and coverage for gaps, duplicate timestamps,
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `expected_interval_millis` | integer | minimum 1; maximum 3600000 |
-| `max_snapshots` | integer | minimum 1; maximum 20000 |
-| `window_hours` | integer | minimum 1; maximum 720 |
+| `expected_interval_millis` | integer | minimum 1 · maximum 3600000 |
+| `max_snapshots` | integer | minimum 1 · maximum 20000 |
+| `window_hours` | integer | minimum 1 · maximum 720 |
 
 Example — `aetower call aetower_history_data_quality`:
 
@@ -574,9 +574,9 @@ Return a bounded page of persisted snapshots for a time range, newest first.
 | Parameter | Type | Notes |
 |---|---|---|
 | `before_millis_exclusive` | integer | minimum 0 |
-| `end_millis` | integer | required; minimum 0 |
-| `limit` | integer | minimum 1; maximum 500 |
-| `start_millis` | integer | required; minimum 0 |
+| `end_millis` | integer | required · minimum 0 |
+| `limit` | integer | minimum 1 · maximum 500 |
+| `start_millis` | integer | required · minimum 0 |
 
 Example — `aetower call aetower_history_page --arg start_millis=<epoch-millis> --arg end_millis=<epoch-millis>`:
 
@@ -632,7 +632,7 @@ Return persisted history store health, thresholds, and recent history-related di
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `window_hours` | integer | minimum 1; maximum 720 |
+| `window_hours` | integer | minimum 1 · maximum 720 |
 
 Example — `aetower call aetower_history_store_health`:
 
@@ -688,8 +688,8 @@ Return persisted history coverage and store size information for a time range.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `end_millis` | integer | required; minimum 0 |
-| `start_millis` | integer | required; minimum 0 |
+| `end_millis` | integer | required · minimum 0 |
+| `start_millis` | integer | required · minimum 0 |
 
 Example — `aetower call aetower_history_summary --arg start_millis=<epoch-millis> --arg end_millis=<epoch-millis>`:
 
@@ -716,7 +716,7 @@ Return current host alerts such as memory pressure and wakeup storms with impact
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `top_entities` | integer | minimum 1; maximum 20 |
+| `top_entities` | integer | minimum 1 · maximum 20 |
 
 Example — `aetower call aetower_host_alerts`:
 
@@ -753,7 +753,7 @@ Separate host-level pressure from Aetower self overhead by reporting memory comp
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `entity_limit` | integer | minimum 1; maximum 20; default 6 |
+| `entity_limit` | integer | minimum 1 · maximum 20 · default 6 |
 
 ## `aetower_host_summary`
 
@@ -763,7 +763,7 @@ Return a concise host summary plus the top friction entities.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `top_entities` | integer | minimum 1; maximum 50 |
+| `top_entities` | integer | minimum 1 · maximum 50 |
 
 Example — `aetower call aetower_host_summary`:
 
@@ -819,14 +819,14 @@ Return a focused crash/freeze investigation bundle with current pressure, recent
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `diagnostics_limit` | integer | minimum 1; maximum 5000 |
+| `diagnostics_limit` | integer | minimum 1 · maximum 5000 |
 | `end_millis` | integer | minimum 0 |
-| `entity_ids` | array | — |
-| `entity_limit` | integer | minimum 1; maximum 25 |
-| `findings_limit` | integer | minimum 1; maximum 100 |
+| `entity_ids` | array of strings | maximum 100 items |
+| `entity_limit` | integer | minimum 1 · maximum 25 |
+| `findings_limit` | integer | minimum 1 · maximum 100 |
 | `include_process_trees` | boolean | — |
 | `start_millis` | integer | minimum 0 |
-| `window_minutes` | integer | minimum 1; maximum 1440 |
+| `window_minutes` | integer | minimum 1 · maximum 1440 |
 
 Example — `aetower call aetower_investigation_bundle`:
 
@@ -883,7 +883,7 @@ Ask the running Aetower app to collect a vmmap-style memory region breakdown for
 | Parameter | Type | Notes |
 |---|---|---|
 | `entity_id` | string | required |
-| `top_regions` | integer | minimum 1; maximum 50 |
+| `top_regions` | integer | minimum 1 · maximum 50 |
 
 Example — `aetower call aetower_memory_breakdown --arg entity_id="bundle-path:/applications/google chrome.app"`:
 
@@ -920,8 +920,8 @@ Return recent operator process actions recorded by Aetower diagnostics.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 200 |
-| `window_minutes` | integer | minimum 1; maximum 10080 |
+| `limit` | integer | minimum 1 · maximum 200 |
+| `window_minutes` | integer | minimum 1 · maximum 10080 |
 
 Example — `aetower call aetower_process_action_history`:
 
@@ -941,7 +941,7 @@ Inspect one running process by PID with current attribution, ps state, children,
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `pid` | integer | required; minimum 2 |
+| `pid` | integer | required · minimum 2 |
 
 Example — `aetower call aetower_process_inspect --arg pid=19113`:
 
@@ -984,8 +984,8 @@ List open files and sockets for one process using lsof with a bounded result lim
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 500 |
-| `pid` | integer | required; minimum 2 |
+| `limit` | integer | minimum 1 · maximum 500 |
+| `pid` | integer | required · minimum 2 |
 
 Example — `aetower call aetower_process_open_resources --arg pid=19113`:
 
@@ -1019,9 +1019,9 @@ Run a short bounded sample for one process and summarize the hottest sampled thr
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `duration_seconds` | integer | minimum 1; maximum 15 |
-| `pid` | integer | required; minimum 2 |
-| `top_stacks` | integer | minimum 1; maximum 20 |
+| `duration_seconds` | integer | minimum 1 · maximum 15 |
+| `pid` | integer | required · minimum 2 |
+| `top_stacks` | integer | minimum 1 · maximum 20 |
 
 Example — `aetower call aetower_process_sample --arg pid=19113`:
 
@@ -1056,9 +1056,9 @@ Ask the running Aetower app to run a short sampled profile for one entity and su
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `duration_seconds` | integer | minimum 1; maximum 15 |
+| `duration_seconds` | integer | minimum 1 · maximum 15 |
 | `entity_id` | string | required |
-| `top_stacks` | integer | minimum 1; maximum 20 |
+| `top_stacks` | integer | minimum 1 · maximum 20 |
 
 Example — `aetower call aetower_profile_entity --arg entity_id="bundle-path:/applications/chau7.app"`:
 
@@ -1099,7 +1099,7 @@ Query recent or persisted diagnostics by level, subsystem, text, and time window
 | Parameter | Type | Notes |
 |---|---|---|
 | `include_persisted` | boolean | — |
-| `limit` | integer | minimum 1; maximum 5000 |
+| `limit` | integer | minimum 1 · maximum 5000 |
 | `minimum_level` | `trace` · `debug` · `info` · `warn` · `error` | — |
 | `search` | string | — |
 | `since_millis` | integer | minimum 0 |
@@ -1176,8 +1176,8 @@ Return a concise feed of recent timeline changes and entity change summaries.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 200 |
-| `window_minutes` | integer | minimum 1; maximum 1440 |
+| `limit` | integer | minimum 1 · maximum 200 |
+| `window_minutes` | integer | minimum 1 · maximum 1440 |
 
 Example — `aetower call aetower_recent_changes --arg limit=3`:
 
@@ -1207,7 +1207,7 @@ Return structured remediation recommendations derived from host load, history he
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 50 |
+| `limit` | integer | minimum 1 · maximum 50 |
 
 Example — `aetower call aetower_recommendations`:
 
@@ -1236,8 +1236,8 @@ Discover local Git repository roots with a cheap inventory-only scan. Skips heav
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `max_depth` | integer | minimum 1; maximum 12; default 5 |
-| `roots` | array | Optional absolute paths or ~/ paths. Defaults to common developer repository roots. |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 5 |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. Defaults to common developer repository roots. |
 
 Example — `aetower call aetower_repository_inventory`:
 
@@ -1294,9 +1294,9 @@ Run an explicit OpenSSF Scorecard repository readiness scan for one GitHub repos
 | Parameter | Type | Notes |
 |---|---|---|
 | `mode` | `auto` · `public_api` · `live_cli` | Scorecard source mode. auto tries the public API, then falls back to the local scorecard CLI. |
-| `refresh` | boolean | default False; Bypass the local Scorecard cache and run the selected source again. |
-| `repo_root` | string | required; Absolute path to the local Git repository root. |
-| `timeout_seconds` | integer | minimum 1; maximum 120; default 30 |
+| `refresh` | boolean | default false · Bypass the local Scorecard cache and run the selected source again. |
+| `repo_root` | string | required · Absolute path to the local Git repository root. |
+| `timeout_seconds` | integer | minimum 1 · maximum 120 · default 30 |
 
 Example — `aetower call aetower_repository_scorecard --arg repo_root="~/.claude/plugins/cache/claude-plugins-official/sentry/1.0.0"`:
 
@@ -1327,7 +1327,7 @@ Return normalized resource cost rollups for machine, entity, repository, and ses
 | Parameter | Type | Notes |
 |---|---|---|
 | `id` | string | Optional exact rollup id, entity_id, session_id, or repository_path. |
-| `limit` | integer | minimum 1; maximum 200; default 100 |
+| `limit` | integer | minimum 1 · maximum 200 · default 100 |
 | `scope` | `machine` · `entity` · `repository` · `session` | — |
 
 Example — `aetower call aetower_resource_cost_rollups`:
@@ -1367,8 +1367,8 @@ Explain current Aetower observer overhead by correlating runtime lag, self CPU/w
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `event_limit` | integer | minimum 1; maximum 256; default 64 |
-| `window_minutes` | integer | minimum 1; maximum 120; default 10 |
+| `event_limit` | integer | minimum 1 · maximum 256 · default 64 |
+| `window_minutes` | integer | minimum 1 · maximum 120 · default 10 |
 
 Example — `aetower call aetower_runtime_burst_explanation`:
 
@@ -1439,7 +1439,7 @@ Return a merged health view across runtime lag, diagnostics, history store, capa
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `history_window_hours` | integer | minimum 1; maximum 720 |
+| `history_window_hours` | integer | minimum 1 · maximum 720 |
 
 Example — `aetower call aetower_session_health`:
 
@@ -1482,85 +1482,123 @@ Return growth intelligence straight from the persistent storage index: per-repo 
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `roots` | array | Optional absolute paths or ~/ paths. |
-| `window_days` | integer | minimum 1; maximum 365; default 30 |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. |
+| `window_days` | integer | minimum 1 · maximum 365 · default 30 |
 
 ## `aetower_storage_hygiene`
 
 *How do I scan developer storage for reclaimable artifacts?*
 
-Scan bounded local developer storage roots for build artifacts, logs, caches, and dependency trees. Read-only: reports size, age, safety tier, caveats, and review guidance without deleting anything.
+Return cache-first local storage hygiene facts from Aetower's persistent index. Read-only: never launches or waits on a deep scan; set refresh=true to start an optional background scan.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 200; default 80 |
-| `max_depth` | integer | minimum 1; maximum 12; default 5 |
-| `mode` | string | Scan mode: instant_cached, fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only. |
-| `roots` | array | Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations. |
+| `background_scan` | boolean | default false · Alias for refresh; useful for clients that name side effects explicitly. |
+| `dirty_paths` | array of strings | maximum 64 items · Optional paths to prioritize during the background refresh. |
+| `limit` | integer | minimum 1 · maximum 200 · default 80 |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 5 |
+| `mode` | string | Read mode is cache-first by default. If refresh=true and refresh_mode is omitted, non-instant modes are used for the background scan. |
+| `refresh` | boolean | default false · Return cached facts immediately and start a background scan. |
+| `refresh_mode` | string | Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant. |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations. |
+| `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_storage_hygiene_actions`
 
 *What cleanup actions are available, with guardrails, without rescanning?*
 
-Return cleanup tiers, recipes, bundles, guardrails, and diagnostics without the raw artifact list.
+Return cache-first cleanup tiers, recipes, bundles, guardrails, and diagnostics without the raw artifact list. Never waits on a deep scan.
+
+For background verification, omit `mode` and set `refresh=true` and `refresh_mode=forensic_verified`. See [Local MCP](local-mcp.md).
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 200; default 80 |
-| `max_depth` | integer | minimum 1; maximum 12; default 5 |
-| `mode` | string | Scan mode. Defaults to fast_changed_only. |
-| `roots` | array | Optional absolute paths or ~/ paths. |
+| `background_scan` | boolean | default false · Alias for refresh; useful for clients that name side effects explicitly. |
+| `dirty_paths` | array of strings | maximum 64 items · Optional paths to prioritize during the background refresh. |
+| `limit` | integer | minimum 1 · maximum 200 · default 80 |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 5 |
+| `mode` | string | Cache-first by default. Explicit forensic_verified can scan synchronously. |
+| `refresh` | boolean | default false · Return cached facts immediately and start a background scan. |
+| `refresh_mode` | string | Background scan mode: fast_changed_only, deep_native, or forensic_verified. |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. |
+| `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_storage_hygiene_deep_scan`
 
 *How do I run a deeper storage scan than the default?*
 
-Run an explicit deep storage scan using the deep_native mode. Heavier than the default fast scan.
+Start an explicit background deep storage scan using deep_native mode and return job status immediately. Does not wait for scan results.
+
+The table shows advertised schema defaults. If omitted from the request, the server uses depth 5 and limit 80. Pass both explicitly for predictable results.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 200; default 120 |
-| `max_depth` | integer | minimum 1; maximum 12; default 8 |
-| `roots` | array | Optional absolute paths or ~/ paths. |
+| `limit` | integer | minimum 1 · maximum 200 · default 120 |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 8 |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. |
+| `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_storage_hygiene_items_page`
 
 *How do I page through the ranked storage items?*
 
-Return one page of ranked storage items plus diagnostics. Pages in instant_cached mode are served directly from the persistent index at full depth.
+Return one page of ranked storage items plus cache status and diagnostics. Default pages are served directly from the persistent index and never wait on a deep scan.
+
+For background verification, omit `mode` and set `refresh=true` and `refresh_mode=forensic_verified`. See [Local MCP](local-mcp.md).
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 10000; default 80 |
-| `max_depth` | integer | minimum 1; maximum 12; default 5 |
-| `mode` | string | Scan mode. Defaults to fast_changed_only. |
-| `offset` | integer | minimum 0; maximum 1000000; default 0 |
-| `roots` | array | Optional absolute paths or ~/ paths. |
-| `sort_descending` | boolean | default True; Sort descending when true. Defaults to true for largest-first pages. |
+| `background_scan` | boolean | default false · Alias for refresh; useful for clients that name side effects explicitly. |
+| `dirty_paths` | array of strings | maximum 64 items · Optional paths to prioritize during the background refresh. |
+| `limit` | integer | minimum 1 · maximum 10000 · default 80 |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 5 |
+| `mode` | string | Cache-first by default. Explicit forensic_verified can scan synchronously. |
+| `offset` | integer | minimum 0 · maximum 1000000 · default 0 |
+| `refresh` | boolean | default false · Return cached facts immediately and start a background scan. |
+| `refresh_mode` | string | Background scan mode: fast_changed_only, deep_native, or forensic_verified. |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. |
+| `sort_descending` | boolean | default true · Sort descending when true. Defaults to true for largest-first pages. |
 | `sort_key` | `size` · `path` · `modified` · `accessed` · `tier` · `kind` · `score` | Server-side sort key for the returned page. Defaults to size; score orders by the composite reclaim-recommendation score. |
+| `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_storage_hygiene_overview`
 
 *How much disk space can I reclaim right now, and where?*
 
-Return a compact storage overview: summary, top findings, guardrails, top repo footprints, and scan diagnostics.
+Return a compact cache-first storage overview: summary, top findings, guardrails, top repo footprints, cache status, and diagnostics. Never waits on a deep scan.
+
+For background verification, omit `mode` and set `refresh=true` and `refresh_mode=forensic_verified`. See [Local MCP](local-mcp.md).
+
+The read uses a fixed limit of 40. The `limit` parameter applies to refresh.
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `max_depth` | integer | minimum 1; maximum 12; default 5 |
-| `mode` | string | Scan mode. Defaults to fast_changed_only. |
-| `roots` | array | Optional absolute paths or ~/ paths. |
+| `background_scan` | boolean | default false · Alias for refresh; useful for clients that name side effects explicitly. |
+| `dirty_paths` | array of strings | maximum 64 items · Optional paths to prioritize during the background refresh. |
+| `limit` | integer | minimum 1 · maximum 200 · default 80 |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 5 |
+| `mode` | string | Cache-first by default. Explicit forensic_verified can scan synchronously. |
+| `refresh` | boolean | default false · Return cached facts immediately and start a background scan. |
+| `refresh_mode` | string | Background scan mode: fast_changed_only, deep_native, or forensic_verified. |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. |
+| `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_storage_hygiene_repo_detail`
 
 *What is taking up space inside this one repository?*
 
-Return storage detail for one repository root: repo intelligence, top artifacts, cleanup actions, and diagnostics.
+Return cache-first storage detail for one repository root: repo intelligence, top artifacts, cleanup actions, cache status, and diagnostics.
+
+For background verification, omit `mode` and set `refresh=true` and `refresh_mode=forensic_verified`. See [Local MCP](local-mcp.md).
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `mode` | string | Scan mode. Defaults to fast_changed_only. |
+| `background_scan` | boolean | default false · Alias for refresh; useful for clients that name side effects explicitly. |
+| `mode` | string | Cache-first by default. Explicit forensic_verified can scan synchronously. |
+| `refresh` | boolean | default false · Return cached facts immediately and start a background scan. |
+| `refresh_mode` | string | Background scan mode: fast_changed_only, deep_native, or forensic_verified. |
 | `repo_root` | string | required |
+| `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_storage_pipeline_debug`
 
@@ -1570,7 +1608,7 @@ Diagnose the cache-first storage pipeline by reporting filesystem ledger ingesti
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `roots` | array | Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations. |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations. |
 
 ## `aetower_storage_situation`
 
@@ -1580,14 +1618,14 @@ Return the fastest cache-first storage situation: last known summary bytes, top 
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `background_scan` | boolean | default False; Alias for refresh; useful for clients that name side effects explicitly. |
-| `dirty_paths` | array | Optional paths to prioritize during the background refresh. |
-| `limit` | integer | minimum 1; maximum 40; default 12; Number of top offenders to return. |
-| `max_depth` | integer | minimum 1; maximum 12; default 5; Depth for the optional background refresh only. |
+| `background_scan` | boolean | default false · Alias for refresh; useful for clients that name side effects explicitly. |
+| `dirty_paths` | array of strings | maximum 64 items · Optional paths to prioritize during the background refresh. |
+| `limit` | integer | minimum 1 · maximum 40 · default 12 · Number of top offenders to return. |
+| `max_depth` | integer | minimum 1 · maximum 12 · default 5 · Depth for the optional background refresh only. |
 | `mode` | string | Read mode is always cache-first; non-instant values only affect the optional background refresh. |
-| `refresh` | boolean | default False; Return cached facts immediately and start a background scan. |
+| `refresh` | boolean | default false · Return cached facts immediately and start a background scan. |
 | `refresh_mode` | string | Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant. |
-| `roots` | array | Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations. |
+| `roots` | array of strings | maximum 24 items · Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations. |
 | `throttle_hint` | string | Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud. |
 
 ## `aetower_support_bundle_manifest`
@@ -1598,8 +1636,8 @@ Return a machine-readable preview of what an Aetower support bundle would contai
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `diagnostics_limit` | integer | minimum 1; maximum 5000 |
-| `history_window_hours` | integer | minimum 1; maximum 720 |
+| `diagnostics_limit` | integer | minimum 1 · maximum 5000 |
+| `history_window_hours` | integer | minimum 1 · maximum 720 |
 | `privacy_tier` | `redacted` · `operator-mode` · `full` | — |
 
 Example — `aetower call aetower_support_bundle_manifest`:
@@ -1631,7 +1669,7 @@ Return the highest-signal current findings across host load, diagnostics, histor
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `limit` | integer | minimum 1; maximum 50 |
+| `limit` | integer | minimum 1 · maximum 50 |
 
 Example — `aetower call aetower_top_findings`:
 
@@ -1663,9 +1701,9 @@ Ask the running Aetower app to sample one entity and return heuristic wakeup att
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `duration_seconds` | integer | minimum 1; maximum 15 |
+| `duration_seconds` | integer | minimum 1 · maximum 15 |
 | `entity_id` | string | required |
-| `top_stacks` | integer | minimum 1; maximum 20 |
+| `top_stacks` | integer | minimum 1 · maximum 20 |
 
 Example — `aetower call aetower_wakeup_attribution --arg entity_id="bundle-path:/applications/google chrome.app"`:
 
@@ -1721,10 +1759,10 @@ Run a bounded live watch of Aetower's own runtime overhead, memory peak, MCP pre
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `duration_seconds` | integer | minimum 1; maximum 300; default 20 |
-| `include_memory_breakdown` | boolean | default False |
-| `interval_millis` | integer | minimum 250; maximum 60000; default 5000 |
-| `top_regions` | integer | minimum 1; maximum 50 |
+| `duration_seconds` | integer | minimum 1 · maximum 300 · default 20 |
+| `include_memory_breakdown` | boolean | default false |
+| `interval_millis` | integer | minimum 250 · maximum 60000 · default 5000 |
+| `top_regions` | integer | minimum 1 · maximum 50 |
 
 Example — `aetower call aetower_watch_self`:
 
