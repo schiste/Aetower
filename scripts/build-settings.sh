@@ -26,3 +26,36 @@ if ! [ "$AETOWER_BUILD_JOBS" -gt 0 ] 2>/dev/null; then
 fi
 CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$AETOWER_BUILD_JOBS}"
 export CARGO_BUILD_JOBS AETOWER_BUILD_JOBS
+
+# Use a subshell so retry counters and paths cannot overwrite caller state.
+remove_tree() (
+    target_path="$1"
+    attempts="${2:-5}"
+    sleep_seconds="${3:-1}"
+    while [ "${target_path%/}" != "$target_path" ]; do
+        target_path="${target_path%/}"
+    done
+    case "$target_path" in
+        ""|.|..|*/.|*/..)
+            printf 'unsafe cleanup path: %s\n' "$1" >&2
+            return 1 ;;
+    esac
+    attempt=1
+    while [ "$attempt" -le "$attempts" ]; do
+        if [ ! -e "$target_path" ] && [ ! -L "$target_path" ]; then
+            return 0
+        fi
+        if ! rm -rf -- "$target_path"; then
+            printf 'could not remove %s on attempt %s\n' "$target_path" "$attempt" >&2
+        fi
+        if [ ! -e "$target_path" ] && [ ! -L "$target_path" ]; then
+            return 0
+        fi
+        if [ "$attempt" -lt "$attempts" ]; then
+            sleep "$sleep_seconds"
+        fi
+        attempt=$((attempt + 1))
+    done
+    printf 'failed to remove %s after %s attempt(s)\n' "$target_path" "$attempts" >&2
+    return 1
+)

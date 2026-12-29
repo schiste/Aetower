@@ -299,31 +299,6 @@ semgrep_healthy() {
     env SEMGREP_SEND_METRICS=off semgrep --help >/dev/null 2>&1
 }
 
-remove_tree() {
-    target_path="$1"
-    attempts="${2:-5}"
-    sleep_seconds="${3:-1}"
-
-    if [ ! -e "$target_path" ]; then
-        return 0
-    fi
-
-    attempt=1
-    while [ "$attempt" -le "$attempts" ]; do
-        rm -rf "$target_path" 2>/dev/null || true
-        if [ ! -e "$target_path" ]; then
-            return 0
-        fi
-        if [ "$attempt" -lt "$attempts" ]; then
-            sleep "$sleep_seconds"
-        fi
-        attempt=$((attempt + 1))
-    done
-
-    echo "failed to remove $target_path after $attempts attempt(s)" >&2
-    return 1
-}
-
 clean_swift_build_dir() {
     if [ "${AETOWER_CLEAN_BUILD:-0}" = "1" ]; then
         remove_tree "$SWIFT_BUILD_DIR"

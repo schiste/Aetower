@@ -127,31 +127,6 @@ APPCAST_URL="${AETOWER_APPCAST_URL:-}"
 SPARKLE_PUBLIC_ED_KEY="${AETOWER_SPARKLE_PUBLIC_ED_KEY:-}"
 INCLUDE_PRIVILEGED_HELPER="${AETOWER_INCLUDE_PRIVILEGED_HELPER:-0}"
 
-remove_tree() {
-    TARGET_PATH="$1"
-    ATTEMPTS="${2:-5}"
-    SLEEP_SECONDS="${3:-1}"
-
-    if [ ! -e "$TARGET_PATH" ]; then
-        return 0
-    fi
-
-    ATTEMPT=1
-    while [ "$ATTEMPT" -le "$ATTEMPTS" ]; do
-        rm -rf "$TARGET_PATH" 2>/dev/null || true
-        if [ ! -e "$TARGET_PATH" ]; then
-            return 0
-        fi
-        if [ "$ATTEMPT" -lt "$ATTEMPTS" ]; then
-            sleep "$SLEEP_SECONDS"
-        fi
-        ATTEMPT=$((ATTEMPT + 1))
-    done
-
-    echo "failed to remove $TARGET_PATH after $ATTEMPTS attempt(s)" >&2
-    return 1
-}
-
 sign_target() {
     TARGET="$1"
     WITH_RUNTIME="$2"
