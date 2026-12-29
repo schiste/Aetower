@@ -663,3 +663,26 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 
 - Dirty snapshot rules detected real and synthetic repeats in 0.141 s and passed in 0.082 s. Thirteen Rust tests passed. One SQLite read covers four nested boundaries or 1–24 warm workspaces. Cold and forced passes skip it. The closest component owns each event. This preserves literal wildcards and sibling paths, shields outer roots and propagates timestamp read failures, including a dropped table.
 - The export gate caught two duplicate lookups and an unconditional AI page in 0.126 s. The synthetic variant failed in 0.089 s and the fixed code passed in 0.079 s. Four Rust tests cover all eight section combinations, distinct time windows, redaction, event order, required errors and AI-only warnings. Data reuse ends at the response boundary. Snapshot, history, diagnostics and live timestamps retain their existing fields.
+
+### #3 · A · macos/Sources
+
+- `AetowerUI/StorageRuntimeStorage.swift:48–80,129,190–194` serializes five independent Docker reads before a dependent volume inspection. High latency. Bound concurrency and prove overlap with a recording runner. Keep mutation and verification order strict.
+- `StorageView.swift:294–296,8269–8274` repeats the freshly verified inventory and allows cancelled probes to publish. Medium. Reuse verified results when present, prevent stale publication and coalesce concurrent reads, keeping the manual fallback for incomplete cleanup.
+- `RepositoryGitHubProviderClient.swift:51–82` already starts four concurrent independent calls once repository metadata has authorized the read and supplied defaults. Add a regression test for overlapping transport spans and failed metadata. Cloudflare status requires one request. Preserve serial device login, refresh, repository installation, polling and launch dependencies.
+
+- `LocalMcpController.swift:60–68,149,161–162,209–215` inspects registration twice at successful startup and up to three times on first registration. `LocalMcpClientRegistration.swift:105–109,156,178,233,325,485` may launch a version probe and client lookup per inspection. Medium. Retain the single final refresh and every failure path. Do not reorder removal, addition or verification.
+- `AppState.swift:299,5544–5549` runs synchronous bridge reads and a separate OSLog scan in the foreground. High. Preserve bridge ordering, isolate the independent log scan, and cancel stale publication. Exclude history gated by nonempty summary, live writer safety checks per deletion, and refreshes depending on ownership.
+
+### #3 · B–D · macos/Sources
+
+- Diagnostics and inventory rules failed in 0.121 s and passed in 0.101 s. Four portable Swift tests cover overlap, cancellation, joined refreshes and invalidation during cleanup. The grouped engine reads stay ordered while OSLog runs independently. Swift 6 type-checked the closure with test bridge declarations. Verified inventory is used directly unless cleanup returned none.
+- Startup gate failed in 0.116 s and passed in 0.087 s. Four mocked controller cases preserved registration order, status on failures and restart behavior. Type-checked with Observation, executed without the macro in the Linux harness.
+- Docker gate failed in 0.101 s and passed in 0.122 s. Six offline tests recorded a maximum of three simultaneous reads and kept required and optional failures, volume inspection, cleanup and verification ordered. No Docker writes ran.
+- Provider gate rejected serial reads and direct SwiftUI requests in 0.123 s and 0.104 s. Green in 0.183 s. Six portable tests cover the four overlapping requests after metadata and metadata-only 403. An intentionally serialized client failed within the two-second test deadline.
+- Combined Rust candidate passed 335 MCP tests and strict Apple-target Clippy. Through Swift, 361 Python tests completed with two platform skips. Reviewed query filters, work ownership, cancellation, fallback paths and unchanged public output. Native SwiftUI, AppKit and real OSLog execution require macOS.
+
+### #3 · A · Website and delivery
+
+- `infra/release-router/src/worker.js:30–106` serializes cache miss, origin fetch and cache verification for conditional responses by necessity. Background writes already overlap ordinary responses. Static HTML has no render-time fetches.
+- `scripts/deploy-website.sh:32–45` serializes 15 independent HEAD requests and checks the appcast twice. Medium. Bound parallel reads with ordered reporting and check both appcast fields on one response. Test with local fakes only.
+- `scripts/build-site-pages.py:338,446,569–580` reads each document twice. Low. Reuse its lines for metadata and rendering. Check identical generated pages and count reads.
