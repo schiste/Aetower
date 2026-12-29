@@ -60,6 +60,14 @@ class RustLayersTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "aetower-collector"):
             validate(edges)
 
+    def test_format_policy_is_dependency_free(self):
+        edges = graph(ROOT / "rust")
+        edges["aetower-byte-format"] = set()
+        validate(edges)
+        edges["aetower-byte-format"].add("serde")
+        with self.assertRaisesRegex(ValueError, "aetower-byte-format"):
+            validate(edges)
+
     def test_infrastructure_cannot_depend_on_mcp(self):
         edges = graph(ROOT / "rust")
         edges["aetower-reputation"].add("aetower-mcp")
