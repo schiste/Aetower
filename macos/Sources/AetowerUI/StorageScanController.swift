@@ -1,33 +1,38 @@
 import AetowerBridge
 import Foundation
 
-private final class StorageScanMainActorPublisher: @unchecked Sendable {
-    weak var state: AppState?
+@MainActor
+protocol StorageScanSink: AnyObject {
+    func publishStorageScanJob(_ job: StorageScanJobResponseModel)
+    func publishPreparedStorageHygieneResult(_ prepared: PreparedStorageHygieneResult)
+    func publishStorageScanFailure(_ message: String)
+}
 
-    init(_ state: AppState?) {
-        self.state = state
+@MainActor
+final class StorageScanMainActorPublisher {
+    private weak var sink: (any StorageScanSink)?
+
+    init(_ sink: (any StorageScanSink)?) {
+        self.sink = sink
     }
 
-    @MainActor
     func publishJob(_ job: StorageScanJobResponseModel) {
-        state?.publishStorageScanJob(job)
+        sink?.publishStorageScanJob(job)
     }
 
-    @MainActor
     func publishPrepared(_ prepared: PreparedStorageHygieneResult) {
-        state?.publishPreparedStorageHygieneResult(prepared)
+        sink?.publishPreparedStorageHygieneResult(prepared)
     }
 
-    @MainActor
     func publishFailure(_ message: String) {
-        state?.publishStorageScanFailure(message)
+        sink?.publishStorageScanFailure(message)
     }
 }
 
 @MainActor
 final class StorageScanController {
     private let bridge: EngineBridge
-    private weak var state: AppState?
+    private weak var sink: (any StorageScanSink)?
     private var pollTask: Task<Void, Never>?
     private var activeJobId: String?
 
@@ -35,8 +40,8 @@ final class StorageScanController {
         self.bridge = bridge
     }
 
-    func attach(_ state: AppState) {
-        self.state = state
+    func attach(_ sink: any StorageScanSink) {
+        self.sink = sink
     }
 
     func start(
@@ -52,7 +57,7 @@ final class StorageScanController {
         }
         pollTask?.cancel()
         let bridge = self.bridge
-        let publisher = StorageScanMainActorPublisher(state)
+        let publisher = StorageScanMainActorPublisher(sink)
         pollTask = Task.detached(priority: .background) {
             let startResult = bridge.storageScanStartJSON(
                 roots: roots,
@@ -85,7 +90,7 @@ final class StorageScanController {
     func pause() {
         guard let activeJobId else { return }
         let bridge = self.bridge
-        let publisher = StorageScanMainActorPublisher(state)
+        let publisher = StorageScanMainActorPublisher(sink)
         Task.detached(priority: .utility) {
             guard let job = Self.decodeJob(bridge.storageScanPauseJSON(jobId: activeJobId)) else {
                 await publisher.publishFailure("Storage scan could not be paused.")
@@ -98,7 +103,7 @@ final class StorageScanController {
     func resume() {
         guard let activeJobId else { return }
         let bridge = self.bridge
-        let publisher = StorageScanMainActorPublisher(state)
+        let publisher = StorageScanMainActorPublisher(sink)
         Task.detached(priority: .utility) {
             guard let job = Self.decodeJob(bridge.storageScanResumeJSON(jobId: activeJobId)) else {
                 await publisher.publishFailure("Storage scan could not be resumed.")
@@ -112,7 +117,7 @@ final class StorageScanController {
         guard let activeJobId else { return }
         pollTask?.cancel()
         let bridge = self.bridge
-        let publisher = StorageScanMainActorPublisher(state)
+        let publisher = StorageScanMainActorPublisher(sink)
         Task.detached(priority: .utility) {
             guard let job = Self.decodeJob(bridge.storageScanCancelJSON(jobId: activeJobId)) else {
                 await publisher.publishFailure("Storage scan could not be cancelled.")
