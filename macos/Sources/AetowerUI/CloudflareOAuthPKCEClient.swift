@@ -15,9 +15,14 @@ struct CloudflareOAuthAccessToken: Equatable, Sendable {
     let scopes: [String]
     let tokenType: String
 
-    func expiresAtMillis(capturedAtMillis: UInt64) -> UInt64? {
+    func expiresAtMillis(capturedAtMillis: UInt64) throws -> UInt64? {
         guard let expiresIn else { return nil }
-        return capturedAtMillis + UInt64(max(0, expiresIn)) * 1000
+        guard let seconds = UInt64(exactly: expiresIn) else { throw CloudflareOAuthClientError.invalidExpiry }
+        let (duration, overflow) = seconds.multipliedReportingOverflow(by: 1_000)
+        guard !overflow else { throw CloudflareOAuthClientError.invalidExpiry }
+        let (expiry, tooLate) = capturedAtMillis.addingReportingOverflow(duration)
+        guard !tooLate else { throw CloudflareOAuthClientError.invalidExpiry }
+        return expiry
     }
 }
 
@@ -142,7 +147,9 @@ struct CloudflareOAuthPKCEClient: Sendable {
             throw CloudflareOAuthClientError.httpStatus(http.statusCode)
         }
         let response = try decoder.decode(CloudflareOAuthAccessTokenResponse.self, from: data)
-        guard let accessToken = response.accessToken, !accessToken.isEmpty else {
+        guard response.error == nil,
+              let accessToken = response.accessToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !accessToken.isEmpty else {
             throw CloudflareOAuthClientError.oauthFailed(
                 response.errorDescription ?? response.error ?? "Cloudflare OAuth returned no token."
             )
@@ -332,6 +339,7 @@ private struct CloudflareUser: Decodable {
 
 private enum CloudflareOAuthClientError: LocalizedError {
     case invalidResponse
+    case invalidExpiry
     case invalidAuthorizationURL
     case invalidRedirectURI
     case missingAccountID
@@ -342,6 +350,8 @@ private enum CloudflareOAuthClientError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .invalidExpiry:
+            return "Cloudflare OAuth returned an invalid token lifetime."
         case .invalidResponse:
             return "Cloudflare OAuth returned a non-HTTP response."
         case .invalidAuthorizationURL:

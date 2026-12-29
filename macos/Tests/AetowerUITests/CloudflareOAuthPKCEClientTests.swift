@@ -89,6 +89,37 @@ final class CloudflareOAuthPKCEClientTests: XCTestCase {
         XCTAssertEqual(token.scopes, ["pages.read", "workers.scripts.read"])
     }
 
+    func testTokenLifetimeMustFitAbsoluteMilliseconds() throws {
+        func expiry(seconds: Int?, captured: UInt64) throws -> UInt64? {
+            let token = CloudflareOAuthAccessToken(
+                accessToken: "fixture",
+                refreshToken: nil,
+                expiresIn: seconds,
+                scopes: [],
+                tokenType: "bearer"
+            )
+            return try token.expiresAtMillis(capturedAtMillis: captured)
+        }
+        XCTAssertNil(try expiry(seconds: nil, captured: .max))
+        XCTAssertEqual(try expiry(seconds: 0, captured: 42), 42)
+        XCTAssertEqual(try expiry(seconds: 1, captured: .max - 1_000), .max)
+        XCTAssertThrowsError(try expiry(seconds: -1, captured: 0))
+        XCTAssertThrowsError(try expiry(seconds: .max, captured: 0))
+        XCTAssertThrowsError(try expiry(seconds: 1, captured: .max))
+    }
+
+    func testBlankAccessTokenDoesNotAuthorize() async {
+        let client = CloudflareOAuthPKCEClient { request in
+            try Self.httpResponse(request: request, body: #"{"access_token":"  "}"#)
+        }
+        do {
+            _ = try await client.exchangeCode(clientID: "test", code: "code", redirectURI: "app://callback", codeVerifier: "verifier")
+            XCTFail("Accepted an empty token")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Cloudflare OAuth returned no token.")
+        }
+    }
+
     func testRevokesAccessToken() async throws {
         let recorder = CloudflareOAuthRequestRecorder()
         let client = CloudflareOAuthPKCEClient(

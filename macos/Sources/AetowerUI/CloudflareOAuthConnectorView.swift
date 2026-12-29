@@ -345,12 +345,13 @@ struct CloudflareOAuthConnectorView: View {
         requestedScopes: [String],
         client: CloudflareOAuthPKCEClient
     ) async throws {
-        let identity = try? await client.fetchUserIdentity(accessToken: token.accessToken)
         let capturedAtMillis = ProviderOAuthCredential.currentMillis()
+        let expiresAtMillis = try token.expiresAtMillis(capturedAtMillis: capturedAtMillis)
+        let identity = try? await client.fetchUserIdentity(accessToken: token.accessToken)
         let credential = ProviderOAuthCredential(
             accessToken: token.accessToken,
             refreshToken: token.refreshToken,
-            expiresAtMillis: token.expiresAtMillis(capturedAtMillis: capturedAtMillis),
+            expiresAtMillis: expiresAtMillis,
             scopes: token.scopes.isEmpty ? requestedScopes : token.scopes,
             accountIdentity: identity,
             capturedAtMillis: capturedAtMillis
