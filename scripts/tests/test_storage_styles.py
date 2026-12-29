@@ -23,9 +23,9 @@ class StorageStyleTests(unittest.TestCase):
         self.assertEqual(drift(".font(.caption)\n.foregroundStyle(.secondary)\nCapsule()"), [1, 2, 3])
         self.assertEqual(drift(".font(AetowerDesign.Typography.caption)"), [])
 
-    def test_artifact_and_table_rows(self):
+    def test_rows_and_disclosure_sections(self):
         host = (UI / "StorageView.swift").read_text()
-        for name in ("artifactRow", "storageExplorerTableRow"):
+        for name in ("artifactRow", "storageExplorerTableRow", "rootsSection", "caveatsSection"):
             with self.subTest(row=name):
                 row = host.split(f"private func {name}(", 1)[1].split("\n    }", 1)[0]
                 self.assertEqual(drift(row), [])

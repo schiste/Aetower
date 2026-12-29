@@ -1205,3 +1205,11 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - The gate reproduced both row warnings and four duplicate badge definitions in 0.008 s. The four flags remain independently visible under the same conditions. The compact and full row sizes, secondary and tertiary text hierarchy, warning and error tones and neutral partial-size fill were retained.
 - Twelve focused checks passed. The full script suite ran 636 tests with two Darwin skips. Swift 6.2.1 typechecked the component, four call patterns, map and Explorer against isolated stand-ins with strict concurrency and warnings as errors. A negative control verified that the simulated sendable Canvas rejects isolated UI state. SDK overload resolution, colors and native rendering still require macOS.
+
+### Combined review · A · Source coverage and caveats
+
+- The repeated full-baseline diff after the row change now groups three moved lines in `StorageView.swift:7062,7070–7071` with the extracted rows. Low. Use the same caption and hierarchical secondary label styles in those two disclosure sections, leaving expansion, content and ordering unchanged.
+
+### Combined review · B–D · Source coverage and caveats
+
+- The expanded check caught both sections in 0.008 s. After replacing the three literals with the corresponding typed styles, twelve focused tests, Swift parsing, usage, reachability and the working-tree quality check passed. Only typography and text hierarchy references changed in the view.
