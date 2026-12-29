@@ -7589,6 +7589,105 @@ fn index_report_generation_advances_when_rows_flush() {
 }
 
 #[test]
+fn storage_dirty_queue_failed_batch_keeps_cursor_and_can_be_replayed() -> rusqlite::Result<()> {
+    use super::events::NativeStorageEventBatch;
+
+    for (table, condition) in [
+        ("storage_dirty_path", "WHEN NEW.last_event_id = 41"),
+        ("storage_unknown_gap", ""),
+        ("storage_event_cursor", ""),
+    ] {
+        let guard = storage_index_test_guard();
+        let index = StorageSizeIndex::open_in_directory_for_test(&guard.directory);
+        let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+        let roots = [guard.directory.join("watched")];
+        let now = storage_now_millis();
+        let mut batch = NativeStorageEventBatch {
+            cursor: Some(40),
+            status: "ready".to_owned(),
+            ..Default::default()
+        };
+        index.record_native_event_batch(&batch, &roots, now);
+        sql.execute_batch(&format!(
+            "CREATE TRIGGER reject_batch BEFORE INSERT ON {table} {condition}
+             BEGIN SELECT RAISE(ABORT, 'private trigger detail'); END;"
+        ))?;
+        batch.cursor = Some(99);
+        batch
+            .unknown_gap_roots
+            .insert(roots[0].display().to_string());
+        batch.records = [41, 42]
+            .into_iter()
+            .map(|id| StorageFilesystemEventRecord {
+                path: Some(roots[0].join(format!("file-{id}")).display().to_string()),
+                event_id: Some(id),
+                ..Default::default()
+            })
+            .collect();
+        index.record_native_event_batch(&batch, &roots, now);
+        let summary = index.dirty_path_summary(&roots, 5);
+        assert_eq!(summary.latest_event_id, Some(40), "{table}");
+        assert_eq!(summary.dirty_path_count, 0, "{table}");
+        assert!(!summary.unknown_gap);
+        assert_eq!(
+            index.storage_write_error().as_deref(),
+            Some("persist_filesystem_events:ConstraintViolation")
+        );
+
+        sql.execute_batch("DROP TRIGGER reject_batch")?;
+        index.record_native_event_batch(&batch, &roots, now);
+        let summary = index.dirty_path_summary(&roots, 5);
+        assert_eq!(summary.latest_event_id, Some(99));
+        assert_eq!(summary.dirty_path_count, 2);
+        assert!(summary.unknown_gap);
+    }
+    Ok(())
+}
+
+#[test]
+fn storage_dirty_queue_compaction_preserves_children_on_sql_failure() -> rusqlite::Result<()> {
+    for operation in ["collapse_volatile_dirty_paths", "dirty_queue_backpressure"] {
+        for action in ["INSERT", "UPDATE"] {
+            let guard = storage_index_test_guard();
+            let index = StorageSizeIndex::open_in_directory_for_test(&guard.directory);
+            let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+            let roots = [guard.directory.join("watched")];
+            let child = roots[0].join("node_modules/pkg/file").display().to_string();
+            sql.execute(
+                "INSERT INTO storage_dirty_path(path, source, first_seen_millis, last_seen_millis)
+                 VALUES (?1, 'fixture', 1, 1)",
+                params![child],
+            )?;
+            sql.execute_batch(&format!(
+                "CREATE TRIGGER reject_compaction BEFORE {action} ON storage_dirty_path
+                 BEGIN SELECT RAISE(ABORT, 'private trigger detail'); END;"
+            ))?;
+            if operation == "collapse_volatile_dirty_paths" {
+                index.load_dirty_path_records(&roots, 5);
+            } else {
+                index.apply_dirty_queue_backpressure_for_test(&roots, 2, "fixture", Some(42), 0);
+            }
+            assert_eq!(
+                index.storage_write_error(),
+                Some(format!("{operation}:ConstraintViolation"))
+            );
+            let mut query = sql.prepare("SELECT path, status FROM storage_dirty_path")?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(
+                rows,
+                vec![(child, "dirty".to_owned())],
+                "{operation} {action}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn storage_dirty_queue_records_and_clears_subtree_events() {
     let root = test_root("dirty-queue-records");
     let index_dir = root.join("index");
