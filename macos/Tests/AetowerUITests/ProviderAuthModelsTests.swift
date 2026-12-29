@@ -135,6 +135,72 @@ final class ProviderAuthModelsTests: XCTestCase {
         )
     }
 
+    func testFailedOAuthReplacementDoesNotMixOldAndNewTokens() {
+        let secrets = InMemoryProviderSecretStore()
+        let store = ProviderCredentialStore(defaults: makeDefaults(), secrets: secrets)
+        let provider = ProjectProvider.cloudflare
+        let old = ProviderOAuthCredential(accessToken: "original", refreshToken: "refresh")
+        let replacement = ProviderOAuthCredential(accessToken: "replacement", refreshToken: "different")
+        XCTAssertTrue(store.storeOAuthCredential(old, for: provider))
+        for blocked in [provider.oauthAccessTokenAccount, provider.oauthRefreshTokenAccount] {
+            secrets.blockedAccount = blocked
+            XCTAssertFalse(store.storeOAuthCredential(replacement, for: provider))
+            XCTAssertEqual(store.oauthCredential(for: provider), old)
+        }
+        secrets.blockedValue = old.accessToken
+        XCTAssertFalse(store.storeOAuthCredential(replacement, for: provider))
+        XCTAssertNil(store.oauthCredential(for: provider))
+        XCTAssertNil(store.resolvedAccessToken(for: provider))
+    }
+
+    func testFailedOAuthRemovalKeepsMetadataForRetry() throws {
+        let secrets = InMemoryProviderSecretStore()
+        let store = ProviderCredentialStore(defaults: makeDefaults(), secrets: secrets)
+        let provider = ProjectProvider.github
+        let oauth = ProviderOAuthCredential(accessToken: "access", refreshToken: "refresh")
+        XCTAssertTrue(store.storeOAuthCredential(oauth, for: provider))
+        for blocked in [provider.oauthRefreshTokenAccount, provider.oauthAccessTokenAccount] {
+            secrets.blockedAccount = blocked
+            XCTAssertThrowsError(try store.removeOAuthCredential(for: provider))
+            XCTAssertEqual(store.credentialSource(for: provider), .oauth)
+            XCTAssertEqual(store.resolvedAccessToken(for: provider), "access")
+        }
+        secrets.blockedAccount = nil
+        XCTAssertEqual(try store.removeOAuthCredential(for: provider), "access")
+        XCTAssertNil(store.metadataJSONData())
+    }
+
+    func testResetTriesEveryProviderAndReportsPartialDeletion() {
+        let secrets = InMemoryProviderSecretStore()
+        let store = ProviderCredentialStore(defaults: makeDefaults(), secrets: secrets)
+        XCTAssertTrue(store.storeManualToken("first", for: .github))
+        XCTAssertTrue(store.storeManualToken("second", for: .cloudflare))
+        secrets.blockedAccount = ProjectProvider.github.manualTokenAccount
+        XCTAssertFalse(store.resetAllChecked())
+        XCTAssertNotNil(store.metadataJSONData())
+        XCTAssertEqual(store.manualToken(for: .github), "first")
+        XCTAssertNil(store.manualToken(for: .cloudflare))
+        secrets.blockedAccount = nil
+        XCTAssertTrue(store.resetAllChecked())
+        XCTAssertNil(store.metadataJSONData())
+    }
+
+    func testUnreadableSecretAndMalformedMetadataAreNotMissingCredentials() {
+        let defaults = makeDefaults()
+        let secrets = InMemoryProviderSecretStore()
+        let store = ProviderCredentialStore(defaults: defaults, secrets: secrets)
+        secrets.readUnavailable = true
+        XCTAssertThrowsError(try store.checkedManualToken(for: .github))
+        XCTAssertThrowsError(try store.checkedBinaryReputationKey())
+        XCTAssertThrowsError(try store.removeOAuthCredential(for: .github))
+        secrets.readUnavailable = false
+        let malformed = Data("invalid".utf8)
+        defaults.set(malformed, forKey: ProviderCredentialStore.metadataDefaultsKey)
+        XCTAssertFalse(store.storeManualToken("new", for: .github))
+        XCTAssertNil(store.manualToken(for: .github))
+        XCTAssertEqual(store.metadataJSONData(), malformed)
+    }
+
     private func makeDefaults() -> UserDefaults {
         let suiteName = "AetowerProviderAuthTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -150,10 +216,14 @@ final class ProviderAuthModelsTests: XCTestCase {
     }
 }
 
-private final class InMemoryProviderSecretStore: ProviderCredentialSecretStoring {
+final class InMemoryProviderSecretStore: ProviderCredentialSecretStoring, CheckedCredentialReading {
     private var values: [String: String] = [:]
+    var blockedAccount: String?
+    var blockedValue: String?
+    var readUnavailable = false
 
     func store(_ value: String, account: String) -> Bool {
+        guard account != blockedAccount, value != blockedValue else { return false }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             values.removeValue(forKey: account)
@@ -167,7 +237,13 @@ private final class InMemoryProviderSecretStore: ProviderCredentialSecretStoring
         values[account]
     }
 
+    func checkedValue(account: String) throws -> String? {
+        guard !readUnavailable else { throw CocoaError(.fileReadNoPermission) }
+        return retrieve(account: account)
+    }
+
     func delete(account: String) -> Bool {
+        guard account != blockedAccount else { return false }
         values.removeValue(forKey: account)
         return true
     }
