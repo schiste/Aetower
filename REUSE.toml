@@ -1,0 +1,35 @@
+version = 1
+
+# First-party source only. See OPEN_SOURCE.md for the scope and exclusions.
+[[annotations]]
+path = [
+    ".githooks/pre-commit",
+    ".githooks/pre-push",
+    "infra/release-router/src/*.js",
+    "macos/Package.swift",
+    "macos/Sources/AetowerApp/*.swift",
+    "macos/Sources/AetowerBridge/*.swift",
+    "macos/Sources/AetowerUI/*.swift",
+    "macos/Sources/AetowerUI/DesignSystem/*.swift",
+    "macos/Sources/AetowerUI/Navigation/*.swift",
+    "macos/Tests/AetowerUITests/*.swift",
+    "rust/crates/aetower-ffi/build.rs",
+    "rust/crates/*/src/*.rs",
+    "rust/crates/*/src/*/*.rs",
+    "rust/crates/*/src/*/*/*.rs",
+    "rust/crates/*/src/*/*/*/*.rs",
+    "rust/crates/*/src/*/*/*/*/*.rs",
+    "rust/crates/*/src/*/*/*/*/*/*.rs",
+    "rust/crates/*/tests/*.rs",
+    "scripts/*.py",
+    "scripts/*.sh",
+    "scripts/*.swift",
+    "scripts/tests/*.mjs",
+    "scripts/tests/*.py",
+    "site/index.html",
+    "site/pages/*.html",
+    "site/templates/*.html",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Copyright (C) 2026 Aetower contributors."
+SPDX-License-Identifier = "AGPL-3.0-only"
