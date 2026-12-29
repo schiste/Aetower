@@ -1,9 +1,8 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -906,57 +905,38 @@ fn run_command_stdout(
     timeout: Duration,
     context: &str,
 ) -> Result<String, String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("{context} unavailable: {error}"))?;
-
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|error| format!("{context} output unavailable: {error}"))?;
-                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                if status.success() {
-                    if stdout.trim().is_empty() {
-                        return Err(format!("{context} returned empty output"));
-                    }
-                    return Ok(stdout);
-                }
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                let detail = if stderr.is_empty() {
-                    truncate_detail(stdout.trim())
-                } else {
-                    truncate_detail(&stderr)
-                };
-                return Err(if detail.is_empty() {
-                    format!("{context} exited with status {status}")
-                } else {
-                    format!("{context} exited with status {status}: {detail}")
-                });
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let output =
+        super::command::capture(cmd, None, timeout).map_err(|error| match error.kind() {
+            std::io::ErrorKind::TimedOut => format!(
+                "{context} timed out after {}s",
+                command_timeout_seconds(timeout)
+            ),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                format!("{context} unavailable: {error}")
             }
-            Ok(None) if started.elapsed() < timeout => {
-                thread::sleep(Duration::from_millis(40));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{context} timed out after {}s",
-                    command_timeout_seconds(timeout)
-                ));
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{context} failed: {error}"));
-            }
+            _ => format!("{context} failed: {error}"),
+        })?;
+    let status = output.status;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if status.success() {
+        if stdout.trim().is_empty() {
+            return Err(format!("{context} returned empty output"));
         }
+        return Ok(stdout);
     }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = truncate_detail(if stderr.trim().is_empty() {
+        &stdout
+    } else {
+        &stderr
+    });
+    Err(if detail.is_empty() {
+        format!("{context} exited with status {status}")
+    } else {
+        format!("{context} exited with status {status}: {detail}")
+    })
 }
 
 fn truncate_detail(value: &str) -> String {
@@ -971,47 +951,26 @@ fn truncate_detail(value: &str) -> String {
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<String, String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("git command unavailable: {error}"))?;
-
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|error| format!("git output unavailable: {error}"))?;
-                if status.success() {
-                    return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-                }
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                return Err(if stderr.is_empty() {
-                    "git remote lookup failed.".to_owned()
-                } else {
-                    format!("git remote lookup failed: {stderr}")
-                });
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo_root).args(args);
+    let output = super::command::capture(cmd, None, GIT_COMMAND_TIMEOUT).map_err(|error| {
+        match error.kind() {
+            std::io::ErrorKind::TimedOut => "git remote lookup timed out.".to_owned(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                format!("git command unavailable: {error}")
             }
-            Ok(None) if started.elapsed() < GIT_COMMAND_TIMEOUT => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("git remote lookup timed out.".to_owned());
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("git remote lookup failed: {error}"));
-            }
+            _ => format!("git remote lookup failed: {error}"),
         }
+    })?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(if stderr.trim().is_empty() {
+        "git remote lookup failed.".to_owned()
+    } else {
+        format!("git remote lookup failed: {}", stderr.trim())
+    })
 }
 
 fn parse_github_remote(remote_url: &str) -> Option<GitHubRemote> {

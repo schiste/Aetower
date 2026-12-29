@@ -3,6 +3,7 @@
 //! Each submodule contains the `build_*` functions backing a related group
 //! of MCP tools.
 
+mod command;
 pub(crate) mod diagnostics;
 pub(crate) mod export;
 pub(crate) mod filter;
