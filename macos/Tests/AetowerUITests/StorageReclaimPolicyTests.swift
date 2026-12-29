@@ -375,6 +375,39 @@ final class StorageReclaimPolicyTests: XCTestCase {
         XCTAssertTrue(plan.items.isEmpty)
     }
 
+    func testReviewedStagingAndDirectTrashAreDistinct() throws {
+        func candidate(_ change: (inout [String: Any]) -> Void = { _ in }) throws -> StorageHygieneItemModel {
+            try storageItem(kind: "rust-build", path: "/repo/target", sizeGB: 1, amend: change)
+        }
+
+        for eligible in [try candidate(), try candidate { $0["cleanupTier"] = "safe" }] {
+            XCTAssertTrue(StorageReclaimPolicy.itemIsTrashActionable(eligible))
+            XCTAssertTrue(StorageReclaimPolicy.itemIsSafeDirectTrash(eligible))
+        }
+        let reviewOnly = [
+            try candidate { $0["hasHardlinks"] = true },
+            try candidate { $0["cleanupTier"] = "expensive" },
+            try candidate { $0["safety"] = "review" },
+        ]
+        for item in reviewOnly {
+            XCTAssertTrue(StorageReclaimPolicy.itemIsTrashActionable(item))
+            XCTAssertFalse(StorageReclaimPolicy.itemIsSafeDirectTrash(item))
+        }
+        let blocked = [
+            try candidate { $0["cloudPlaceholder"] = true },
+            try candidate { $0["protectedPath"] = true },
+            try candidate { $0["sizeTruncated"] = true },
+            try candidate { $0["cleanupBlockers"] = ["active writer"] },
+            try candidate { $0["cleanupTier"] = "risky" },
+            try candidate { $0["identity"] = nil },
+            try candidate { $0["scanGenerationId"] = nil },
+        ]
+        for item in blocked {
+            XCTAssertFalse(StorageReclaimPolicy.itemIsTrashActionable(item))
+            XCTAssertFalse(StorageReclaimPolicy.itemIsSafeDirectTrash(item))
+        }
+    }
+
     private func storageItem(
         kind: String,
         path: String,
@@ -389,7 +422,8 @@ final class StorageReclaimPolicyTests: XCTestCase {
         aiAgentSession: String? = nil,
         hasHardlinks: Bool = false,
         protectedPath: Bool = false,
-        includeCleanupPolicy: Bool = true
+        includeCleanupPolicy: Bool = true,
+        amend: (inout [String: Any]) -> Void = { _ in }
     ) throws -> StorageHygieneItemModel {
         var attribution: [String: Any] = [
             "confidence": "high",
@@ -440,6 +474,7 @@ final class StorageReclaimPolicyTests: XCTestCase {
             payload["storageRole"] = storageRole
         }
 
+        amend(&payload)
         let data = try JSONSerialization.data(withJSONObject: payload)
         return try JSONDecoder().decode(StorageHygieneItemModel.self, from: data)
     }
