@@ -111,3 +111,46 @@ fn storage_dirty_queue_statement_count_is_constant_cold_and_warm() -> rusqlite::
     assert_eq!(measurements, [5, 5, 5, 5]);
     Ok(())
 }
+
+#[test]
+fn storage_dirty_scalar_reads_respect_literal_roots_and_overlap() -> rusqlite::Result<()> {
+    let index = fixture()?;
+    let connection = index
+        .connection
+        .as_ref()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    connection.execute_batch(
+        "INSERT INTO storage_dirty_path(path, source, first_seen_millis, last_seen_millis)
+         VALUES ('/work/%_é', 'test', 15, 20), ('/work/%_é/dir/a', 'test', 11, 24),
+                ('/work/%_éz', 'test', 2, 60), ('/work/abé/b', 'test', 3, 70),
+                ('/WORK/%_é/c', 'test', 1, 100);
+         INSERT INTO storage_dirty_path(path, source, first_seen_millis, last_seen_millis, status)
+         VALUES ('/other/clean', 'test', 0, 110, 'clean');",
+    )?;
+    let roots = [PathBuf::from("/work/%_é"), PathBuf::from("/work/%_é/dir")];
+    let summary = index.dirty_path_summary(&roots, 1);
+    assert_eq!(summary.dirty_path_count, 2);
+    assert_eq!(summary.oldest_dirty_millis, Some(11));
+    assert_eq!(summary.latest_dirty_millis, Some(24));
+    assert_eq!(summary.sample_paths.len(), 1);
+    let mut missing = vec![PathBuf::from("/other"); MAX_ROOTS + 1];
+    assert!(!StorageSizeIndex::has_pending_measurements(
+        connection, &missing
+    )?);
+    let empty = index.dirty_path_summary(&missing, 1);
+    assert_eq!(
+        (
+            empty.dirty_path_count,
+            empty.oldest_dirty_millis,
+            empty.latest_dirty_millis
+        ),
+        (0, None, None)
+    );
+    missing.push(roots[0].clone());
+    assert!(StorageSizeIndex::has_pending_measurements(
+        connection, &missing
+    )?);
+    assert_eq!(index.dirty_path_summary(&missing, 1).dirty_path_count, 2);
+    assert_eq!(index.dirty_path_summary(&[], 1).dirty_path_count, 5);
+    Ok(())
+}
