@@ -27,7 +27,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 ## Wave 4 · Latency, CPU and memory
 
-- [ ] #2 Memory leaks and resource cleanup — yellow
+- [x] #2 Memory leaks and resource cleanup — yellow · scoped checks passed
 - [ ] #3 Data fetching, I/O cascades and sequential async work — yellow
 - [ ] #6 Over-fetching and payload bloat — green
 - [ ] #10 CPU hotspots and render thrashing — yellow
@@ -631,3 +631,9 @@ The window gate found a discarded observer, cancellation-insensitive startup and
 The site shell and generated pages are static. `site/index.html:32–45` contains JSON-LD only. `infra/release-router/src/worker.js:49–84` omits client abort propagation and tees a cold-cache response before awaiting a cache write. The original branch can buffer a full release and go unread on successful re-match, or the clone can be abandoned on failure. High resource risk. Forward the signal, stream ordinary requests while caching under the event lifetime, dispose unused branches and retain cold-range, conditional and direct-fallback semantics. Avoid awaiting a single tee cancellation before returning the other branch.
 
 The independent fix in PR #164 passed 316 isolated script cases with two platform skips before merging. After integrating that corrected configuration, the updated #163 candidate `086434f` passed 318 isolated cases with two skips. Both snapshots passed production duplication and reachability checks.
+
+### #2 · B–D · Release streams and final review
+
+The new check caught missing abort propagation, lifecycle ownership and unused branch disposal in 0.112 s. A synthetic case failed in 0.085 s and both checks passed in 0.117 s. The Worker streams ordinary downloads while a handled write runs in waitUntil, forwards the caller signal and cancels abandoned branches without waiting on the other consumer. Conditional cache misses still retain original bytes until re-match to avoid returning different alias contents on fallback. This can temporarily buffer a large release. Node 24.22.3 offline integration with strict unhandled rejection handling passed in 0.140 s, including cold 200/206/304, rejected writes, cancellation, no-op cache and failing scheduling. No deployment. Cloudflare disconnect delivery remains platform dependent.
+
+The old #163 PR retained six paths in its review against an earlier base. It was closed and replaced by three-file #165 against corrected master. The new tree was compared byte for byte with the tested corrected candidate. The combined suite passed 329 Python cases (two platform skips), 325 MCP and 261 other Rust tests, strict Apple-target Rust analysis, portable Swift suites, source checks and per-batch duplication comparisons. Reviewed persistent paths, task publication after cancellation, resource drop order, reaping, wire shapes and all newly introduced error exits. Native frameworks and hosted CI remain separate evidence.

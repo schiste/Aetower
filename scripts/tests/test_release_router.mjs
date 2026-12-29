@@ -35,6 +35,7 @@ globalThis.fetch = async (target, options) => {
 const result = await router.fetch(request);
 assert.equal(upstream.target, "https://aetower-releases.pages.dev/releases/example.zip?v=1");
 assert.equal(upstream.method, "GET");
+assert.equal(upstream.signal, request.signal);
 assert.equal(upstream.headers.get("Accept"), "application/zip");
 assert.equal(upstream.headers.get("If-Match"), '"current"');
 for (const name of [...credentials, ...Object.keys(conditional)]) {
@@ -92,3 +93,105 @@ for (const failing of ["lookup", "store", "revalidate"]) {
   assert.equal(matches, failing === "revalidate" ? 2 : 1);
   assert.equal(writes, failing === "lookup" ? 0 : 1);
 }
+
+// A cold conditional hit must retire the original full body, even for a 304.
+for (const [name, value, status] of [
+  ["Range", "bytes=1-2", 206],
+  ["If-None-Match", '"current"', 304],
+  ["If-Modified-Since", "fixture", 304],
+  ["If-None-Match", '"old"', 200],
+]) {
+  const origin = new Response(bytes);
+  globalThis.fetch = async () => origin;
+  const body = status === 206 ? bytes.slice(1, 3) : status === 304 ? null : bytes;
+  let written = false;
+  caches.default.put = async (_key, copy) => {
+    assert.deepEqual(new Uint8Array(await copy.arrayBuffer()), bytes);
+    written = true;
+  };
+  caches.default.match = async () => {
+    if (written) return new Response(body, { status });
+  };
+  const hit = await router.fetch(new Request(url, { headers: { [name]: value } }));
+  assert.equal(hit.status, status);
+  assert.equal(origin.bodyUsed, true, "unused origin was not cancelled");
+  assert.deepEqual(new Uint8Array(await hit.arrayBuffer()), body ?? new Uint8Array());
+}
+
+// A rejected or no-op put can leave its branch entirely unread. Cancelling
+// just that branch must not delay the response until the client consumes it.
+caches.default.match = async () => undefined;
+for (const reject of [true, false]) {
+  let copy;
+  let controller;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(stream) { controller = stream; },
+  }));
+  caches.default.put = async (_key, value) => {
+    copy = value;
+    if (reject) throw privateFailure;
+  };
+  const fallback = await router.fetch(request);
+  assert.equal(copy.bodyUsed, true);
+  controller.enqueue(bytes);
+  controller.close();
+  assert.deepEqual(new Uint8Array(await fallback.arrayBuffer()), bytes);
+  assert.deepEqual(diagnostics.splice(0), reject ? [["release_router_failed", { operation: "store" }]] : []);
+}
+
+// An ordinary download begins before a slow cache write and never re-matches.
+const pending = [];
+const ctx = { waitUntil(task) { pending.push(task); } };
+let resume;
+const pause = new Promise((resolve) => { resume = resolve; });
+let matches = 0;
+globalThis.fetch = async () => new Response(bytes);
+caches.default.match = async () => { matches += 1; };
+caches.default.put = async (_key, copy) => {
+  await pause;
+  stored = new Uint8Array(await copy.arrayBuffer());
+};
+stored = undefined;
+const download = await router.fetch(new Request(url), {}, ctx);
+assert.equal(pending.length, 1);
+assert.equal(matches, 1);
+assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes);
+assert.equal(stored, undefined);
+resume();
+await Promise.all(pending.splice(0));
+assert.deepEqual(stored, bytes);
+
+// If the event cannot retain the write, finish it before returning the body.
+stored = undefined;
+const unscheduled = await router.fetch(new Request(url), {}, { waitUntil() { throw privateFailure; } });
+assert.deepEqual(stored, bytes);
+assert.deepEqual(new Uint8Array(await unscheduled.arrayBuffer()), bytes);
+assert.deepEqual(diagnostics.splice(0), [["release_router_failed", { operation: "schedule" }]]);
+
+// If the cache refuses a write and the client disconnects, both branches
+// close. A rejection during cleanup must also be handled without leaking data.
+let cancellations = 0;
+globalThis.fetch = async () => new Response(new ReadableStream({
+  cancel() { cancellations += 1; throw privateFailure; },
+}));
+caches.default.put = async () => { throw privateFailure; };
+const disconnected = await router.fetch(new Request(url), {}, ctx);
+await assert.rejects(disconnected.body.cancel(), privateFailure);
+await Promise.all(pending.splice(0));
+assert.equal(cancellations, 1);
+assert.deepEqual(diagnostics.splice(0), [
+  ["release_router_failed", { operation: "store" }],
+  ["release_router_failed", { operation: "cancel" }],
+]);
+
+const abort = new AbortController();
+const interrupted = new Request(url, { signal: abort.signal });
+globalThis.fetch = async (_target, options) => {
+  upstream = options;
+  abort.abort(privateFailure);
+  options.signal.throwIfAborted();
+  return new Response(bytes);
+};
+assert.equal((await router.fetch(interrupted)).status, 502);
+assert.equal(upstream.signal.aborted, true);
+assert.deepEqual(diagnostics.splice(0), [["release_router_failed", { operation: "origin" }]]);
