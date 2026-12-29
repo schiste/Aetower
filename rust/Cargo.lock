@@ -96,6 +96,7 @@ dependencies = [
 name = "aetower-ffi"
 version = "0.1.0"
 dependencies = [
+ "aetower-byte-format",
  "aetower-core",
  "aetower-diagnostics",
  "aetower-mcp",

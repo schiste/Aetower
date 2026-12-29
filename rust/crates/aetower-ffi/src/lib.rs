@@ -2845,20 +2845,7 @@ where
 }
 
 fn format_bytes(value: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut scaled = value as f64;
-    let mut unit_index = 0;
-    while scaled >= 1024.0 && unit_index < UNITS.len() - 1 {
-        scaled /= 1024.0;
-        unit_index += 1;
-    }
-    if unit_index == 0 {
-        format!("{value} {}", UNITS[unit_index])
-    } else if scaled >= 10.0 {
-        format!("{scaled:.0} {}", UNITS[unit_index])
-    } else {
-        format!("{scaled:.1} {}", UNITS[unit_index])
-    }
+    aetower_byte_format::ByteStyle::Bridge.render(value)
 }
 
 fn format_bps(value: u64) -> String {
