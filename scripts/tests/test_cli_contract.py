@@ -32,3 +32,15 @@ class CliContractTests(unittest.TestCase):
     def test_new_command_and_renderer(self):
         missing = uncovered("enum Command {\n    Alert,\n}", "pub fn alert() {}", "")
         self.assertEqual(list(missing), ["missing parse case for Alert", "missing rendering case for alert"])
+
+
+    def test_limit_and_failed_query_are_forwarded(self):
+        main = (SRC / "main.rs").read_text()
+        top = main.partition("Command::Top { limit } =>")[2].partition("Command::Findings")[0]
+        with self.subTest("top"):
+            self.assertRegex(top, r'"top_entities",\s*Value::from\(limit\.clamp\(1, 50\)\)')
+        doctor = main.partition("fn run_doctor(")[2].partition("fn run_tools(")[0]
+        with self.subTest("doctor"):
+            self.assertIn("aetower_diagnostics_overview", doctor)
+            self.assertNotRegex(doctor, r"\.(unwrap_or|ok)\(")
+            self.assertIn("diagnostics_failed ||", doctor)
