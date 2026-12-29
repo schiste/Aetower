@@ -465,3 +465,7 @@ For B3 add internal, backward-compatible revision fields on dirty and gap rows, 
 ### #8 · B–D · Atomic scan reservation
 
 `test_scan_states.py` rejected a separated check and insert in 0.223 s and passed in 0.183 s. The same guard protects the second lookup and reservation. Only the winner persists and spawns. Review confirmed no registry lock during SQLite, spawning or response construction. Eight targeted tests and all 298 MCP tests passed. Both ten-way races passed ten successive repeats, exercising private candidates and real JSON submission under a held volume slot with cancel, join and restart. Strict Apple-target Clippy and reachability passed.
+
+### #8 · B–D · Measurement worker leases
+
+The five checks in `test_measurement_leases.py` found four hazards in 0.111 s and passed in 0.084 s. Claim reserves the SQLite writer before selection. Both settlement paths require the current unexpired attempt. Incremental completion rechecks work under its writer lock and settles once. Ten concurrent connections produced one winner in ten repeated trials. Seven focused tests cover expiry, reclaim, early retry, both stale outcomes, late events and absence of resurrection. Reviewed affected-row checks and lock lifetimes. All 300 MCP tests passed before consolidating the four repeated SQL counters identified by jscpd. All three job tests passed again after consolidation. No new public fields.

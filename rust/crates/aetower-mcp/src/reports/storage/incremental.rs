@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::state_store::StorageMeasurementJob;
 use super::*;
 
 #[cfg(not(test))]
@@ -107,20 +109,22 @@ fn storage_background_worker_loop() {
     }
 }
 
-#[cfg(not(test))]
-fn run_claimed_storage_measurement_job(
+pub(super) fn run_claimed_storage_measurement_job(
     storage_index: &StorageSizeIndex,
     job: StorageMeasurementJob,
 ) -> Result<(), String> {
     let result = match job.job_kind.as_str() {
         "dirty_subtree_incremental" => {
-            run_dirty_storage_subtree_measurement_worker_with_policy(
+            let result = drain_dirty_storage_subtrees(
                 storage_index,
                 &job.roots,
                 StorageIncrementalDrainPolicy::background_launch(),
             );
-            // The incremental drain records its own continuation and completion.
-            return Ok(());
+            return storage_index.finish_incremental_measurement_job(
+                &job,
+                &result,
+                storage_now_millis(),
+            );
         }
         "legacy_file_index_backfill" => storage_index
             .indexed_source_roots()
@@ -131,7 +135,7 @@ fn run_claimed_storage_measurement_job(
         _ => Err(format!("unsupported_measurement_job_kind:{}", job.job_kind)),
     };
     storage_index.finish_storage_measurement_job(
-        &job.job_id,
+        &job,
         result.is_ok(),
         result.err().as_deref(),
         storage_now_millis(),
@@ -150,38 +154,44 @@ pub(super) fn run_dirty_storage_subtree_measurement_worker(
     );
 }
 
+#[cfg(test)]
 pub(super) fn run_dirty_storage_subtree_measurement_worker_with_policy(
     storage_index: &StorageSizeIndex,
     roots: &[PathBuf],
     policy: StorageIncrementalDrainPolicy,
 ) {
+    let result = drain_dirty_storage_subtrees(storage_index, roots, policy);
+    storage_index.record_incremental_measurement_job(roots, &[], &result, storage_now_millis());
+}
+
+fn drain_dirty_storage_subtrees(
+    storage_index: &StorageSizeIndex,
+    roots: &[PathBuf],
+    policy: StorageIncrementalDrainPolicy,
+) -> StorageIncrementalMeasurementResult {
     let mut idle_rounds = 0usize;
-    for round in 0..policy.worker_round_limit {
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
         let mut result =
             measure_dirty_storage_subtrees_once_with_policy(storage_index, roots, policy);
         let remaining_dirty = storage_index.dirty_path_summary(roots, 1).dirty_path_count;
         if remaining_dirty == 0 {
-            break;
+            return result;
         }
         if result.measured_path_count == 0 && result.measured_file_count == 0 {
             idle_rounds = idle_rounds.saturating_add(1);
             if idle_rounds >= policy.idle_round_limit && !result.partial {
-                break;
+                return result;
             }
         } else {
             idle_rounds = 0;
         }
-        if round + 1 >= policy.worker_round_limit {
+        if rounds >= policy.worker_round_limit {
             result.partial = true;
             result.continuation_pending = true;
             result.last_error = Some(policy.round_budget_error.to_owned());
-            storage_index.record_incremental_measurement_job(
-                roots,
-                &[],
-                &result,
-                storage_now_millis(),
-            );
-            break;
+            return result;
         }
         thread::sleep(policy.continuation_delay);
     }
@@ -192,11 +202,13 @@ pub(super) fn measure_dirty_storage_subtrees_once(
     storage_index: &StorageSizeIndex,
     roots: &[PathBuf],
 ) -> StorageIncrementalMeasurementResult {
-    measure_dirty_storage_subtrees_once_with_policy(
+    let result = measure_dirty_storage_subtrees_once_with_policy(
         storage_index,
         roots,
         StorageIncrementalDrainPolicy::full_drain(),
-    )
+    );
+    storage_index.record_incremental_measurement_job(roots, &[], &result, storage_now_millis());
+    result
 }
 
 pub(super) fn measure_dirty_storage_subtrees_once_with_policy(
@@ -212,16 +224,10 @@ pub(super) fn measure_dirty_storage_subtrees_once_with_policy(
         .collect::<Vec<_>>();
     let mut result = StorageIncrementalMeasurementResult {
         started_at_millis,
-        dirty_paths: dirty_paths.clone(),
+        dirty_paths,
         ..StorageIncrementalMeasurementResult::default()
     };
     if dirty_records.is_empty() {
-        storage_index.record_incremental_measurement_job(
-            roots,
-            &dirty_paths,
-            &result,
-            storage_now_millis(),
-        );
         super::projection::persist_storage_situation_snapshot_for_index(
             storage_index,
             roots,
@@ -342,12 +348,6 @@ pub(super) fn measure_dirty_storage_subtrees_once_with_policy(
     }
     result.measured_path_count = metrics.storage_index_writes;
     result.measured_file_count = metrics.sized_entry_count;
-    storage_index.record_incremental_measurement_job(
-        roots,
-        &dirty_paths,
-        &result,
-        storage_now_millis(),
-    );
     super::projection::persist_storage_situation_snapshot_for_index(
         storage_index,
         roots,
