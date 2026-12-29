@@ -187,6 +187,38 @@ pub(super) fn accumulate_repository_artifact(
     accumulator.newest_accessed_millis = accumulator.newest_accessed_millis.max(accessed_millis);
 }
 
+/// Overlap two independent reads of a single repository. Borrow the existing
+/// batch and finish both reads before the caller can advance to the next root.
+pub(super) fn join_git_reads<A: Send, B>(
+    worker: impl Fn() -> A + Sync,
+    local: impl FnOnce() -> B,
+) -> (A, B) {
+    thread::scope(|scope| {
+        let Ok(handle) = thread::Builder::new().spawn_scoped(scope, &worker) else {
+            // Thread exhaustion must not discard evidence or relax cleanup rules.
+            return (worker(), local());
+        };
+        let second = local();
+        let first = handle
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (first, second)
+    })
+}
+
+pub(super) fn git_path_sets(
+    repo_root: &Path,
+    relative_paths: &[String],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    if relative_paths.is_empty() {
+        return (BTreeSet::new(), BTreeSet::new());
+    }
+    join_git_reads(
+        || git_tracked_path_set(repo_root, relative_paths),
+        || git_ignored_path_set(repo_root, relative_paths),
+    )
+}
+
 pub(super) fn finalize_repository_artifacts(
     accumulators: BTreeMap<String, RepositoryArtifactAccumulator>,
     measured_at_millis: u64,
@@ -205,8 +237,7 @@ pub(super) fn finalize_repository_artifacts(
             .filter_map(|artifact| artifact.path.strip_prefix(&repository_root).ok())
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>();
-        let ignored = super::repo::git_ignored_path_set(&repository_root, &relative_paths);
-        let tracked = super::repo::git_tracked_path_set(&repository_root, &relative_paths);
+        let (tracked, ignored) = git_path_sets(&repository_root, &relative_paths);
         let family = super::repo::repository_family_identity(&repository_root);
         for (artifact, relative_path) in repository_artifacts.into_iter().zip(relative_paths) {
             let git_ignored = ignored.contains(&relative_path);
@@ -442,4 +473,48 @@ fn ancestor_with_file(path: &Path, repository_root: &Path, file_name: &str) -> O
         current = directory.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod git_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn both_batch_shapes_start_all_reads_before_any_can_return() {
+        for width in [2, 3] {
+            let started = Mutex::new(0);
+            let changed = Condvar::new();
+            let probe = |label| {
+                let mut count = started.lock().unwrap();
+                *count += 1;
+                changed.notify_all();
+                // The deadline only prevents a serial regression from hanging the suite.
+                let (count, _) = changed
+                    .wait_timeout_while(count, Duration::from_secs(5), |count| *count < width)
+                    .unwrap();
+                assert_eq!(*count, width);
+                label
+            };
+            let sets = || join_git_reads(|| probe("tracked"), || probe("ignored"));
+            if width == 2 {
+                assert_eq!(sets(), ("tracked", "ignored"));
+            } else {
+                let evidence = join_git_reads(sets, || probe("status"));
+                assert_eq!(evidence, (("tracked", "ignored"), "status"));
+            }
+        }
+    }
+
+    #[test]
+    fn local_failure_still_joins_the_other_read() {
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let result = std::panic::catch_unwind(|| {
+            join_git_reads::<_, ()>(
+                || finished.store(true, AtomicOrdering::SeqCst),
+                || panic!("injected local probe failure"),
+            )
+        });
+        assert!(result.is_err());
+        assert!(finished.load(AtomicOrdering::SeqCst));
+    }
 }
