@@ -46,7 +46,7 @@ class ReleaseReuseTests(unittest.TestCase):
         self.events = self.root / "events"
         self.scripts = self.root / "scripts"
         self.scripts.mkdir()
-        for name in ("release.sh", "release-candidate.sh", "release-public-preview.sh"):
+        for name in ("release-environment.sh", "release.sh", "release-candidate.sh", "release-public-preview.sh"):
             shutil.copyfile(SCRIPTS / name, self.scripts / name)
         # None of the actual packaging, signing, publishing or network scripts
         # are present in this checkout. Only a fixed installer probe is allowed.
