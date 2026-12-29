@@ -8,7 +8,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 ## Wave 1 · Subtract first
 
-- [ ] #4 Dead code, zombie exports and orphan artifacts — green · Phase A
+- [x] #4 Dead code, zombie exports and orphan artifacts — green · PRs #70–77
 - [ ] #13 Bundle, dependency and supply-chain bloat — green
 
 ## Wave 2 · Harden trust and architectural boundaries
@@ -157,3 +157,25 @@ Local cross-checks used Rust 1.92.0 and Swift 6.2.1 installed after discovery. T
 Checking the complete audit diff with `python3 -B scripts/quality-guard.py --mode pre-push --diff-base 22bc7d9` exposed six duplicate windows in 0.664 s. The existing guard scans all of any edited UI file. The F3 edit touched GitHubOAuthDeviceClient.swift, where the private request, form and scope helpers at 127, 144 and 155 duplicate CloudflareOAuthPKCEClient.swift at 254, 266 and 277. High confidence, medium risk. Remove duplicate private helpers while retaining the two scope delimiters, ordered form encoding, transport, PKCE and provider errors. Eight portable OAuth tests passed before extraction.
 
 Extracted shared form construction and ordered token trimming, retaining provider-specific splitting. Inlined the single Cloudflare token POST while retaining its status check before decoding. The existing working-tree guard passed in 0.528 s. The nine portable OAuth tests passed including an encoding and ordering control. The Linux harness added FoundationNetworking and excluded the unchanged Security/CryptoKit generator and its challenge test. No Apple security behavior was exercised. Swift frontend parsing and both UI gates passed.
+
+### #4 outcome
+
+Merged in PRs #70–77 through `593c5d4`. The delayed #74 run exposed the OAuth duplicate windows described above. The combined #77 macOS 15 quality job (162156491527) passed, including the native pipeline. `bash scripts/check-clones.sh 22bc7d9` with jscpd 5.5.0 passed locally with zero new fingerprints (Swift 57 → 55, Rust 265 → 265). The hosted duplication retry was queued at merge. The merged tree matched the verified #77 head. Public holds, dynamic consumers and scanner limitations remain documented. This completes the bounded cleanup, with no numerical grade inferred.
+
+## Wave 1 · #13 · A · Dependency and bundle discovery
+
+Baseline `593c5d4`. Inspected the locked normal and feature trees, manifests, app imports, signing and copy steps, HTML references and gzipped generated pages. Existing `python3 -B scripts/check-runtime-features.py` passed in 0.039 s but omitted sysinfo. The existing site budget test passed in 0.106 s and covered the homepage and six checked-in PNGs.
+
+| Finding | Evidence, risk and proposed fix |
+| --- | --- |
+| B13 · `rust/Cargo.toml:36` | High confidence, low risk. The sysinfo 0.38.4 `disk` feature includes the unused Disk/Disks API. `aetower-collector/src/lib.rs:575–576,918` needs process I/O, provided by `system`. Physical sampling at 457,1834–1851 uses a platform implementation. Remove disk only and cap explicit features including inherited and target dependencies. |
+| M13 · `macos/Sources/AetowerApp/AetowerApp.swift:3` | High confidence, low risk. Redundant Sparkle import bypasses the updater wrapper. Restrict imports and bound copied resources at 64 KiB against 55,962 bytes across 21 files. This is a resource budget, not a compiled binary measurement. |
+| W13.1 · `site/index.html:12,175,911`, `site/templates/shell.html:9,140,482`, `scripts/prepare-cloudflare-site.sh:55–64` | The 28 px header and favicon eagerly request a 560,109-byte 1024 px preview on every page. High confidence, low risk. Generate a smaller web icon, preserve the old URL and enforce a 64 KiB ceiling. |
+| W13.2 · `site/index.html:1004,1074,1103,1132,1162` | Five 1600 px screenshots total 1,800,318 bytes. High confidence, medium visual risk. Offer responsive sizes and preserve lazy loading, aspect ratios and the original fallback. Savings depend on viewport and pixel density. |
+| W13.3 · `scripts/tests/test_site_budget.py:19–26` | High confidence, low risk. A homepage-only check misses 35 generated pages. Retain the 12 KiB home limit (11,800 bytes now), gate generated pages at 48 KiB gzipped (largest 40,757 bytes) and test script rejection. |
+
+Preserve security, codec and accessibility dependencies. The CLI exposes manpages and completion commands. UniFFI generation is isolated in `scripts/test-rust-workspace.sh:6–14`. Sparkle 2.10.0 is the sole SwiftPM dependency and is required by `UpdaterController.swift:12–30` and signed packaging at `scripts/package-macos.sh:208–214,278–290`. Keep the native bridge and the dynamically loaded resource kit. The site has no executable JavaScript bundle or runtime npm dependencies. No heavy browser import to split was found.
+
+### #13 backend · B–D
+
+`python3 -B scripts/check-runtime-features.py` rejected sysinfo/disk in collector and core in 0.047 s and passed in 0.043 s after removal. Synthetic inherited aliases, target-specific features, defaults and dev-only controls passed in 0.122 s. The locked dependency graph retains system, network and user. Unit and integration tests passed before and after (85 passed, two ignored), as did strict targeted Clippy. `cargo check --locked --manifest-path rust/Cargo.toml -p aetower-collector --target aarch64-apple-darwin --all-targets` passed. No lockfile, public types, process metrics, scheduling or error paths changed. CLI transport depends on MCP, which also builds report codecs. No measured binary savings justify separating the public transport yet. No runtime byte reduction is claimed from the Cargo feature change.
