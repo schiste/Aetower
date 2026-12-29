@@ -493,10 +493,8 @@ pub(super) fn load_storage_filesystem_event_records() -> Vec<StorageFilesystemEv
 
 fn storage_filesystem_event_ledger_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Ok(path) = std::env::var("AETOWER_STORAGE_FILESYSTEM_EVENT_LEDGER")
-        && !path.trim().is_empty()
-    {
-        paths.push(PathBuf::from(path));
+    if let Some(path) = crate::config::filesystem_event_ledger() {
+        paths.push(path);
     }
     if let Some(base_dir) = dirs::data_local_dir() {
         paths.push(base_dir.join("Aetower").join("storage-fsevents.ndjson"));
@@ -529,10 +527,8 @@ fn load_storage_filesystem_event_records_from_path(
 
 fn storage_writer_ledger_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Ok(path) = std::env::var("AETOWER_STORAGE_WRITER_LEDGER")
-        && !path.trim().is_empty()
-    {
-        paths.push(PathBuf::from(path));
+    if let Some(path) = crate::config::writer_ledger() {
+        paths.push(path);
     }
     if let Some(base_dir) = dirs::data_local_dir() {
         paths.push(
