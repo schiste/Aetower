@@ -8,6 +8,7 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+aetower-byte-format = { path = "../aetower-byte-format" }
 aetower-core = { path = "../aetower-core" }
 aetower-diagnostics = { path = "../aetower-diagnostics" }
 aetower-mcp = { path = "../aetower-mcp" }
