@@ -17,7 +17,10 @@ def violations(path):
 
 class McpConfigTests(unittest.TestCase):
     def test_environment_boundary(self):
-        paths = (SRC / "transport.rs", SRC / "reports/storage/attribution.rs")
+        paths = (
+            path for path in sorted(SRC.rglob("*.rs"))
+            if path != SRC / "config.rs" and "tests" not in path.relative_to(SRC).parts
+        )
         self.assertEqual([issue for path in paths for issue in violations(path)], [])
 
     def test_detects_ambient_configuration(self):

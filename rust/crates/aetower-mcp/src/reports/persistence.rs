@@ -192,26 +192,16 @@ fn discover_persistence_scan(mode: PersistenceScanMode) -> PersistenceScanReport
     let mut degraded = Vec::new();
     let now_millis = crate::current_unix_millis().unwrap_or_default();
 
-    let home = std::env::var("HOME").unwrap_or_default();
-    let launchd_dirs: [(&str, String); 5] = [
-        ("launch-agent", "/Library/LaunchAgents".to_owned()),
-        ("launch-daemon", "/Library/LaunchDaemons".to_owned()),
-        ("user-launch-agent", format!("{home}/Library/LaunchAgents")),
-        (
-            "system-launch-agent",
-            "/System/Library/LaunchAgents".to_owned(),
-        ),
+    let launchd_dirs = crate::config::launchd_directories().chain([
+        ("system-launch-agent", "/System/Library/LaunchAgents".into()),
         (
             "system-launch-daemon",
-            "/System/Library/LaunchDaemons".to_owned(),
+            "/System/Library/LaunchDaemons".into(),
         ),
-    ];
+    ]);
 
     for (kind, directory) in launchd_dirs {
-        if directory.is_empty() {
-            continue;
-        }
-        scanned_locations.push(directory.clone());
+        scanned_locations.push(directory.display().to_string());
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
         };
