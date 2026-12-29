@@ -14,6 +14,8 @@ struct GitHubOAuthConnectorView: View {
     @State private var credentialSource: ProviderCredentialSource = .none
     @State private var phase: OAuthConnectorPhase = .idle
     @State private var oauthTask: Task<Void, Never>?
+    @State private var displayedRevision: UUID?
+    private let authority = ProviderCredentialAuthority.github
 
     init(
         clientID: Binding<String>,
@@ -99,12 +101,21 @@ struct GitHubOAuthConnectorView: View {
                 .foregroundStyle(AetowerDesign.Ink.secondary)
             }
         }
-        .onAppear(perform: reloadCredentialSource)
-        .onDisappear {
-            phase.cancel()
-            oauthTask?.cancel()
-            oauthTask = nil
-        }
+        .onChange(of: authority.revision, initial: true) { reloadCredentialSource() }
+        .onDisappear(perform: releaseAuthorization)
+    }
+
+    private func releaseAuthorization() {
+        guard case .working(let attempt, _) = phase else { return }
+        authority.release(attempt)
+        cancelAuthorization(attempt)
+    }
+
+    private func cancelAuthorization(_ attempt: UUID) {
+        guard phase.owns(attempt) else { return }
+        phase.cancel()
+        oauthTask?.cancel()
+        oauthTask = nil
     }
 
     private var normalizedClientID: String {
@@ -129,17 +140,19 @@ struct GitHubOAuthConnectorView: View {
         }
 
         guard let attempt = phase.begin(.requestDeviceCode) else { return }
+        authority.claim(attempt) { cancelAuthorization(attempt) }
         onConfigurationApplied(appliedClientID, appliedScopesText)
         let client = GitHubOAuthDeviceClient.live
 
         oauthTask = Task { @MainActor in
-            guard phase.owns(attempt) else { return }
+            guard authority.owns(attempt) else { return }
             do {
                 let deviceCode = try await client.requestDeviceCode(
                     clientID: appliedClientID,
                     scopes: requestedScopes
                 )
                 try Task.checkCancellation()
+                guard authority.owns(attempt) else { return }
                 guard try phase.receive(.deviceCode(deviceCode.userCode, deviceCode.verificationURI), for: attempt)
                 else { return }
                 NSWorkspace.shared.open(deviceCode.verificationURI)
@@ -150,9 +163,8 @@ struct GitHubOAuthConnectorView: View {
                     attempt: attempt
                 )
             } catch is CancellationError {
-                guard phase.owns(attempt) else { return }
-                phase.cancel()
-                oauthTask = nil
+                authority.release(attempt)
+                cancelAuthorization(attempt)
             } catch {
                 fail(error.localizedDescription, for: attempt)
             }
@@ -160,7 +172,8 @@ struct GitHubOAuthConnectorView: View {
     }
 
     private func fail(_ message: String, for attempt: UUID) {
-        if phase.fail(message, for: attempt) {
+        if authority.owns(attempt), phase.fail(message, for: attempt) {
+            authority.release(attempt)
             oauthTask = nil
         }
     }
@@ -176,13 +189,13 @@ struct GitHubOAuthConnectorView: View {
         while Date() < expiresAt {
             let delay = try GitHubOAuthDeviceCode.delayNanoseconds(interval)
             try await Task.sleep(nanoseconds: delay)
-            guard phase.owns(attempt) else { return }
+            guard authority.owns(attempt) else { return }
             let result = try await client.pollAccessToken(
                 clientID: clientID,
                 deviceCode: deviceCode.deviceCode
             )
             try Task.checkCancellation()
-            guard phase.owns(attempt) else { return }
+            guard authority.owns(attempt) else { return }
             switch result {
             case .pending:
                 try phase.receive(.polling(slowed: false), for: attempt)
@@ -214,6 +227,8 @@ struct GitHubOAuthConnectorView: View {
             accountIdentity: identity,
             capturedAtMillis: ProviderOAuthCredential.currentMillis()
         )
+        guard authority.recordMutation(attempt) else { return }
+        displayedRevision = authority.revision
         let stored = ProviderCredentialStore().storeOAuthCredential(credential, for: .github)
         guard stored else {
             fail("Could not store GitHub OAuth token in Keychain.", for: attempt)
@@ -222,6 +237,7 @@ struct GitHubOAuthConnectorView: View {
         let message = identity.map { "Connected to GitHub as \($0)." }
             ?? "Connected to GitHub."
         try phase.receive(.success(message), for: attempt)
+        authority.release(attempt)
         oauthTask = nil
         reloadCredentialSource()
         onCredentialChanged()
@@ -229,8 +245,11 @@ struct GitHubOAuthConnectorView: View {
 
     private func disconnect() {
         guard let attempt = phase.begin(.disconnect(provider: "GitHub")) else { return }
+        authority.claim(attempt) { cancelAuthorization(attempt) }
         oauthTask?.cancel()
         oauthTask = nil
+        guard authority.recordMutation(attempt) else { return }
+        displayedRevision = authority.revision
         do {
             _ = try ProviderCredentialStore().removeOAuthCredential(for: .github)
         } catch {
@@ -242,11 +261,16 @@ struct GitHubOAuthConnectorView: View {
         } catch {
             phase.fail(error.localizedDescription, for: attempt)
         }
+        authority.release(attempt)
         reloadCredentialSource()
         onCredentialChanged()
     }
 
     private func reloadCredentialSource() {
+        if displayedRevision != authority.revision, !phase.isBusy {
+            phase = .idle
+        }
+        displayedRevision = authority.revision
         credentialSource = ProviderCredentialStore().credentialSource(for: .github)
     }
 

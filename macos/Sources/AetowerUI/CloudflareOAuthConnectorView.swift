@@ -21,6 +21,8 @@ struct CloudflareOAuthConnectorView: View {
     @State private var oauthTask: Task<Void, Never>?
     @State private var authSession: ASWebAuthenticationSession?
     @State private var presentationProvider = CloudflareOAuthPresentationProvider()
+    @State private var displayedRevision: UUID?
+    private let authority = ProviderCredentialAuthority.cloudflare
 
     init(
         accountID: Binding<String>,
@@ -120,8 +122,9 @@ struct CloudflareOAuthConnectorView: View {
                     .foregroundStyle(AetowerDesign.Ink.secondary)
             }
         }
-        .onAppear(perform: reloadCredentialSource)
+        .onChange(of: authority.revision, initial: true) { reloadCredentialSource() }
         .onDisappear {
+            if case .working(let attempt, _) = phase { authority.release(attempt) }
             phase.cancel()
             cancelAuthorization()
         }
@@ -135,9 +138,20 @@ struct CloudflareOAuthConnectorView: View {
     }
 
     private func fail(_ message: String, for attempt: UUID) {
-        if phase.fail(message, for: attempt) {
+        if authority.owns(attempt), phase.fail(message, for: attempt) {
+            authority.release(attempt)
             oauthTask = nil
         }
+    }
+
+    private func begin(_ operation: OAuthConnectorPhase.Operation) -> UUID? {
+        guard let attempt = phase.begin(operation) else { return nil }
+        authority.claim(attempt) {
+            guard phase.owns(attempt) else { return }
+            phase.cancel()
+            cancelAuthorization()
+        }
+        return attempt
     }
 
     private var normalizedAccountID: String {
@@ -179,7 +193,7 @@ struct CloudflareOAuthConnectorView: View {
             return
         }
 
-        guard let attempt = phase.begin(.openBrowser) else { return }
+        guard let attempt = begin(.openBrowser) else { return }
         onConfigurationApplied(
             appliedAccountID,
             appliedClientID,
@@ -236,9 +250,9 @@ struct CloudflareOAuthConnectorView: View {
             return
         }
 
-        guard let attempt = phase.begin(.registerClient) else { return }
+        guard let attempt = begin(.registerClient) else { return }
         oauthTask = Task { @MainActor in
-            guard phase.owns(attempt) else { return }
+            guard authority.owns(attempt) else { return }
             do {
                 let registeredClientID = try await CloudflareOAuthPKCEClient.live
                     .registerOAuthClient(
@@ -248,7 +262,9 @@ struct CloudflareOAuthConnectorView: View {
                         scopes: requestedScopes
                     )
                 try Task.checkCancellation()
+                guard authority.owns(attempt) else { return }
                 guard try phase.receive(.success("Registered Cloudflare OAuth client."), for: attempt) else { return }
+                authority.release(attempt)
                 oauthTask = nil
                 clientID = registeredClientID
                 onConfigurationApplied(
@@ -273,12 +289,13 @@ struct CloudflareOAuthConnectorView: View {
         client: CloudflareOAuthPKCEClient,
         attempt: UUID
     ) {
-        guard phase.owns(attempt) else { return }
+        guard authority.owns(attempt) else { return }
         let session = ASWebAuthenticationSession(
             url: url,
             callbackURLScheme: callbackScheme
         ) { callbackURL, error in
             Task { @MainActor in
+                guard authority.owns(attempt) else { return }
                 guard case .working(let current, .starting(.openBrowser)) = phase, current == attempt else { return }
                 authSession = nil
                 if let error {
@@ -303,7 +320,7 @@ struct CloudflareOAuthConnectorView: View {
         session.presentationContextProvider = presentationProvider
         session.prefersEphemeralWebBrowserSession = false
         authSession = session
-        if !session.start(), phase.owns(attempt) {
+        if !session.start(), authority.owns(attempt) {
             authSession = nil
             fail("Cloudflare OAuth browser session could not start.", for: attempt)
         }
@@ -339,7 +356,7 @@ struct CloudflareOAuthConnectorView: View {
             return
         }
         oauthTask = Task { @MainActor in
-            guard phase.owns(attempt) else { return }
+            guard authority.owns(attempt) else { return }
             do {
                 let token = try await client.exchangeCode(
                     clientID: clientID,
@@ -348,7 +365,7 @@ struct CloudflareOAuthConnectorView: View {
                     codeVerifier: pkce.codeVerifier
                 )
                 try Task.checkCancellation()
-                guard phase.owns(attempt) else { return }
+                guard authority.owns(attempt) else { return }
                 try await store(token, requestedScopes: requestedScopes, client: client, attempt: attempt)
             } catch {
                 fail(error.localizedDescription, for: attempt)
@@ -375,6 +392,8 @@ struct CloudflareOAuthConnectorView: View {
             accountIdentity: identity,
             capturedAtMillis: capturedAtMillis
         )
+        guard authority.recordMutation(attempt) else { return }
+        displayedRevision = authority.revision
         let stored = ProviderCredentialStore().storeOAuthCredential(credential, for: .cloudflare)
         guard stored else {
             fail("Could not store Cloudflare OAuth token in Keychain.", for: attempt)
@@ -383,16 +402,19 @@ struct CloudflareOAuthConnectorView: View {
         let message = identity.map { "Connected to Cloudflare as \($0)." }
             ?? "Connected to Cloudflare."
         try phase.receive(.success(message), for: attempt)
+        authority.release(attempt)
         oauthTask = nil
         reloadCredentialSource()
         onCredentialChanged()
     }
 
     private func disconnect() {
-        guard let attempt = phase.begin(.disconnect(provider: "Cloudflare")) else { return }
+        guard let attempt = begin(.disconnect(provider: "Cloudflare")) else { return }
         cancelAuthorization()
         let clientID = normalizedClientID
         let accessToken: String?
+        guard authority.recordMutation(attempt) else { return }
+        displayedRevision = authority.revision
         do {
             accessToken = try ProviderCredentialStore().removeOAuthCredential(for: .cloudflare)
         } catch {
@@ -412,7 +434,9 @@ struct CloudflareOAuthConnectorView: View {
                         clientID: clientID
                     )
                 }
+                guard authority.owns(attempt) else { return }
                 try phase.receive(.success("Cloudflare OAuth disconnected."), for: attempt)
+                authority.release(attempt)
             } catch {
                 fail("Cloudflare OAuth was removed locally. Remote revocation failed.", for: attempt)
             }
@@ -420,6 +444,10 @@ struct CloudflareOAuthConnectorView: View {
     }
 
     private func reloadCredentialSource() {
+        if displayedRevision != authority.revision, !phase.isBusy {
+            phase = .idle
+        }
+        displayedRevision = authority.revision
         credentialSource = ProviderCredentialStore().credentialSource(for: .cloudflare)
     }
 
