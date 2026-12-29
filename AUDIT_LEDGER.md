@@ -866,3 +866,37 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 ## Verification status
 
 Checked boxes record completion of the four scoped steps. They do not assign grades. Some GitHub Actions macOS jobs remain queued. Local tests use portable fixtures where platform APIs are unavailable. The historical scorecard will be checked against the combined tree separately.
+
+## Combined-tree review · 23dbf19
+
+### #15 follow-up · A
+
+- `macos/Sources/AetowerUI/AppState.swift:1994–2000,2103–2117,2780–2808` couples PID cleanup to a sampled payload and operator refresh landing on the same tick. Medium. Ensure an operator pass can request a current evaluator payload even at differing cadences.
+- `macos/Sources/AetowerUI/RepositoryReadWindow.swift:60–66` and `AppState.swift:4486–4497` can evict an open detail during a large bulk scorecard operation. Medium. Notify the active view on eviction as on expiry and avoid restarting a pending request.
+
+### Native boundary review · A · historical safety finding 11
+
+- `rust/crates/aetower-persistence/src/lib.rs:16–25` and `aetower-mcp/src/reports/storage/report.rs:4921,4944–4948` use a lossy pathname or leave syscall output validity implicit. Medium. Pass native bytes, check error and width before using a result. Strict Linux Clippy also fails the same-width cast and two unconditional Darwin constants at `storage/events.rs:6–7`.
+- `aetower-mcp/src/reports/storage/events.rs:163–320,350–383` bounds accepted paths only. High. Account for discarded entries, bound array reads, retain the cursor when truncated, record uncertain paths for refresh and release the stream before its borrowed state. The stream is on the polling thread, so the historical concurrency suspicion is unproven.
+- The all-target manifest is reproduced with `python3 -B -m unittest scripts.tests.test_unsafe_boundaries` on this base plus the guard. It found 101 unsafe blocks without local justification across 14 files in 0.281 s. Assess each block's preconditions, initialization and ownership including inactive targets. Require compiler enforcement alongside the fast source check.
+
+### #15 follow-up · B–D
+
+- Both baseline cases failed in 0.093 s. Negative controls took 0.104 s and the guards passed in 0.128 s. Defer a pending sweep until the next fresh payload. Retain the last selected successful detail within 64 slots. Twenty isolated Swift cases include 192 scorecards, failed replacement, original expiry and 61 out-of-phase ticks. The exact follow-up tree passed 482 script checks including two skips. Reviewed cancellation, unrelated cache entries and the absence of new network reads.
+
+### Native boundary review · manifest continued
+
+Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard output, grouped by the invariant to enforce.
+
+- `aetower-collector/src/lib.rs:1118,1160,1223,1270,1303,1327,1336,1347,1417,1432,1481,1580,1589,1608,1725,1735,1745,1755,1776,1805,1822,1844,1895,1901,1908,1915,1917,1925,1936,1943,1947,2306,2312,2319,2326,2328,2334,2342`. High. Correct the vm_size_t output width, bound C string reads, match Objective-C calling conventions and share registry ownership.
+- `aetower-gpu/src/lib.rs:60,66,75,93,95,102,110,151,158,170,182,194` and `aetower-sensors/src/platform.rs:76,156,173`. High. Validate runtime property types, SMC key shape, output size and port lifetime.
+- `aetower-core/src/adapters/version.rs:26,42,52,63,68,79,80,84,85,91` and `aetower-mcp/src/reports/process.rs:265,291`, `process/inspection.rs:388,409`, `process/resources.rs:196,213`. Medium. Make Create Rule ownership explicit. Validate native byte counts, use the Darwin descriptor ABI and retain error handling for process probes.
+- `aetower-mcp/src/transport.rs:76,232,238,830,886` and `transport/proxy_events.rs:31,36,37,61,105,106`. Medium. Establish descriptor ownership and syscall buffer lengths. `reports/storage/tests/mod.rs:26,35` and `aetower-mcp/tests/live_db_perf.rs:65` modify the environment while other threads can read it. High. Use scoped test inputs or child-process environment setup.
+- `scripts/ci-local.sh:456,468–469,667`. The targeted test command omitted the serial option. Neither targeted nor full Clippy checked native documentation. Align the paths and test both.
+
+### Native boundary review · B–D
+
+- The gate found 101 sites in 0.281 s. The additional test-environment and stream rules failed in 0.311 s, the Clippy wiring check in 0.185 s and the fan preflight check in 0.118 s. Six tests now pass in 0.521 s. Both compiler targets enforce the unsafe-block lint. The source guard covers inactive branches. There are 93 remaining unsafe blocks, including tests.
+- Mach page size now has a pointer-sized out-parameter. Processor, IOKit and Core Foundation handles have bounded lifetimes and typed value checks. The storage callback consumes at most 1,024 entries even with invalid paths, records unknown coverage and stops before releasing its state. An extracted callback test and nine isolated sensor cases passed. At `aetower-sensors/src/platform.rs:361–415` validate the one-digit fan ID, RPM, both key layouts and rollback command before requesting forced mode. Injected failures verify both rollback outcomes. No live hardware writes.
+- Native process reads check returned byte counts, storage queries preserve raw paths, and ledger overrides are thread-local. The optional ignored database harness sets HOME only at process creation. Verified 27 Core Foundation version fixtures, two registry fixtures and cross-thread isolation. No live database was opened.
+- 372 MCP library tests and 293 other Rust tests passed. Seven manual cases were ignored. Strict Linux and Apple-target Clippy and formatting passed. The 487-check script run before the last sensor assertion had two Darwin-only skips. Reviewed cancellation and callback lifetimes, public outputs, descriptor ownership, partial writes and error reporting. Actual Apple frameworks and hardware need a native job.
