@@ -661,7 +661,7 @@ run_full_gate() {
     fi
     if [ "$MODE" = "full" ]; then
         if command -v cargo-audit >/dev/null 2>&1; then
-            run "cargo audit" cargo audit --file "$ROOT/rust/Cargo.lock" --ignore RUSTSEC-2025-0141 --ignore RUSTSEC-2026-0097
+            run "cargo audit" sh "$ROOT/scripts/check-dependencies.sh" --audit
         else
             skip "cargo audit" "cargo-audit is not installed"
         fi
