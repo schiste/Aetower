@@ -4,20 +4,105 @@ use super::{CODESIGN_PATH, MAX_BACKGROUND_SIGNING_PER_TICK};
 use aetower_model::EntitySnapshot;
 use parking_lot::Mutex;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::{self, ErrorKind, Read},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::MetadataExt, net::UnixStream},
+    },
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 const CODESIGN_TIMEOUT: Duration = Duration::from_millis(150);
 const MAX_DETAILS_BYTES: usize = 256 * 1024;
+const CAPACITY: usize = 512;
+const SIGNING_TTL: Duration = Duration::from_secs(300);
 type Verdict = (String, bool);
+type Slot = Arc<OnceLock<Option<Verdict>>>;
+
+/// The same observation must back signing and any subsequent reputation lookup.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct ExecutableIdentity {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl ExecutableIdentity {
+    pub(super) fn read(path: &str) -> Option<Self> {
+        let file = std::fs::metadata(path).ok()?;
+        file.is_file().then(|| Self {
+            device: file.dev(),
+            inode: file.ino(),
+            size: file.size(),
+            modified: (file.mtime(), file.mtime_nsec()),
+            changed: (file.ctime(), file.ctime_nsec()),
+        })
+    }
+}
 
 #[derive(Default)]
-pub(super) struct Cache(Mutex<HashMap<String, Verdict>>);
+struct Slots {
+    entries: HashMap<ExecutableIdentity, Slot>,
+    // Completion order bounds both absolute age and capacity without scanning
+    // the map or evicting a probe still shared by concurrent passes.
+    completed: VecDeque<(Instant, ExecutableIdentity)>,
+}
+
+impl Slots {
+    fn slot(&mut self, id: ExecutableIdentity, now: Instant, may_probe: bool) -> Option<Slot> {
+        while self
+            .completed
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= SIGNING_TTL)
+        {
+            self.evict_oldest();
+        }
+        if let Some(slot) = self.entries.get(&id) {
+            return Some(Arc::clone(slot));
+        }
+        if !may_probe {
+            return None;
+        }
+        let slot = Slot::default();
+        if self.entries.len() >= CAPACITY && !self.evict_oldest() {
+            // Every slot is in flight. Still serve connected processes.
+            return Some(slot);
+        }
+        self.entries.insert(id, Arc::clone(&slot));
+        Some(slot)
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let Some((_, id)) = self.completed.pop_front() else {
+            return false;
+        };
+        self.entries.remove(&id);
+        true
+    }
+
+    fn finish(&mut self, id: ExecutableIdentity, slot: &Slot, success: bool, now: Instant) {
+        if !self
+            .entries
+            .get(&id)
+            .is_some_and(|entry| Arc::ptr_eq(entry, slot))
+        {
+            return;
+        }
+        if success {
+            self.completed.push_back((now, id));
+        } else {
+            self.entries.remove(&id);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache(Mutex<Slots>);
 
 pub(super) struct SigningPass {
     cache: Arc<Cache>,
@@ -34,43 +119,58 @@ impl SigningPass {
         }
     }
 
-    pub(super) fn enrich(&mut self, entity: &mut EntitySnapshot) {
-        self.enrich_with(entity, resolve);
+    pub(super) fn enrich(&mut self, entity: &mut EntitySnapshot) -> Option<ExecutableIdentity> {
+        self.enrich_with(entity, resolve)
     }
 
     fn enrich_with(
         &mut self,
         entity: &mut EntitySnapshot,
         lookup: impl FnOnce(&str) -> io::Result<Verdict>,
-    ) {
-        let Some(path) = entity.executable_path.as_deref() else {
-            return;
-        };
-        let cached = self.cache.0.lock().get(path).cloned();
-        let verdict = if let Some(hit) = cached {
-            hit
-        } else if self.failed.contains(path) {
-            ("unknown".to_owned(), false)
-        } else {
-            if entity.network_connections.is_empty() {
-                if self.remaining == 0 {
-                    return;
+    ) -> Option<ExecutableIdentity> {
+        let path = entity.executable_path.as_deref()?;
+        if !self.failed.contains(path)
+            && let Some(id) = ExecutableIdentity::read(path)
+        {
+            let background = entity.network_connections.is_empty();
+            let may_probe = !background || self.remaining > 0;
+            let slot = self.cache.0.lock().slot(id, Instant::now(), may_probe)?;
+            let result = if let Some(hit) = slot.get() {
+                hit.as_ref()
+            } else {
+                if !may_probe {
+                    return None;
                 }
-                self.remaining -= 1;
+                let mut initialized = false;
+                let verdict = slot.get_or_init(|| {
+                    initialized = true;
+                    if background {
+                        self.remaining -= 1;
+                    }
+                    let verdict = lookup(path).ok()?;
+                    (ExecutableIdentity::read(path) == Some(id)).then_some(verdict)
+                });
+                if initialized {
+                    self.cache
+                        .0
+                        .lock()
+                        .finish(id, &slot, verdict.is_some(), Instant::now());
+                }
+                // A waiter may refer to another hard link or a newly replaced path.
+                verdict
+                    .as_ref()
+                    .filter(|_| initialized || ExecutableIdentity::read(path) == Some(id))
+            };
+            if let Some(verdict) = result {
+                (entity.signing_classification, entity.is_adhoc) = verdict.clone();
+                return Some(id);
             }
-            match lookup(path) {
-                Ok(verdict) => {
-                    self.cache.0.lock().insert(path.to_owned(), verdict.clone());
-                    verdict
-                }
-                Err(_) => {
-                    // Retry transient failures next tick, even for an active connection.
-                    self.failed.insert(path.to_owned());
-                    ("unknown".to_owned(), false)
-                }
-            }
-        };
-        (entity.signing_classification, entity.is_adhoc) = verdict;
+        }
+        // Only this pass suppresses retry of a failed or changed executable.
+        self.failed.insert(path.to_owned());
+        entity.signing_classification = "unknown".to_owned();
+        entity.is_adhoc = false;
+        None
     }
 }
 
@@ -149,114 +249,4 @@ impl Drop for Probe {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entity(path: &str) -> EntitySnapshot {
-        EntitySnapshot {
-            executable_path: Some(path.to_owned()),
-            signing_classification: "unresolved".into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn only_distinct_background_misses_spend_the_budget() {
-        let cache = Arc::<Cache>::default();
-        let mut pass = SigningPass::new(Arc::clone(&cache));
-        for id in 0..4 {
-            let path = id.to_string();
-            let mut item = entity(&path);
-            pass.enrich_with(&mut item, |_| {
-                assert!(cache.0.try_lock().is_some(), "lock held across codesign");
-                Ok(("adhoc".into(), true))
-            });
-            let mut duplicate = entity(&path);
-            pass.enrich_with(&mut duplicate, |_| panic!("duplicate lookup"));
-            assert_eq!(duplicate.signing_classification, "adhoc");
-            assert!(duplicate.is_adhoc);
-        }
-
-        let mut deferred = entity("deferred");
-        pass.enrich_with(&mut deferred, |_| panic!("background budget exceeded"));
-        assert_eq!(deferred.signing_classification, "unresolved");
-        deferred.network_connections.push(Default::default());
-        pass.enrich_with(&mut deferred, |_| Ok(("unsigned".into(), false)));
-        assert_eq!(deferred.signing_classification, "unsigned");
-        assert!(super::super::entity_is_reputation_candidate(&deferred));
-
-        let mut next = SigningPass::new(cache);
-        next.enrich_with(&mut entity("deferred"), |_| panic!("lost cached verdict"));
-        assert_eq!(next.remaining, 4);
-    }
-
-    #[test]
-    fn failed_lookups_are_unknown_and_retry_only_on_a_later_tick() {
-        let cache = Arc::<Cache>::default();
-        let mut pass = SigningPass::new(Arc::clone(&cache));
-        let mut item = entity("app");
-        item.network_connections.push(Default::default());
-        item.is_adhoc = true;
-        pass.enrich_with(&mut item, |_| Err(ErrorKind::NotFound.into()));
-        assert_eq!(item.signing_classification, "unknown");
-        assert!(!super::super::entity_is_reputation_candidate(&item));
-        pass.enrich_with(&mut item, |_| panic!("retried failed path in same tick"));
-        assert_eq!(pass.remaining, 4);
-        SigningPass::new(cache).enrich_with(&mut item, |_| Ok(("developer_id".into(), false)));
-        assert_eq!(item.signing_classification, "developer_id");
-    }
-
-    fn probe(script: &str) -> io::Result<Probe> {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]);
-        Probe::start(command)
-    }
-
-    #[test]
-    fn verdict_uses_complete_stderr_and_exit_status() -> io::Result<()> {
-        for (script, class, adhoc) in [
-            (
-                "head -c 200000 /dev/zero >&2; printf '\\nAuthority=Developer ID Application: Example\\n' >&2",
-                "developer_id",
-                false,
-            ),
-            ("echo Authority=ignored; exit 0", "adhoc", true),
-            ("exit 1", "unsigned", false),
-        ] {
-            let verdict = probe(script)?.verdict(Instant::now() + Duration::from_secs(3))?;
-            assert_eq!(verdict, (class.to_owned(), adhoc));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn timed_out_and_oversized_probes_are_reaped() -> io::Result<()> {
-        for (script, timeout, kind) in [
-            ("exec sleep 10", 80, ErrorKind::TimedOut),
-            ("exec 2>&-; exec sleep 10", 80, ErrorKind::TimedOut),
-            ("exec yes line >&2", 3000, ErrorKind::InvalidData),
-        ] {
-            let child = probe(script)?;
-            #[cfg(target_os = "linux")]
-            let pid = child.child.id();
-            let started = Instant::now();
-            let result = child.verdict(started + Duration::from_millis(timeout));
-            assert_eq!(result.unwrap_err().kind(), kind);
-            assert!(started.elapsed() < Duration::from_secs(5));
-            #[cfg(target_os = "linux")]
-            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn inherited_writer_cannot_hold_an_exited_probe_open() -> io::Result<()> {
-        let (stderr, _writer) = UnixStream::pair()?;
-        stderr.set_nonblocking(true)?;
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn()?;
-        child.wait()?;
-        let result = Probe { child, stderr }.verdict(Instant::now() + Duration::from_millis(50));
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
-        Ok(())
-    }
-}
+mod tests;
