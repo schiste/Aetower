@@ -769,6 +769,8 @@ public final class AppState {
     private var repositoryScorecardTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var repositoryDetailTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var repositoryInventorySignalTask: Task<Void, Never>?
+    @ObservationIgnored private var repositoryReads = RepositoryReadWindow()
+    private(set) var repositoryDetailRevision: UInt64 = 0
     @ObservationIgnored private var repositoryDetailRunIDs: [String: String] = [:]
     @ObservationIgnored private var storageItemsPageTask: Task<Void, Never>?
     @ObservationIgnored private var storageItemsPageRunID: String?
@@ -1120,6 +1122,7 @@ public final class AppState {
         providerRequests.stop()
         repositoryScorecardRunIDs.removeAll()
         repositoryScorecardLoadingRoots.removeAll()
+        for key in repositoryReads.cancelPending() { discardRepositoryRead(key) }
         repositoryDetailRunIDs.removeAll()
         repositoryDetailLoadingRoots.removeAll()
         repositoryProjectGitHubLoadingRoots.removeAll()
@@ -2046,6 +2049,7 @@ public final class AppState {
         refreshStartedAt: CFAbsoluteTime,
         force: Bool
     ) {
+        expireRepositoryReads()
         refreshLiveStorageVolumeCapacityIfNeeded(force: force)
         switch result {
         case let .noChange(timings, monitorPayload, updatedRuntimeLagMetrics):
@@ -3808,6 +3812,7 @@ public final class AppState {
     func markStoragePathsMovedToTrash(_ paths: [String], refresh: Bool = true) {
         let normalizedPaths = Set(paths.map(Self.normalizedStorageCleanupPath).filter { !$0.isEmpty })
         guard !normalizedPaths.isEmpty else { return }
+        invalidateRepositoryReads(roots: repositoryReads.rootsAffected(by: normalizedPaths))
         let newPaths = normalizedPaths.subtracting(storageCleanupMovedPaths)
         guard !newPaths.isEmpty else { return }
         storageCleanupMovedPaths.formUnion(normalizedPaths)
@@ -3931,6 +3936,8 @@ public final class AppState {
     func upsertRepositoryProject(_ project: RepositoryProjectModel) {
         forgetProjectErrors(id: project.id)
         let edited = project.applyingEdits(to: repositoryProjects)
+        let prior = repositoryProjects.first { $0.id == project.id }?.primaryRepoRoot
+        invalidateRepositoryReads(roots: Set([prior, edited.primaryRepoRoot].compactMap { $0 }))
         repositoryProjects = RepositoryProjectStore.upsert(edited, into: repositoryProjects)
         invalidateProviderRequests()
         repositorySummaryInputsGeneration += 1
@@ -3939,6 +3946,9 @@ public final class AppState {
 
     func removeRepositoryProject(id: String) {
         forgetProjectErrors(id: id)
+        if let prior = repositoryProjects.first(where: { $0.id == id }) {
+            invalidateRepositoryReads(roots: [prior.primaryRepoRoot])
+        }
         repositoryProjects = RepositoryProjectStore.remove(id: id, from: repositoryProjects)
         invalidateProviderRequests()
         repositorySummaryInputsGeneration += 1
@@ -4454,6 +4464,66 @@ public final class AppState {
         repositorySummaryInputsGeneration += 1
     }
 
+    private func discardRepositoryRead(_ item: RepositoryReadWindow.Key) {
+        switch item {
+        case let .detail(key):
+            repositoryDetailRunIDs[key] = nil
+            repositoryDetailTasks.removeValue(forKey: key)?.cancel()
+            repositoryDetailLoadingRoots.remove(key)
+            repositoryDetailReportsByRoot[key] = nil
+            repositoryDetailErrorsByRoot[key] = nil
+        case let .scorecard(key):
+            repositoryScorecardRunIDs[key] = nil
+            repositoryScorecardTasks.removeValue(forKey: key)?.cancel()
+            repositoryScorecardLoadingRoots.remove(key)
+            if repositoryScorecardReportsByRoot.removeValue(forKey: key) != nil {
+                repositorySummaryInputsGeneration += 1
+            }
+            repositoryScorecardErrorsByRoot[key] = nil
+        }
+    }
+
+    private func settleRepositoryRead(_ key: RepositoryReadWindow.Key, success: Bool) {
+        for evicted in repositoryReads.finish(key, success: success) { discardRepositoryRead(evicted) }
+    }
+
+    private func expireRepositoryReads() {
+        for item in repositoryReads.expired() {
+            if case let .detail(key) = item, repositoryDetailReportsByRoot[key] != nil {
+                repositoryDetailRevision &+= 1
+            }
+            discardRepositoryRead(item)
+        }
+    }
+
+    private func invalidateRepositoryReads(roots: Set<String>, allDetails: Bool = false) {
+        for item in repositoryReads.invalidate(roots: roots, allDetails: allDetails) {
+            if case .detail = item { repositoryDetailRevision &+= 1 }
+            discardRepositoryRead(item)
+        }
+    }
+
+    private func publishRepositoryInventoryChange(_ report: StorageHygieneReportModel, newScan: Bool) {
+        let tracked = repositoryReads.roots
+        if !tracked.isEmpty {
+            func identities(_ rows: [StorageRepositoryInventoryModel]) -> [String: [RepositoryReadWindow.Identity]] {
+                var index: [String: [RepositoryReadWindow.Identity]] = [:]
+                for row in rows where tracked.contains(row.repoRoot) {
+                    index[row.repoRoot, default: []].append(.init(
+                        fingerprint: row.inventoryFingerprint, head: row.gitHead,
+                        remote: row.gitRemoteOriginUrl, missing: row.notSeenInLatestScan
+                    ))
+                }
+                return index
+            }
+            let before = identities(storageHygieneReport?.repositoryInventory ?? [])
+            let after = identities(report.repositoryInventory)
+            let changed = tracked.filter { before[$0] != after[$0] || (newScan && after[$0] == nil) }
+            invalidateRepositoryReads(roots: changed, allDetails: newScan)
+        }
+        storageHygieneReport = report
+    }
+
     /// On-demand per-repo storage drill-down. instant_cached serves from the
     /// index; the endpoint can fall back to a real projection scan on a cold
     /// index, so this always runs detached with a loading state.
@@ -4462,11 +4532,11 @@ public final class AppState {
         mode: String = "instant_cached",
         force: Bool = false
     ) {
-        let key = repoRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         guard !key.isEmpty else { return }
-        if !force, repositoryDetailReportsByRoot[key] != nil || repositoryDetailLoadingRoots.contains(key) {
-            return
-        }
+        expireRepositoryReads()
+        if !force, repositoryReads.reusable(.detail(key), mode: mode) { return }
+        repositoryReads.begin(.detail(key), mode: mode)
 
         let runID = UUID().uuidString
         repositoryDetailTasks[key]?.cancel()
@@ -4508,10 +4578,12 @@ public final class AppState {
         repositoryDetailRunIDs[key] = nil
         repositoryDetailLoadingRoots.remove(key)
         repositoryDetailTasks[key] = nil
+        settleRepositoryRead(.detail(key), success: detail != nil)
         if let detail {
             repositoryDetailReportsByRoot[key] = detail
             repositoryDetailErrorsByRoot[key] = nil
         } else {
+            repositoryDetailReportsByRoot[key] = nil
             repositoryDetailErrorsByRoot[key] = errorMessage ?? "Repository detail unavailable."
         }
     }
@@ -4608,14 +4680,16 @@ public final class AppState {
         mode: String = "auto",
         refresh: Bool = false
     ) {
-        let key = repoRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         guard !key.isEmpty else { return }
 
         let requestedMode = Self.normalizedRepositoryScorecardMode(mode)
         let bridge = self.bridge
         let publisher = RepositoryScorecardMainActorPublisher(self)
 
-        let runID = beginRepositoryScorecardRun(key: key)
+        if !refresh, repositoryScorecardLoadingRoots.contains(key),
+           repositoryReads.reusable(.scorecard(key), mode: requestedMode) { return }
+        let runID = beginRepositoryScorecardRun(key: key, mode: requestedMode)
 
         repositoryScorecardTasks[key] = Task.detached(priority: .utility) { [bridge, publisher] in
             let result = bridge.scorecardJSON(
@@ -4637,8 +4711,11 @@ public final class AppState {
     @discardableResult
     func beginRepositoryScorecardRun(
         key: String,
-        runID: String = UUID().uuidString
+        runID: String = UUID().uuidString,
+        mode: String = "auto"
     ) -> String {
+        expireRepositoryReads()
+        repositoryReads.begin(.scorecard(key), mode: mode)
         repositoryScorecardTasks[key]?.cancel()
         repositoryScorecardRunIDs[key] = runID
         repositoryScorecardLoadingRoots.insert(key)
@@ -4678,6 +4755,7 @@ public final class AppState {
             result,
             as: RepositoryScorecardReportModel.self
         ) {
+            settleRepositoryRead(.scorecard(key), success: report.status == "ok")
             repositoryScorecardReportsByRoot[key] = report
             repositorySummaryInputsGeneration += 1
             repositoryScorecardErrorsByRoot[key] = nil
@@ -4716,6 +4794,10 @@ public final class AppState {
                 message = "Scorecard scan completed but its data could not be read (see diagnostics)."
             } else {
                 message = "Repository Scorecard scan returned no data."
+            }
+            settleRepositoryRead(.scorecard(key), success: false)
+            if repositoryScorecardReportsByRoot.removeValue(forKey: key) != nil {
+                repositorySummaryInputsGeneration += 1
             }
             repositoryScorecardErrorsByRoot[key] = message
             recordLocalDiagnosticsEvent(
@@ -4776,7 +4858,7 @@ public final class AppState {
 
     private func publishStorageHygieneCacheHit(_ cache: StorageHygieneReportCacheHit, scanPreview: Bool) {
         guard !Task.isCancelled else { return }
-        storageHygieneReport = cache.report
+        publishRepositoryInventoryChange(cache.report, newScan: true)
         // A preview may finish after a scan starts. Keep live job state intact.
         if !scanPreview {
             storageScanJob = nil
@@ -4919,7 +5001,8 @@ public final class AppState {
 
         if isPartialSignalRefresh {
             var replacements = Dictionary(
-                uniqueKeysWithValues: inventory.repositoryInventory.map { ($0.repoRoot, $0) }
+                inventory.repositoryInventory.lazy.map { ($0.repoRoot, $0) },
+                uniquingKeysWith: { first, _ in first }
             )
             report.repositoryInventory = report.repositoryInventory.map { repository in
                 replacements.removeValue(forKey: repository.repoRoot) ?? repository
@@ -4928,7 +5011,7 @@ public final class AppState {
             report.repositoryInventory.sort {
                 $0.repoName.localizedCaseInsensitiveCompare($1.repoName) == .orderedAscending
             }
-            storageHygieneReport = report
+            publishRepositoryInventoryChange(report, newScan: false)
             storageRootChangeMonitor.startWatching(roots: report.roots)
             storageHygieneError = nil
             repositoryInventoryRefreshState = nil
@@ -4956,7 +5039,7 @@ public final class AppState {
             report.repositoryInventoryRoots = inventory.repositoryInventoryRoots
             report.repositoryInventoryPartialRoots = inventory.repositoryInventoryPartialRoots
             report.repositoryInventoryCoverage = inventory.repositoryInventoryCoverage
-            storageHygieneReport = report
+            publishRepositoryInventoryChange(report, newScan: false)
         } else {
             recordLocalDiagnosticsEvent(
                 level: .warn,
@@ -5058,7 +5141,7 @@ public final class AppState {
             storageScanController.setActiveJobId(nil)
             let storagePublishStartedAt = CFAbsoluteTimeGetCurrent()
             previousStorageHygieneReport = storageHygieneReport
-            storageHygieneReport = report
+            publishRepositoryInventoryChange(report, newScan: true)
             if report.scanMode != "instant_cached" {
                 storageCleanupMovedPaths.removeAll()
             }
