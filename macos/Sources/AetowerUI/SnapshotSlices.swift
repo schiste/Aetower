@@ -1,6 +1,5 @@
 import AetowerBridge
 import Foundation
-import SwiftUI
 
 /// Rarely-changing agent context (Chau7 sessions, AI repo summaries, and
 /// resource cost rollups) grouped into one change-gated slice so its readers are
@@ -190,53 +189,5 @@ struct SnapshotHotSliceSignature: Equatable {
 
     private static func bytesBucket(_ bytes: UInt64, quantum: UInt64 = 1_024 * 1_024) -> UInt64 {
         bytes / max(1, quantum)
-    }
-}
-
-/// Marks a view as a consumer of the full SystemSnapshot decode. While at
-/// least one such view is on screen, AppState fetches the full snapshot every
-/// tick; otherwise the expensive FFI decode drops to the evaluator floor
-/// cadence. Attach to the outermost content of every view that reads
-/// entitiesState/timelineState/hostState-derived detail.
-private struct FullSnapshotDemandModifier: ViewModifier {
-    let state: AppState
-    let reason: String
-    let isDemanded: Bool
-    @State private var token: UUID?
-
-    func body(content: Content) -> some View {
-        content
-            .onAppear {
-                reconcileDemand(isDemanded)
-            }
-            .onChange(of: isDemanded) { _, newValue in
-                reconcileDemand(newValue)
-            }
-            .onDisappear {
-                reconcileDemand(false)
-            }
-    }
-
-    private func reconcileDemand(_ demanded: Bool) {
-        if demanded, token == nil {
-            token = state.beginFullSnapshotDemand(reason: reason)
-        } else if !demanded, let token {
-            state.endFullSnapshotDemand(token)
-            self.token = nil
-        }
-    }
-}
-
-extension View {
-    public func demandsFullSnapshot(from state: AppState, reason: String = "unspecified") -> some View {
-        demandsFullSnapshot(from: state, when: true, reason: reason)
-    }
-
-    public func demandsFullSnapshot(
-        from state: AppState,
-        when isDemanded: Bool,
-        reason: String = "unspecified"
-    ) -> some View {
-        modifier(FullSnapshotDemandModifier(state: state, reason: reason, isDemanded: isDemanded))
     }
 }
