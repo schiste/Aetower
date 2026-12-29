@@ -701,3 +701,27 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 - Rechecked the shell, diff, failure handling and the full suite of 371 Python tests (two platform skips). Rust and Swift regression evidence is above. PRs #170–179 contain the native batches. The remaining three batches cover documentation, loop review and deployment verification. No change to endpoints, response schemas or release content.
 
 - Final compatibility review added the missing-executable case. With an empty command search path, the first runner returned 1 for missing curl. It now exits with the shell's original 127 and reports the cause. The gate went red in 0.088 s then green in 0.082 s. All seven website cases passed together in 0.545 s and the suite ran 372 tests with two platform skips.
+
+## Wave 4 · #6 · Projections and payloads
+
+### A · SQLite storage and site
+
+- `rust/crates/aetower-mcp/src/reports/storage/ownership.rs:324` loads the previous ownership generation even on a forced rebuild, hydrating 31-column artifact rows and JSON in `state_store.rs:4715–4869`. `repo.rs:97–101` loads ineligible workspace rollups and full inventory cache values when only repository roots are used. High. Skip ineligible loads, project roots where possible and test unchanged boundaries.
+- `storage/state_store.rs:2477–2522,3177–3191` copies dirty paths into Rust for three scalar aggregates or a single Boolean. Medium. Use SQL aggregates and EXISTS with exact case-sensitive component matching, including overlapping roots and literal wildcards. Preserve sampled paths and transaction scope.
+- `storage/state_store.rs:6437–6500` loads the staged generation for growth within the publish transaction. Inspect rollback and corrupt-row invariants before removing any column. No raw SELECT wildcard found. Keep intentionally complete scan, ownership and export results where splitting the public response would change its contract.
+- `scripts/prepare-site-images.py` already caps compressed HTML and rejects executable scripts. `site/index.html` and `scripts/build-site-pages.py` emit static JSON-LD only. No GraphQL fragments, ORM entities, browser data store or SSR hydration. Retain the existing page budgets.
+
+- `state_store.rs:4225–4266` sorts and fetches full inventory records for three key-only consumers in `storage/report.rs:900–910`, `ownership.rs:300–303` and `repo.rs:95–96`. Use a scoped key projection. `storage/tests/mod.rs` deliberately corrupts the staged device column in the generation rollback test. Publication must decode and validate the **entire** row. Exclude that write-path load. `storage/projection.rs:138–143,219–230` debug reads a snapshot to report five fields. Prevent full hydration without changing snapshot validity rules if feasible.
+
+### #6 · A · Native clients
+
+- `AetowerUI/TimelineView.swift:265–268`, `AppState.swift:1064–1106` hydrate five minutes of system snapshots every 30 s to retain 25 non-live PIDs. High. Use bounded descending history pages only if cursor semantics preserve ties, PID filtering, timestamp semantics and failure visibility.
+- `ProcessActionController.swift:94,221–227`, `AppState.swift:5237` ask for 25 actions, panel shows five at `ProcessOperatorPanel.swift:939–940`. `AppState.swift:2761,5123` request six stacks for four slots, `:2816` eight self-memory regions for six slots. Medium. Verify summaries and public state before narrowing each.
+- `DiagnosticsView.swift:101,125–130,670–721` starts a vmmap query on initial Health display. Defer until Memory is visible, retain cached/manual refresh and summary fallback. `RepositoryGitHubProviderClient.swift:198` requests five workflow runs and embedded PRs for two slots at `RepositoryView.swift:470`. Check export and persistence contracts before reducing. Keep all PRs, checks and branch-matched deployments feeding aggregate state. Fleet snapshots and bridge ownership responses are wire contracts.
+
+- `aetower-diagnostics/src/lib.rs:438–461,647–664` reserves four times the unchecked query limit even for empty logs. `aetower-ffi/src/lib.rs:1017–1024,1471–1479,4958–4966` forwards a u32. High. Grow only as entries arrive, avoid cloning the whole event ring for one result and preserve ordering, filtering, tail selection and lock behavior.
+- `aetower-mcp/src/reports/history.rs:451–480,491–551` requests 256 snapshots even with one remaining. A requested 257 can become 512. Health and quality hold up to 20,224 full snapshots for three scalar fields. High. Enforce the caller's cap on the last page, preserve newest-first selection and project a compact point immediately. Test duplicate and regressing timestamps, short pages and request ceilings.
+
+### #6 · B–D · Scalar storage reads
+
+- The projection gate rejected both dirty-path scans in 0.265 s and rejects synthetic SQL wildcards. All three checks passed in 0.230 s. The summary now reads one count and two timestamps, the lease decision reads one Boolean, and the sample remains separately bounded. Twenty-two Rust tests passed including case sensitivity, literal wildcards, non-ASCII, empty and overlapping roots, a match after the old root cap and concurrent leases. Preserved transaction boundaries. A failed aggregate marks an unknown gap instead of presenting the index as clean.

@@ -2483,43 +2483,32 @@ impl StorageSizeIndex {
             return StorageDirtyPathSummary::default();
         };
         let mut records = self.load_dirty_path_records(roots, sample_limit);
-        let mut dirty_path_count = 0u64;
-        let mut oldest_dirty_millis = None::<u64>;
-        let mut latest_dirty_millis = None::<u64>;
-        let Ok(mut statement) = connection.prepare(
-            "SELECT path, first_seen_millis, last_seen_millis
-             FROM storage_dirty_path
-             WHERE status = 'dirty'",
-        ) else {
-            return StorageDirtyPathSummary::default();
-        };
-        if let Ok(rows) = statement.query_map([], |row| {
-            let path: String = row.get(0)?;
-            let first_seen_millis: i64 = row.get(1)?;
-            let last_seen_millis: i64 = row.get(2)?;
-            Ok((
-                path,
-                first_seen_millis.max(0) as u64,
-                last_seen_millis.max(0) as u64,
-            ))
-        }) {
-            for row in rows.flatten() {
-                if !roots.is_empty() && !roots.iter().any(|root| path_is_under_root(&row.0, root)) {
-                    continue;
-                }
-                dirty_path_count = dirty_path_count.saturating_add(1);
-                oldest_dirty_millis = Some(
-                    oldest_dirty_millis
-                        .map(|value| value.min(row.1))
-                        .unwrap_or(row.1),
-                );
-                latest_dirty_millis = Some(
-                    latest_dirty_millis
-                        .map(|value| value.max(row.2))
-                        .unwrap_or(row.2),
-                );
+        let totals = exact_roots_predicate(roots, "path").and_then(|(predicate, roots_json)| {
+            connection.query_row(
+                &format!(
+                    "SELECT COUNT(*), MIN(first_seen_millis), MAX(last_seen_millis)
+                     FROM storage_dirty_path WHERE status = 'dirty' AND {predicate}"
+                ),
+                [roots_json],
+                |row| {
+                    let millis = |index: usize| {
+                        row.get::<_, Option<i64>>(index)
+                            .map(|value| value.map(|v| v.max(0) as u64))
+                    };
+                    Ok((row.get::<_, i64>(0)? as u64, millis(1)?, millis(2)?))
+                },
+            )
+        });
+        let (dirty_path_count, oldest_dirty_millis, latest_dirty_millis) = match totals {
+            Ok(values) => values,
+            Err(error) => {
+                eprintln!("aetower-mcp: dirty path summary unavailable: {error}");
+                return StorageDirtyPathSummary {
+                    unknown_gap: true,
+                    ..Default::default()
+                };
             }
-        }
+        };
         let latest_event_id = [
             self.event_cursor(STORAGE_LEDGER_FSEVENTS_SOURCE),
             self.event_cursor(STORAGE_NATIVE_FSEVENTS_SOURCE),
@@ -3178,16 +3167,15 @@ impl StorageSizeIndex {
         connection: &Connection,
         roots: &[PathBuf],
     ) -> rusqlite::Result<bool> {
-        let mut statement =
-            connection.prepare("SELECT path FROM storage_dirty_path WHERE status = 'dirty'")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            if roots.is_empty() || roots.iter().any(|root| path_is_under_root(&path, root)) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let (predicate, roots_json) = exact_roots_predicate(roots, "path")?;
+        connection.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM storage_dirty_path
+                 WHERE status = 'dirty' AND {predicate})"
+            ),
+            [roots_json],
+            |row| row.get(0),
+        )
     }
 
     fn record_incremental_measurement_job_checked(
@@ -7225,6 +7213,29 @@ fn tolerate_duplicate_column(result: rusqlite::Result<usize>) -> rusqlite::Resul
         Err(error) if error.to_string().contains("duplicate column name") => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Bind all root names once, including lists beyond the UI root limit. Use
+/// binary comparisons as in path_is_under_root. The upper bound is the byte
+/// immediately following slash, so wildcard characters are always literal.
+fn exact_roots_predicate(
+    roots: &[PathBuf],
+    column: &'static str,
+) -> rusqlite::Result<(String, String)> {
+    let names = roots
+        .iter()
+        .map(|root| root.to_string_lossy())
+        .collect::<Vec<_>>();
+    let json = serde_json::to_string(&names)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let predicate = format!(
+        "(?1 = '[]' OR EXISTS (
+             WITH scope AS MATERIALIZED (SELECT value AS root FROM json_each(?1))
+             SELECT 1 FROM scope WHERE {column} = root COLLATE BINARY
+             OR ({column} COLLATE BINARY >= root || '/' AND {column} COLLATE BINARY < root || '0')
+         ))"
+    );
+    Ok((predicate, json))
 }
 
 /// Append the roots-scoping clause used across index queries: a column value
