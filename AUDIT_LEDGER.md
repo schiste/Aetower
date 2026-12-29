@@ -1389,3 +1389,9 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - PRIVACY.md:33, SECURITY.md:38 and AUDIT_STATUS.md:24 described open access or a pending protocol decision. Document the approved break, shared authority, local removal and all-device rotation. Keep the legacy warning for older builds.
 
 - Two disclosure checks failed before editing. All eight passed after review against the service name, negotiated cipher, Keychain behavior, view lifetime and control labels.
+
+### #11 Fleet v2 — public guidance
+
+- docs/download.md:62, docs/known-limitations.md:24, scripts/build-site-pages.py:155 and site/index.html:1150 described every reachable client as eligible. Distinguish older releases from paired v2. Retain the trusted-network warning and verify the site build.
+
+- The four-page text probe failed on the old homepage and now passes. All 647 applicable script tests passed, including the isolated 35-page build. Two Darwin-only checks await macOS. Reviewed version boundaries and links. No site deployment.
