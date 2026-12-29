@@ -9,6 +9,8 @@
 mod client;
 mod install;
 mod table;
+#[cfg(test)]
+mod tests;
 mod verbs;
 
 use std::io;
