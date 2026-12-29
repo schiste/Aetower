@@ -587,3 +587,25 @@ Baseline `1c75d56`. Read-only ownership review under `rust/crates/aetower-mcp/sr
 ### #2 · B–D · Reputation and backend verification
 
 `test_reputation_lifecycle.py` found a detached worker and missing stop in 0.126 s, rejected a synthetic violation in 0.142 s and passed in 0.116 s. One job per engine uses revocable credentials and never owns adapter state. Opt-out, stop and rekey invalidate queued publication. An already transmitted request may still complete under its existing timeout. Join occurs after releasing the adapter lock. Four offline race/error tests cover re-enable, rekey, stop, restart and panic. No live credentials used. The existing verdict cache's size and expiry remain for #15. All 261 other Rust tests and 307 Python cases (two macOS-only skips) completed without failures. GitHub macOS quality jobs for #99 and #101 later passed.
+
+### #2 · A · macOS process owners
+
+`macos/Sources/AetowerUI/BrowserTabAutomation.swift:61–86`, `StorageRuntimeStorage.swift:171–189`, `LocalMcpClientRegistration.swift:597–641` wait for termination before draining captured pipes. High risk of false timeouts, hung readers after inherited descriptors and abandoned children after a terminate signal. One internal capture helper should drain both streams concurrently, cap retained data, respect the operation deadline and close/reap on all paths. Preserve existing mappings for errors, statuses, arguments and whitespace. Explicit launches of Quick Look, Chrome and automation shortcuts intentionally outlive their caller and have no captured pipes.
+
+### #2 · A · macOS window and network owners
+
+- `AetowerApp/AetowerApp.swift:1062–72,1108,1172–1205,1227–29` shares a state across WindowGroup scenes. Each task permanently registers a captured termination observer. A cancelled delayed start can restart state after last close. A single scene closure stops all. High. Use one delegate termination hook and one keyed scene lease per window, cancelling pending startup and stopping only after last close. Preserve the independent MCP lifetime.
+- `AetowerUI/FleetView.swift:7,25–36` starts the service without view disappearance cleanup. `FleetService.swift:207–209,238–270` retains connections through their own callbacks and removes map entries without releasing all handlers. High. Stop on disappearance, ignore hidden toggles, clear handlers and close the exact connection on all outcomes. Existing timer, listener stop and inbound deadlines are already scoped.
+
+### #2 · A · AppState ownership
+
+`macos/Sources/AetowerUI/AppState.swift:928–942,1736–48,5706–46` retains self across perpetual waits. `:143–155,2516–2595` detached maintenance may outlive the owner and publish after cancellation. `:956–1018` omits persistence, storage paging and title tasks and some loading flags. `:1904–43,2119–26,2882–96,5843–5858` old completions can erase replacement tasks or publish obsolete data. `:916–17,1710–48` restarting cadence cancels configured scheduled scans. Use weak waits, complete stop cleanup, post-await cancellation checks before writes and preserve configured scan scheduling. High impact on restart and release.
+
+### #2 · A · Browser settings and filesystem callback
+
+- `SettingsView.swift:137–146,2090–2161,2242` delayed confirmation, launch and probe tasks outlive disable, reset and disappearance. `BrowserAttributionSetup.swift:204–214` retries after cancellation and can spin. High risk of stale configuration writes. Track operations, cancel before replacement and guard every publish. Propagate cancellation out of probes and polling delays.
+- `StorageRootChangeMonitor.swift:415–456` passes an unretained monitor pointer to queued callbacks, ignores start failure and relies on explicit stop. High use-after-release risk. Make the callback stateless and release streams on failed setup or teardown. Existing journal buffering, LagMonitor invalidation, OAuth dismissal and generation-fenced process probes have distinct ownership.
+
+### #2 · B–D · Window lifetimes
+
+The window gate found a discarded observer, cancellation-insensitive startup and unconditional stop in 0.147 s. Both checks passed in 0.073 s. The app delegate now owns shutdown and a package-scoped window set. Three Swift 6 tests cover duplicate appearances, first-window close, cadence changes, last-window stop, restart and termination during delay. Parsing, source reachability, quality and diff checks passed. MCP still stops on app termination. There is no new published export.

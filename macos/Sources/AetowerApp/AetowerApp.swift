@@ -2,7 +2,19 @@ import AetowerBridge
 import AetowerUI
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let windows = AppWindowLifetime()
+    weak var state: AppState?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if windows.terminate() {
+            state?.stop()
+        }
+        // The socket stays available with no monitor window until app exit.
+        state?.stopLocalMcpServer()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
     }
@@ -17,6 +29,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldRestoreApplicationState(_ app: NSApplication) -> Bool {
         false
+    }
+}
+
+private struct MonitorWindow: ViewModifier {
+    let delegate: AppDelegate
+    let state: AppState
+    let settings: SettingsStore
+    let prepare: @MainActor () -> Void
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                delegate.state = state
+                delegate.windows.appear(
+                    id,
+                    interval: settings.refreshIntervalSeconds,
+                    prepare: prepare,
+                    start: state.start(refreshInterval:)
+                )
+            }
+            .onChange(of: settings.refreshIntervalSeconds) { _, value in
+                delegate.windows.updateInterval(value, start: state.start(refreshInterval:))
+            }
+            .onDisappear {
+                if delegate.windows.disappear(id) {
+                    state.stop()
+                }
+            }
     }
 }
 
@@ -1169,7 +1210,7 @@ struct AetowerApp: App {
             .onOpenURL { url in
                 nav.handleURL(url)
             }
-            .task {
+            .modifier(MonitorWindow(delegate: appDelegate, state: state, settings: settings) {
                 menuBarExtraInserted = settings.showMenuBarExtra
                 refreshMenuBarTitle(force: true)
                 state.startLocalMcpServer(
@@ -1180,28 +1221,9 @@ struct AetowerApp: App {
                 state.applyRuntimeCollectionSettings(settings)
                 state.applyStoragePolicySettings(settings)
                 state.applyIntegrationSettings(settings)
-                // NSApplication.terminate exits before SwiftUI @State deinit,
-                // so rely on the will-terminate notification to tear down the
-                // MCP socket explicitly — otherwise the socket file lingers
-                // between runs and the next launch must rebind over a stale
-                // entry.
-                NotificationCenter.default.addObserver(
-                    forName: NSApplication.willTerminateNotification,
-                    object: nil,
-                    queue: .main
-                ) { _ in
-                    MainActor.assumeIsolated {
-                        state.stopLocalMcpServer()
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                state.start(refreshInterval: settings.refreshIntervalSeconds)
-            }
+            })
             .onChange(of: state.snapshotSequence) { _, _ in
                 refreshMenuBarTitle()
-            }
-            .onChange(of: settings.refreshIntervalSeconds) { _, newValue in
-                state.start(refreshInterval: newValue)
             }
             .onChange(of: settings.showMenuBarExtra) { _, newValue in
                 if menuBarExtraInserted != newValue {
@@ -1223,9 +1245,6 @@ struct AetowerApp: App {
             }
             .onChange(of: settings.localMcpOperatorActionsEnabled) { _, _ in
                 state.applyLocalMcpClientRegistrationSettings(settings)
-            }
-            .onDisappear {
-                state.stop()
             }
         }
         .commands {
