@@ -920,3 +920,12 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 - At `a19adc1`, `process_action.rs:57–59,125–145` captured the original priority before confirmation. Medium. A change while the dialog was open would give Undo an obsolete value. Read state after consent, check current visibility and keep that one sample for the report, verification and all retries. Preserve the earlier sample for preview only.
 
 - The stale-baseline rule failed in 0.089 s. The complete consent and native guards passed in 0.663 s. All 23 targeted process tests passed, including a simulated change from nice 3 to 6, visibility loss and refusal of expired approval. Apple-target strict Clippy and quality checks passed. Launch paths involving symlinks still need native validation.
+
+### Operator authorization · B–D · macOS
+
+- The gate failed 14 requirements in 0.144 s and rejected an inherited-actor fixture in 0.164 s. Reserve by PID before starting work. Separate serial utility workers perform preview, execution and history operations. Keep a submitted request reserved until it actually returns, suppress late updates after stop, clear cancelled preview indicators and schedule the snapshot pulse after settlement.
+- Nine isolated Swift 6 cases passed with a fake bridge, including an AppState refresh pulse delayed through a 500 ms simulated dialog. They include a deliberately held confirmation, overlapping snapshots of history, stale replies, failure followed by retry and undo using a new action ID. Reviewed the original JSON fields, cancellation and ownership. The Rust MCP rerun passed all 375 tests before the additional Undo regression test. Script checks ran 492 cases with two platform skips.
+
+### #2 follow-up · A · Git subprocesses
+
+- The delayed macOS run on [#163](https://github.com/schiste/Aetower/actions/runs/52437244818) returned 0 of 4,096 expected ignored paths at `aetower-mcp/src/reports/storage/repo.rs:2022`. That PR was replaced, but `reports/command.rs:69–106` still sleeps 2 ms on every stalled nonblocking exchange. High. Reproduce the 650 ms budget failure with constrained Unix socket buffers and replace the fixed sleep with deadline-bounded readiness waiting. Preserve full-duplex draining, existing timeout, reaping and output limits.
