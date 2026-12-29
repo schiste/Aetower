@@ -479,3 +479,39 @@ The five checks in `test_measurement_leases.py` found four hazards in 0.111 s an
 - Thirty targeted gate cases ran together in 0.279 s and the script suite ran 249 with two Darwin skips. Swift UI and test sources parsed. Apple-target strict Clippy and reachability passed. Clone review consolidated SQL settlement and the shared credential observation path. Rust fingerprints 263 → 262, Swift 53 → 53.
 
 Final combined Rust verification passed 302 of 302 MCP tests. Thirteen Swift provider cases with real client code and mock transports produced exactly one POST per provider from ten duplicate clicks, ignored a stale 403 and surfaced a current 403. No real credentials or remote mutations were used.
+
+## Wave 3 · #9 · A · Business-rule duplication and drift
+
+Baseline `70596c8`. Compared jscpd fragments at 60 tokens with call sites and domain tests, including non-identical predicates, summary filters, safety checks, authorizations, path boundaries and display units. Full Rust sources including tests show 262 fingerprints and 3.64% duplicated lines. Swift UI shows 53 and 1.00%. Current CI blocks added fingerprints and runs a 2% check on added lines. A passing diff alone does not establish a whole-source 2% grade.
+
+| Location | Concrete drift or maintenance risk | Target |
+| --- | --- | --- |
+| `storage/state_store.rs:6510–6554,6948–7000,1586–1626,6721`, `report.rs:1814–1849` | High. Two SQL aggregations both count 100 bytes of rebuildable/review as 200, can call system data safe and omit risky/risky entirely. | Approved one classification expression, protected category first, safe only when not truncated, then maybe, else review. Test disjoint sums and refresh existing materializations. |
+| `StorageView.swift:1884,1914,2248–2251,9742–9751,10205,10749`, `StorageReclaimPolicy.swift:434–451` | High. Direct action skips tier and hardlink conditions. A local copy omits cloud and protected-path exclusions. | Approved shared predicates for reviewed versus one-click actions with separate view-level file and privilege checks. No wider destructive eligibility. |
+| `storage/attribution.rs:287–361`, `cleanup.rs:179–220`, `mod.rs:322–334` | High. Duplicate writer-prefix code can collapse a root-only record to an empty prefix matching all absolute paths. | Share nonempty boundary and overlap rules, retaining directional versus symmetric checks and exact repository matching where required. |
+| `DiagnosticsView.swift:1349–1350,1626–1633`, `StorageHygieneModels.swift:3` | High. File-size formatting can overflow signed conversion or abs on the minimum signed integer. | Clamp byte counts and use unsigned magnitude, keeping file and binary units separate. |
+| `AIAgentsView.swift:116,1417`, `TimelineView.swift:400–412` | Medium. Repeated elapsed-time thresholds can diverge. | Share event-age policy and preserve distinct older-date presentation. Leave calendar ages, seconds and 90-second scorecard cutoffs separate. |
+
+### #9 · A · Additional policy and SQL candidates
+
+- High confidence. `storage/state_store.rs:886–1074,1094–1282` repeats 27 non-metadata table and index declarations, with different existence guards. Frontier reviewed one idempotent install after the existing version check and selective invalidation. Retain all additive migrations and the version constant.
+- `tools/repository.rs:47`, `tools/storage.rs:60,146,324,333` repeat JSON parsing with different error codes and common options. Approved one parser in `tools/mod.rs` with caller-specific codes, storage augmentation before a single envelope, and shared scan options only where defaults match. Descriptor visibility remains authoritative.
+- `reports/process/memory.rs:10–16`, `sampling.rs:20–26,88–98,179–184`, `process_tree.rs:11–15` repeatedly resolve an entity. Wakeup can mix display data from one snapshot with PIDs and time from another. Use a single borrowed resolver and profile inputs from the same observation. Preserve distinct missing-PID errors and limits.
+- `MainListView.swift:1551`, `ProcessActionController.swift:128–180`, `ProcessOperatorPanel.swift:1049–1086` differ on preflight validation. A partial quick preview can look successful. Check the same action, PID, ID, dry run, complete and stable identity set in both paths. Preserve the independent backend checks at `reports/process/process_action.rs:110–136,368–429,1044–1107`. Tests use simulated operations only.
+- Exclude `aetower-history/src/lib.rs:700` and other independent before/after test oracles. Keep SDK and wire declarations stable. Incidental visual wrappers and unrelated queries with genuinely different predicates are not domain duplicates.
+
+### #9 · A · API and source boundaries
+
+- `ProjectsView.swift:861–895`, `RepositoryView.swift:4734–4753` share a substring host match. An unrelated remote containing github.com in a path or suffix can be misclassified. High confidence. Use the reviewed exact host rule for normalized keys, URLs and SCP syntax. Preserve explicit project links and the existing owner and repository format.
+- `StorageView.swift:9263,9471,9482`, `RepositoryView.swift:3912`, `RepositorySummaryModel.swift:528–531` repeat signed conversions with possible overflow. Preserve the source precedence and clamp at representation boundaries.
+- Authored production baseline measured separately with jscpd 5.5.0 excluding Rust test files and test modules. Rust alone 1,966 duplicated lines (2.59%), mixed native production 2,683 (1.82%). Full native with Rust tests 4,375 (2.54%). Target strict 2% for **each** authored production language, and retain all current new-clone comparisons including test code. Vendor-generated bindings and independent test oracles are outside production policy.
+
+### #9 · A · Rust core
+
+- `aetower-core/src/engine.rs:1232–1270,1335–1373,1454–1492` repeats diagnostics fields. Medium drift risk. Approved shared collector field builder retaining three-decimal precision, order and distinct queue, top-entity and MCP details.
+- `aetower-core/src/adapters.rs:668–684,721–737,897,964,1039,1103,1299,3904,3955,4012` repeats context defaults and Chau7 session metadata. Medium risk. Use a single empty adapter context with explicit real data overrides and a shared optional session projection. Preserve detached status and association semantics.
+- `aetower-core/src/bench.rs:76,128` repeats host construction. Keep warm-up and measured intervals distinct. Share only identical fields, preserving zero defaults and avoiding new clone costs. Approved with the above core design.
+
+### #9 · B–D · Indexed storage classifications
+
+`test_storage_reclaim_policy.py` found six repeated protected-data clauses in 0.097 s. Seven fixture classes now share one disjoint SQL expression, passing in 0.110 s. Both materialized totals use this expression. The internal generation changes so previous cumulative estimates cannot hide the correction. Retain the original capture time when repairing derived summaries. Only stale derived snapshots are invalidated. Six focused Rust tests including migration, strict Apple-target Clippy and quality checks passed. There is no change to live cleanup eligibility or returned keys.
