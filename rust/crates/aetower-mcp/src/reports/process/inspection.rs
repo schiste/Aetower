@@ -374,17 +374,16 @@ pub(crate) fn value_is_secret(key: &str, value: &str) -> bool {
 /// error we translate into a friendly message.
 #[cfg(target_os = "macos")]
 fn procargs_environment(pid: libc::pid_t) -> Result<Vec<(String, String)>, String> {
-    const CTL_KERN: libc::c_int = 1;
-    const KERN_ARGMAX: libc::c_int = 8;
-    const KERN_PROCARGS2: libc::c_int = 49;
-
     let mut argmax: libc::c_int = 0;
-    let mut argmax_size = std::mem::size_of::<libc::c_int>();
-    let mut argmax_mib = [CTL_KERN, KERN_ARGMAX];
+    let mut argmax_size = std::mem::size_of_val(&argmax);
+    let mut argmax_mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
     let argmax_len = argmax_mib
         .len()
         .try_into()
         .map_err(|_| "Invalid ARGMAX MIB length")?;
+    // SAFETY: The MIB count matches the two live c_int entries. KERN_ARGMAX
+    // writes a c_int to the separate, aligned argmax slot with its exact byte
+    // size in argmax_size. Null newp and zero newlen request a read only.
     let argmax_rc = unsafe {
         libc::sysctl(
             argmax_mib.as_mut_ptr(),
@@ -395,17 +394,20 @@ fn procargs_environment(pid: libc::pid_t) -> Result<Vec<(String, String)>, Strin
             0,
         )
     };
-    if argmax_rc != 0 || argmax <= 0 {
+    if argmax_rc != 0 || argmax_size != std::mem::size_of_val(&argmax) || argmax <= 0 {
         return Err("Could not determine the process argument buffer size.".to_owned());
     }
 
     let mut buffer = vec![0u8; argmax as usize];
     let mut buffer_size = buffer.len();
-    let mut mib = [CTL_KERN, KERN_PROCARGS2, pid];
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mib_len = mib
         .len()
         .try_into()
         .map_err(|_| "Invalid PROCARGS2 MIB length")?;
+    // SAFETY: The three-word MIB includes the validated native PID. The
+    // kernel may write up to buffer.len() bytes and update the separate
+    // size_t. Both stay exclusively writable for this synchronous read.
     let rc = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -422,8 +424,10 @@ fn procargs_environment(pid: libc::pid_t) -> Result<Vec<(String, String)>, Strin
                 .to_owned(),
         );
     }
-    buffer.truncate(buffer_size);
-    Ok(parse_procargs2(&buffer))
+    let payload = buffer
+        .get(..buffer_size)
+        .ok_or("Invalid PROCARGS2 buffer length")?;
+    Ok(parse_procargs2(payload))
 }
 
 #[cfg(not(target_os = "macos"))]

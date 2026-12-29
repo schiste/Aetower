@@ -262,6 +262,8 @@ fn process_exists_native(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
+    // SAFETY: Both arguments are passed by value. Signal zero asks the
+    // kernel to check existence and permission without delivering a signal.
     let result = unsafe { libc::kill(pid, 0) };
     if result == 0 {
         return true;
@@ -288,6 +290,9 @@ pub(crate) fn process_nice_value(pid: u32) -> Option<i32> {
 #[cfg(target_os = "macos")]
 fn process_nice_value_native(pid: u32) -> Option<i32> {
     let pid = pid as libc::id_t;
+    // SAFETY: Darwin's __error returns this thread's writable errno slot.
+    // Clear and read it on the same thread around the scalar getpriority
+    // call to distinguish an actual error from a valid nice value of -1.
     unsafe {
         *libc::__error() = 0;
         let value = libc::getpriority(libc::PRIO_PROCESS, pid);
