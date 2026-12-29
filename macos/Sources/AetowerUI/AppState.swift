@@ -87,33 +87,6 @@ private enum NotificationCategory: String {
     }
 }
 
-private struct StorageBacklogDrainDecision: Sendable {
-    let shouldDrain: Bool
-    let reason: String
-    let retryDelayNanos: UInt64
-}
-
-enum StorageEstimateConfidence: String, Sendable {
-    case verified
-    case partial
-    case estimated
-    case stale
-    case refreshing
-    case needsFullScan
-}
-
-struct StorageEstimateStatus: Sendable {
-    let confidence: StorageEstimateConfidence
-    let title: String
-    let detail: String
-
-    static let verified = StorageEstimateStatus(
-        confidence: .verified,
-        title: "Verified",
-        detail: "Latest storage totals come from a completed scan."
-    )
-}
-
 struct RepositoryInventoryRefreshState: Equatable, Sendable {
     enum Phase: String, Sendable {
         case checkingFingerprints
@@ -2224,12 +2197,8 @@ public final class AppState {
         }
     }
 
-    private static let storageEstimateQuietMillis: UInt64 = 45_000
     private static let storageSituationLiveRefreshIntervalNanos: UInt64 = 10_000_000_000
     private static let storageSituationMaintenanceInitialDelayNanos: UInt64 = 5_000_000_000
-    private static let storageSituationBacklogNormalRetryNanos: UInt64 = 30_000_000_000
-    private static let storageSituationBacklogSlowRetryNanos: UInt64 = 75_000_000_000
-    private static let storageSituationBacklogPressureRetryNanos: UInt64 = 120_000_000_000
     private static let storageSituationMaintenanceIdleNanos: UInt64 = 45_000_000_000
     private static let storageBacklogDecisionDiagnosticCooldownMillis: UInt64 = 120_000
     private static let storageVolumeCapacityRefreshInterval: TimeInterval = 5
@@ -2243,67 +2212,39 @@ public final class AppState {
         updateStorageEstimateStatus(report: report)
     }
 
-    private func updateStorageEstimateStatus(report: StorageHygieneReportModel? = nil) {
-        if let job = storageScanJob, job.isActive {
-            // Both journal reads synchronously flush pending filesystem events.
-            _ = StorageRootChangeJournal.summary()
-            _ = StorageRootChangeJournal.lastChangeMillis()
-            storageEstimateStatus = StorageEstimateStatus(
-                confidence: .refreshing,
-                title: "Refreshing",
-                detail: "\(job.progress.phase) · \(job.progress.currentPathHint ?? "checking changed storage paths")"
-            )
-            return
-        }
-
-        let currentReport = report ?? storageHygieneReport
-        let summary = StorageRootChangeJournal.summary(sampleLimit: 3)
-        let partialReport = currentReport?.isPartialResult == true
-
-        guard summary.hasChanges, let lastChange = summary.lastChangeMillis else {
-            storageEstimateStatus = StorageEstimateStatus(
-                confidence: partialReport ? .partial : .verified,
-                title: partialReport ? "Partial" : "Verified",
-                detail: partialReport
-                    ? storagePartialEstimateDetail(currentReport)
-                    : "Latest storage totals come from a completed scan."
-            )
-            return
-        }
-
-        if let currentReport, lastChange <= currentReport.capturedAtMillis {
-            storageEstimateStatus = StorageEstimateStatus(
-                confidence: partialReport ? .partial : .verified,
-                title: partialReport ? "Partial" : "Verified",
-                detail: partialReport
-                    ? storagePartialEstimateDetail(currentReport)
-                    : "Latest storage totals include the recorded filesystem changes."
-            )
-            return
-        }
-
-        let nowMillis = UInt64(Date().timeIntervalSince1970 * 1000)
-        let isQuiet = nowMillis >= lastChange + Self.storageEstimateQuietMillis
-        storageEstimateStatus = StorageEstimateStatus(
-            confidence: isQuiet ? .estimated : .stale,
-            title: isQuiet ? "Refresh Ready" : "Watching",
-            detail: isQuiet
-                ? "\(summary.dirtyPathCount) changed paths are ready for a bounded changed-only refresh."
-                : "\(summary.dirtyPathCount) changed paths recorded; waiting for filesystem activity to quiet."
+    private var storageActivity: StorageEstimatePolicy.Activity {
+        StorageEstimatePolicy.Activity(
+            progress: storageScanJob.flatMap { $0.isActive ? $0.progress : nil },
+            loading: storageHygieneIsLoading,
+            verifying: storageHygieneIsVerifyingCache
         )
     }
 
-    private func storagePartialEstimateDetail(_ report: StorageHygieneReportModel?) -> String {
-        guard let report else {
-            return "Latest storage totals are incomplete; rerun when the machine is idle."
+    private func storageEstimateActivity() -> StorageEstimatePolicy.Activity {
+        let activity = storageActivity
+        if activity.progress != nil {
+            // Both journal reads synchronously flush pending filesystem events.
+            _ = StorageRootChangeJournal.summary()
+            _ = StorageRootChangeJournal.lastChangeMillis()
         }
-        if !report.cacheStatus.message.isEmpty {
-            return report.cacheStatus.message
+        return activity
+    }
+
+    private func updateStorageEstimateStatus(report: StorageHygieneReportModel? = nil) {
+        if let progress = storageEstimateActivity().progress {
+            storageEstimateStatus = StorageEstimatePolicy.refreshing(progress)
+            return
         }
-        if report.scanMode == "forensic_partial" || report.scanMode == "forensic_verified" {
-            return "Forensic scan is partial; at least one cap or budget stopped full verification."
-        }
-        return "Latest storage totals are incomplete; rerun when the machine is idle."
+        let current = report ?? storageHygieneReport
+        let summary = StorageRootChangeJournal.summary(sampleLimit: 3)
+        storageEstimateStatus = StorageEstimatePolicy.report(
+            current.map {
+                .init(capturedAtMillis: $0.capturedAtMillis, partial: $0.isPartialResult,
+                      scanMode: $0.scanMode, cacheMessage: $0.cacheStatus.message)
+            },
+            changes: summary,
+            nowMillis: UInt64(Date().timeIntervalSince1970 * 1000)
+        )
     }
 
     private func loadStorageSituationForDisplay(
@@ -2494,69 +2435,18 @@ public final class AppState {
     }
 
     fileprivate func storageBacklogDrainDecision() -> StorageBacklogDrainDecision {
-        let normalDelay = Self.storageSituationBacklogNormalRetryNanos
-        let slowDelay = Self.storageSituationBacklogSlowRetryNanos
-        let pressureDelay = Self.storageSituationBacklogPressureRetryNanos
-
-        if snapshot.sequence == 0 || snapshot.capturedAtMillis == 0 {
-            return makeStorageBacklogDrainDecision(
-                shouldDrain: false,
-                reason: "snapshot-warming-up",
-                retryDelayNanos: normalDelay
-            )
-        }
-        if storageScanJob?.isActive == true || storageHygieneIsLoading || storageHygieneIsVerifyingCache {
-            return makeStorageBacklogDrainDecision(
-                shouldDrain: false,
-                reason: "storage-scan-active",
-                retryDelayNanos: slowDelay
-            )
-        }
-        if runtimeLagMetrics.selfCpuPercent >= 35 {
-            return makeStorageBacklogDrainDecision(
-                shouldDrain: false,
-                reason: "self-cpu",
-                retryDelayNanos: pressureDelay
-            )
-        }
-
         let host = snapshot.host
-
-        if host.thermalState == .serious || host.thermalState == .critical {
-            return makeStorageBacklogDrainDecision(
-                shouldDrain: false,
-                reason: "thermal-pressure",
-                retryDelayNanos: pressureDelay
+        return StorageEstimatePolicy.drain(
+            activity: storageActivity,
+            host: .init(
+                sequence: snapshot.sequence,
+                capturedAtMillis: snapshot.capturedAtMillis,
+                selfCpuPercent: runtimeLagMetrics.selfCpuPercent,
+                cpuPercent: host.cpuPercent,
+                thermalState: host.thermalState,
+                onBattery: host.onBattery,
+                lowPowerMode: host.lowPowerMode
             )
-        }
-        if host.cpuPercent >= 85 {
-            return makeStorageBacklogDrainDecision(
-                shouldDrain: false,
-                reason: "host-cpu",
-                retryDelayNanos: slowDelay
-            )
-        }
-
-        let shouldSlowDown = host.thermalState == .fair
-            || host.onBattery
-            || host.lowPowerMode
-
-        return makeStorageBacklogDrainDecision(
-            shouldDrain: true,
-            reason: shouldSlowDown ? "host-elevated" : "normal",
-            retryDelayNanos: shouldSlowDown ? slowDelay : normalDelay
-        )
-    }
-
-    private func makeStorageBacklogDrainDecision(
-        shouldDrain: Bool,
-        reason: String,
-        retryDelayNanos: UInt64
-    ) -> StorageBacklogDrainDecision {
-        return StorageBacklogDrainDecision(
-            shouldDrain: shouldDrain,
-            reason: reason,
-            retryDelayNanos: retryDelayNanos
         )
     }
 
@@ -2692,53 +2582,14 @@ public final class AppState {
     }
 
     private func updateStorageEstimateStatus(situation: StorageSituationModel) {
-        if storageScanJob?.isActive == true {
-            updateStorageEstimateStatus()
-            return
+        if let status = StorageEstimatePolicy.situation(
+            activity: storageEstimateActivity(),
+            hasCachedFacts: situation.hasCachedFacts,
+            cache: situation.cacheStatus,
+            dirtyPathCount: situation.dirtyPaths.dirtyPathCount
+        ) {
+            storageEstimateStatus = status
         }
-        if storageHygieneIsLoading || storageHygieneIsVerifyingCache { return }
-
-        let dirtyPathCount = Self.clampedDirtyPathCount(situation.dirtyPaths.dirtyPathCount)
-        if !situation.hasCachedFacts {
-            storageEstimateStatus = StorageEstimateStatus(
-                confidence: .needsFullScan,
-                title: "Scan Needed",
-                detail: "No cached storage situation is available. Run a scan to build one."
-            )
-            return
-        }
-
-        if situation.cacheStatus.partial {
-            storageEstimateStatus = StorageEstimateStatus(
-                confidence: .partial,
-                title: "Partial",
-                detail: situation.cacheStatus.message.isEmpty
-                    ? "Loaded partial storage index facts without scanning."
-                    : situation.cacheStatus.message
-            )
-            return
-        }
-
-        if situation.cacheStatus.stale || dirtyPathCount > 0 {
-            storageEstimateStatus = StorageEstimateStatus(
-                confidence: .stale,
-                title: "Stale",
-                detail: dirtyPathCount > 0
-                    ? "\(dirtyPathCount) changed paths are queued for incremental refresh."
-                    : situation.cacheStatus.message
-            )
-            return
-        }
-
-        storageEstimateStatus = StorageEstimateStatus(
-            confidence: .estimated,
-            title: "Cached",
-            detail: "Loaded last known storage situation without scanning."
-        )
-    }
-
-    private static func clampedDirtyPathCount(_ count: UInt64) -> Int {
-        count > UInt64(Int.max) ? Int.max : Int(count)
     }
 
     /// Drop cached on-demand reports whose entity/pid has left the live
