@@ -1459,10 +1459,10 @@ public final class AppState {
             level: .warn,
             subsystem: .ui,
             eventType: "agent-budget-breach",
-            message: "AI agent \(entity.displayName) exceeded its budget.",
+            message: "An AI agent exceeded its budget.",
             entityId: entity.entityId,
             fields: [
-                DiagnosticsField(key: "rule", value: rule.name),
+                DiagnosticsField(key: "rule", value: rule.id.uuidString),
                 DiagnosticsField(key: "metric", value: metric.rawValue),
                 DiagnosticsField(key: "rate", value: budgetRateLabel(metric: metric, rate: rate)),
                 DiagnosticsField(
@@ -1582,24 +1582,26 @@ public final class AppState {
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", value]
         }
-        var launchError: String?
+        let launchErrorCode: Int?
         do {
             try process.run()
+            launchErrorCode = nil
         } catch {
-            launchError = error.localizedDescription
+            launchErrorCode = (error as NSError).code
         }
+        // Keep identifiers and outcome, never the command, shortcut name or event title.
         recordLocalDiagnosticsEvent(
-            level: launchError == nil ? .info : .warn,
+            level: launchErrorCode == nil ? .info : .warn,
             subsystem: .ui,
             eventType: "automation-rule",
-            message: launchError.map { "Automation '\(rule.name)' failed to launch: \($0)" }
-                ?? "Automation '\(rule.name)' triggered \(rule.actionKind.label.lowercased()) for: \(event.title)",
+            message: launchErrorCode.map { "Automation failed to launch (code \($0))." }
+                ?? "Automation triggered \(rule.actionKind.label.lowercased()).",
             entityId: event.entityId,
             fields: [
-                DiagnosticsField(key: "rule", value: rule.name),
+                DiagnosticsField(key: "rule", value: rule.id.uuidString),
                 DiagnosticsField(key: "action_kind", value: rule.actionKind.rawValue),
-                DiagnosticsField(key: "action_value", value: value),
-                DiagnosticsField(key: "event", value: event.title),
+                DiagnosticsField(key: "action_value", value: "<redacted>"),
+                DiagnosticsField(key: "event", value: timelineCategoryKey(event.category)),
             ]
         )
     }
@@ -6469,28 +6471,15 @@ public final class AppState {
             category: "diag.\(diagnosticsSubsystemCategory(event.subsystem))"
         )
         let fieldSummary = event.fields.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-        if event.sensitive {
-            switch event.level {
-            case .trace, .debug:
-                logger.debug("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .private)")
-            case .info:
-                logger.info("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .private)")
-            case .warn:
-                logger.warning("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .private)")
-            case .error:
-                logger.error("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .private)")
-            }
-        } else {
-            switch event.level {
-            case .trace, .debug:
-                logger.debug("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .public)")
-            case .info:
-                logger.info("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .public)")
-            case .warn:
-                logger.warning("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .public)")
-            case .error:
-                logger.error("\(event.eventType, privacy: .public) \(event.message, privacy: .public) \(fieldSummary, privacy: .public)")
-            }
+        switch event.level {
+        case .trace, .debug:
+            logger.debug("\(event.eventType, privacy: .public) \(event.message, privacy: .private) \(fieldSummary, privacy: .private)")
+        case .info:
+            logger.info("\(event.eventType, privacy: .public) \(event.message, privacy: .private) \(fieldSummary, privacy: .private)")
+        case .warn:
+            logger.warning("\(event.eventType, privacy: .public) \(event.message, privacy: .private) \(fieldSummary, privacy: .private)")
+        case .error:
+            logger.error("\(event.eventType, privacy: .public) \(event.message, privacy: .private) \(fieldSummary, privacy: .private)")
         }
     }
 

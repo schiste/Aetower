@@ -100,11 +100,7 @@ struct LocalMcpClientRegistrar {
     /// `aetower-mcp` helper so the helper proxies to the live app rather
     /// than running as an independent process.
     public static func defaultSocketPath() -> String {
-        if let override = ProcessInfo.processInfo.environment["AETOWER_MCP_SOCKET_PATH"],
-           !override.isEmpty {
-            return override
-        }
-        return NSHomeDirectory() + "/.aetower/mcp.sock"
+        RuntimeConfiguration.current.mcpSocketPath
     }
 
     static func inspectStatuses(fileManager: FileManager = .default) -> [LocalMcpClientRegistrationStatus] {
