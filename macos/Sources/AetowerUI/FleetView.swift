@@ -5,6 +5,7 @@ public struct FleetView: View {
     var state: AppState
     var settings: SettingsStore
     @State private var fleet = FleetService()
+    @State private var isVisible = false
 
     public init(state: AppState, settings: SettingsStore) {
         self.state = state
@@ -22,12 +23,18 @@ public struct FleetView: View {
             }
             Spacer()
         }
-        .task {
+        .onAppear {
+            isVisible = true
             if settings.fleetEnabled {
                 fleet.start(state: state)
             }
         }
+        .onDisappear {
+            isVisible = false
+            fleet.stop()
+        }
         .onChange(of: settings.fleetEnabled) { _, isEnabled in
+            guard isVisible else { return }
             if isEnabled {
                 fleet.start(state: state)
             } else {

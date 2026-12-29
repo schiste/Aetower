@@ -81,13 +81,9 @@ public final class FleetService {
         browser = nil
         pollTimer?.invalidate()
         pollTimer = nil
-        // Cancel every in-flight poll connection so they don't outlive
-        // the service and write to deallocated state.
-        for connection in activeConnections.values {
-            connection.stateUpdateHandler = nil
-            connection.cancel()
+        for (peerId, connection) in activeConnections {
+            finishPoll(connection, for: peerId)
         }
-        activeConnections.removeAll()
         peers.removeAll()
         discoveredEndpoints.removeAll()
     }
@@ -205,8 +201,9 @@ public final class FleetService {
 
         // Cancel connections for peers that disappeared.
         for id in discoveredEndpoints.keys where freshEndpoints[id] == nil {
-            activeConnections[id]?.cancel()
-            activeConnections.removeValue(forKey: id)
+            if let connection = activeConnections[id] {
+                finishPoll(connection, for: id)
+            }
         }
 
         discoveredEndpoints = freshEndpoints
@@ -226,50 +223,57 @@ public final class FleetService {
             guard let endpoint = discoveredEndpoints[peer.id] else { continue }
             let peerId = peer.id
 
-            // Cancel any in-flight connection from the previous tick.
-            // Nil out its stateUpdateHandler first so its .cancelled
-            // callback doesn't race with the new connection and remove
-            // the new entry from activeConnections.
             if let old = activeConnections[peerId] {
-                old.stateUpdateHandler = nil
-                old.cancel()
+                finishPoll(old, for: peerId)
             }
 
             let connection = NWConnection(to: endpoint, using: .tcp)
             activeConnections[peerId] = connection
-            connection.stateUpdateHandler = { [weak self] connState in
-                switch connState {
-                case .ready:
-                    let request = Data("GET / HTTP/1.0\r\nHost: local\r\n\r\n".utf8)
-                    connection.send(content: request, completion: .contentProcessed { _ in
-                        connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) { data, _, _, _ in
-                            Task { @MainActor in
-                                defer {
-                                    connection.stateUpdateHandler = nil
-                                    connection.cancel()
-                                }
-                                guard let self, self.activeConnections[peerId] === connection else { return }
-                                self.activeConnections.removeValue(forKey: peerId)
-                                guard let data, let body = Self.extractHTTPBody(data) else { return }
-                                self.applyRemoteSnapshot(body, forPeerId: peerId)
-                            }
-                        }
-                    })
-                case .failed, .cancelled:
-                    Task { @MainActor in
-                        // Only remove if this connection is still the
-                        // current one — a newer connection may have
-                        // already replaced it in the map.
-                        if self?.activeConnections[peerId] === connection {
-                            self?.activeConnections.removeValue(forKey: peerId)
-                        }
+            connection.stateUpdateHandler = { [weak self, weak connection] connState in
+                Task { @MainActor in
+                    guard let self, let connection, self.activeConnections[peerId] === connection else { return }
+                    switch connState {
+                    case .ready:
+                        self.requestSnapshot(on: connection, for: peerId)
+                    case .failed, .cancelled:
+                        self.finishPoll(connection, for: peerId)
+                    default:
+                        break
                     }
-                default:
-                    break
                 }
             }
             connection.start(queue: .main)
         }
+    }
+
+    private func requestSnapshot(on connection: NWConnection, for peerId: String) {
+        let request = Data("GET / HTTP/1.0\r\nHost: local\r\n\r\n".utf8)
+        connection.send(content: request, completion: .contentProcessed { [weak self, weak connection] error in
+            Task { @MainActor in
+                guard let self, let connection, self.activeConnections[peerId] === connection else { return }
+                guard error == nil else {
+                    self.finishPoll(connection, for: peerId)
+                    return
+                }
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) {
+                    [weak self, weak connection] data, _, _, error in
+                    Task { @MainActor in
+                        guard let connection else { return }
+                        self?.finishPoll(connection, for: peerId, response: error == nil ? data : nil)
+                    }
+                }
+            }
+        })
+    }
+
+    private func finishPoll(_ connection: NWConnection, for peerId: String, response: Data? = nil) {
+        // A queued callback from an earlier tick must leave its replacement alone.
+        guard activeConnections[peerId] === connection else { return }
+        activeConnections.removeValue(forKey: peerId)
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        guard let response, let body = Self.extractHTTPBody(response) else { return }
+        applyRemoteSnapshot(body, forPeerId: peerId)
     }
 
     // MARK: - Helpers
