@@ -801,6 +801,7 @@ impl Engine {
         if self.running.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.adapters.start_reputation_lookups();
         self.history_maintenance_cancel
             .store(false, Ordering::SeqCst);
 
@@ -1651,6 +1652,7 @@ impl Engine {
         {
             worker.thread().unpark();
         }
+        self.adapters.stop_reputation_lookups();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
