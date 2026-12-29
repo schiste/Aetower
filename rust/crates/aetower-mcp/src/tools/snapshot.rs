@@ -448,13 +448,13 @@ impl AetowerMcpServer {
             DEFAULT_RECENT_CHANGES_LIMIT,
         );
 
-        let history_snapshots = match load_history_snapshots(
+        let endpoints = match load_investigation_endpoints(
             &*self.data_source,
             window_start_millis,
             window_end_millis,
             DEFAULT_INVESTIGATION_HISTORY_LIMIT,
         ) {
-            Ok(snapshots) => snapshots,
+            Ok(endpoints) => endpoints,
             Err(error) => {
                 caveats.push(format!("Persisted history unavailable: {error}"));
                 Vec::new()
@@ -462,7 +462,7 @@ impl AetowerMcpServer {
         };
         let history_diff = investigation_history_diff(
             &snapshot,
-            &history_snapshots,
+            &endpoints,
             &entity_ids,
             args.findings_limit.max(1),
             &diagnostics,

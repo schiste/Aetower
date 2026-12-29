@@ -469,26 +469,43 @@ fn load_reboot_diagnostics(
     Ok(events)
 }
 
-pub(crate) fn load_history_snapshots(
+pub(crate) fn load_investigation_endpoints(
     data_source: &dyn AetowerMcpDataSource,
     start_millis: u64,
     end_millis: u64,
     max_snapshots: usize,
 ) -> Result<Vec<SystemSnapshot>, String> {
-    let mut snapshots = collect_history_pages(
+    let mut first: Option<SystemSnapshot> = None;
+    let mut last = None;
+    visit_history_pages(
         max_snapshots,
         |cursor, limit| data_source.load_history_page(start_millis, end_millis, cursor, limit),
-        std::convert::identity,
+        |snapshot| {
+            let Some(oldest) = first.as_mut() else {
+                first = Some(snapshot);
+                return;
+            };
+            if snapshot.captured_at_millis < oldest.captured_at_millis {
+                let previous = std::mem::replace(oldest, snapshot);
+                last.get_or_insert(previous);
+                return;
+            }
+            // Stable timestamp sorting followed by adjacent dedup keeps the first
+            // payload in the final run of equal (timestamp, sequence) pairs.
+            let newest = last.as_ref().unwrap_or(oldest);
+            if snapshot.captured_at_millis > newest.captured_at_millis
+                || (snapshot.captured_at_millis == newest.captured_at_millis
+                    && snapshot.sequence != newest.sequence)
+            {
+                last = Some(snapshot);
+            }
+        },
     )?;
-    snapshots.sort_by_key(|snapshot| snapshot.captured_at_millis);
-    snapshots.dedup_by(|left, right| {
-        left.captured_at_millis == right.captured_at_millis && left.sequence == right.sequence
-    });
-    Ok(snapshots)
+    Ok(first.into_iter().chain(last).collect())
 }
 
 pub(crate) struct HistoryQualityPoint {
-    captured_at_millis: u64,
+    pub(crate) captured_at_millis: u64,
     sequence: u64,
     boot_key: Option<String>,
 }
@@ -521,13 +538,22 @@ pub(crate) fn load_history_quality_points(
 
 fn collect_history_pages<T>(
     max_snapshots: usize,
-    mut load: impl FnMut(Option<u64>, u32) -> Result<Vec<SystemSnapshot>, String>,
+    load: impl FnMut(Option<u64>, u32) -> Result<Vec<SystemSnapshot>, String>,
     project: impl Fn(SystemSnapshot) -> T,
 ) -> Result<Vec<T>, String> {
-    let mut before_cursor = None;
     let mut rows = Vec::new();
-    while rows.len() < max_snapshots {
-        let page_limit = (max_snapshots - rows.len()).min(256) as u32;
+    visit_history_pages(max_snapshots, load, |snapshot| rows.push(project(snapshot)))?;
+    Ok(rows)
+}
+
+fn visit_history_pages(
+    mut remaining: usize,
+    mut load: impl FnMut(Option<u64>, u32) -> Result<Vec<SystemSnapshot>, String>,
+    mut visit: impl FnMut(SystemSnapshot),
+) -> Result<(), String> {
+    let mut before_cursor = None;
+    while remaining > 0 {
+        let page_limit = remaining.min(256) as u32;
         let page = load(before_cursor, page_limit)?;
         if page.is_empty() {
             break;
@@ -538,13 +564,16 @@ fn collect_history_pages<T>(
         }
         // Pages are chronological. If a source over-delivers, retain the newest rows.
         let excess = page.len().saturating_sub(page_limit as usize);
-        rows.extend(page.into_iter().skip(excess).map(&project));
+        for snapshot in page.into_iter().skip(excess) {
+            visit(snapshot);
+            remaining -= 1;
+        }
         let Some(next_before_cursor) = next_before_cursor else {
             break;
         };
         before_cursor = Some(next_before_cursor);
     }
-    Ok(rows)
+    Ok(())
 }
 
 pub(crate) fn older_page_cursor(snapshots: &[SystemSnapshot]) -> Option<u64> {
