@@ -20,6 +20,7 @@ AETOWER_RELEASE_ARCHIVE
 AETOWER_SIGN_IDENTITY
 AETOWER_SPARKLE_PUBLIC_ED_KEY
 AETOWER_STAPLE
+AETOWER_THIRD_PARTY_NOTICES_PATH
 AETOWER_VERSION
 AETOWER_ZIP_PATH
 "
@@ -268,6 +269,21 @@ if [ -n "$SPARKLE_PUBLIC_ED_KEY" ]; then
 fi
 
 python3 "$ROOT/scripts/relocate-macos-executable.py" "$BIN_DIR/Aetower"
+
+# Seal the same inventory and license texts that the release site publishes.
+NOTICES="${AETOWER_THIRD_PARTY_NOTICES_PATH:-$DIST_DIR/THIRD-PARTY-NOTICES.md}"
+BUNDLED_NOTICES="$PLIST_DIR/Resources/THIRD-PARTY-NOTICES.md"
+AETOWER_THIRD_PARTY_NOTICES_PATH="$NOTICES" sh "$ROOT/scripts/generate-third-party-notices.sh"
+if [ ! -s "$NOTICES" ] || ! grep -Fxq '# Third-Party Dependency Inventory' "$NOTICES" ||
+    ! grep -Fxq '## Upstream license texts' "$NOTICES"; then
+    echo "Missing or incomplete third-party notices." >&2
+    exit 1
+fi
+cp "$NOTICES" "$BUNDLED_NOTICES"
+if ! cmp -s "$NOTICES" "$BUNDLED_NOTICES"; then
+    echo "Bundled third-party notices differ from the release copy." >&2
+    exit 1
+fi
 
 sign_target "$FRAMEWORK_DIR/libaetower_ffi.dylib" plain
 sign_target "$HELPER_DIR/aetower-mcp" runtime
