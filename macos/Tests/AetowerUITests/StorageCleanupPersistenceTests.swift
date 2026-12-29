@@ -17,6 +17,36 @@ final class StorageCleanupPersistenceTests: XCTestCase {
         )
     }
 
+    func testRecentTailStopsAfterOneBlockAndCountsInvalidRecords() throws {
+        var data = Data(repeating: 0x20, count: 2_000_000)
+        data.append(0x0A)
+        data.append(try JSONEncoder().encode(event("older")))
+        data.append(Data("\ninvalid\n\n".utf8))
+        data.append(try JSONEncoder().encode(event("最新")))
+        var bytes = 0
+        let result = StorageCleanupAuditLog.recentRecords(limit: 2, end: UInt64(data.count)) { start, length in
+            bytes += length
+            return data.subdata(in: Int(start)..<(Int(start) + length))
+        }
+        XCTAssertEqual(result.map(\.id), ["最新"])
+        XCTAssertEqual(bytes, 16_384)
+    }
+
+    func testRecentTailJoinsUnicodeAcrossBlocksInReverseOrder() throws {
+        let longID = String(repeating: "🌊", count: 9_000)
+        var data = try JSONEncoder().encode(event("first"))
+        data.append(0x0A)
+        data.append(try JSONEncoder().encode(event(longID)))
+        data.append(0x0A)
+        let result = StorageCleanupAuditLog.recentRecords(limit: 40, end: UInt64(data.count)) { start, length in
+            data.subdata(in: Int(start)..<(Int(start) + length))
+        }
+        XCTAssertEqual(result.map(\.id), [longID, "first"])
+        XCTAssertThrowsError(try StorageCleanupAuditLog.recentRecords(limit: 1, end: 100) { _, _ in
+            throw CocoaError(.fileReadUnknown)
+        })
+    }
+
     func testAuditCreatesAndAppendsWithoutReplacingPreviousLines() throws {
         try withDirectory { directory in
             let url = directory.appendingPathComponent("support/audit.ndjson")
