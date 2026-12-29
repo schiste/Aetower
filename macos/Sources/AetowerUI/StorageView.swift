@@ -188,6 +188,7 @@ public struct StorageView: View {
     @State private var expandedSimilarityGroupKeys: Set<String> = []
     @State private var similarityTelemetryViewedGroupKeys: Set<String> = []
     @State private var similarityTelemetryViewedSurfaceKeys: Set<String> = []
+    @State private var inventoryReads = RuntimeInventoryReads<StorageRuntimeInventory>()
     @State private var runtimeStorageInventory: StorageRuntimeInventory?
     @State private var runtimeCleanupIsRunning = false
     @State private var runtimeCleanupResult: StorageRuntimeCleanupResult?
@@ -292,7 +293,10 @@ public struct StorageView: View {
             await refreshStorageCleanupAvailability(signature: storageCleanupSourceSignature)
         }
         .task(id: state.storageSituation?.capturedAtMillis) {
-            runtimeStorageInventory = await StorageRuntimeStorageService.probe()
+            guard !runtimeCleanupIsRunning,
+                  let inventory = await inventoryReads.read(using: StorageRuntimeStorageService.probe),
+                  !Task.isCancelled, !runtimeCleanupIsRunning else { return }
+            runtimeStorageInventory = inventory
         }
         .sheet(item: $candidateCommandPreviewBundle) { bundle in
             cleanupCommandPreviewSheet(bundle)
@@ -8264,13 +8268,18 @@ public struct StorageView: View {
 
     private func runRuntimeCleanup(scope: StorageRuntimeCleanupScope) {
         guard !runtimeCleanupIsRunning else { return }
+        inventoryReads.invalidate()
         runtimeCleanupIsRunning = true
         runtimeCleanupResult = nil
         Task { @MainActor in
             let result = await StorageRuntimeStorageService.clean(scope: scope)
             runtimeCleanupResult = result
+            if let verified = result.postCleanupInventory {
+                runtimeStorageInventory = verified
+            } else {
+                runtimeStorageInventory = await inventoryReads.read(using: StorageRuntimeStorageService.probe)
+            }
             runtimeCleanupIsRunning = false
-            runtimeStorageInventory = await StorageRuntimeStorageService.probe()
             state.loadStorageForDisplay()
             state.ensureStorageOwnership(roots: settings.repositoryRoots, force: true)
         }
