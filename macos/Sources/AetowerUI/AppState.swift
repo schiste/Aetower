@@ -4423,6 +4423,15 @@ public final class AppState {
         }
     }
 
+    func retryStorageItemsPage() {
+        // The visible page may precede the failed request. Only retry a
+        // failure for the current report, with the original paging inputs.
+        guard let pager = currentStorageItemsPager,
+              pager.errorMessage != nil,
+              let request = pager.request else { return }
+        pager.load(request)
+    }
+
     func loadStorageItemsPage(
         offset: Int,
         limit: Int = 100,

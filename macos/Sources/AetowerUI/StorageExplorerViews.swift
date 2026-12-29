@@ -113,12 +113,7 @@ struct StorageExplorerTable<Row: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Retry") {
-                state.loadStorageItemsPage(
-                    offset: state.storageItemsPage?.offset ?? 0,
-                    sortKey: state.storageItemsPageSortKey,
-                    sortDescending: state.storageItemsPageSortDescending,
-                    force: true
-                )
+                state.retryStorageItemsPage()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

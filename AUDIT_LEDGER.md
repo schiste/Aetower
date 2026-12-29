@@ -1302,3 +1302,14 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - Five negative controls failed as expected in 0.745 s. A query that wrote one line and failed still replaced the last notice. Custom icon changes, a new tag, dynamic release settings and missing tracked input all permitted cache reuse or storage before the fix.
 - Query and sort separately before moving the notice. Include the commit count, tag and external icon digest, bypass reuse for executable release settings and non-root invocations, and rebuild without caching if file enumeration or hashing fails. Checked for unintended changes to release defaults and failure statuses.
 - All 37 targeted cases, ShellCheck and working-tree checks passed. Offline regeneration matched the prior notice byte for byte (462,611 bytes, 226 registry packages, one Swift package and no unknown Rust licenses). No signing, network publishing or installer execution.
+
+## Integrated review · Storage Explorer retry
+
+### A · Wrong page after a failed navigation
+
+- `macos/Sources/AetowerUI/StorageExplorerViews.swift:115–121` reconstructs Retry from the last displayed offset and the default page limit. `StorageItemsPager.swift:94–105` intentionally keeps the previous page after a failure. High confidence. An unsuccessful navigation from offset 0 to 100 retries 0. Use the failed request with its original report stamp, roots, offset, limit and ordering. Drop stale requests if the report changed. Seven portable pager checks passed before the change.
+
+### B–D · Retry the original request
+
+- The button guard caught offset reconstruction in 0.150 s. Retry now uses the current report's failed request. A second click while loading is ignored. The pager still owns cancellation and coalescing.
+- All seven Swift fixture cases passed, including an AppState projection with the corrected method. The fixture retained offset 22 on failure and retried offset 100, limit 20 with a different sort, clearing the error only after the new page returned. Ten fast cases, Swift parsing, usage, reachability and diff checks passed. The fixture uses a stand-in bridge and does not render SwiftUI.

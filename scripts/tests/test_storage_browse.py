@@ -53,6 +53,16 @@ class StorageBrowseTests(unittest.TestCase):
         views = UI / "StorageExplorerViews.swift"
         check_explorer(views.read_text() if views.is_file() else "")
 
+    def test_retry_uses_the_failed_request(self):
+        view = compact((UI / "StorageExplorerViews.swift").read_text())
+        self.assertTrue('Button("Retry"){state.retryStorageItemsPage()}' in view,
+                      "Retry must use the failed request")
+        state = compact((UI / "AppState.swift").read_text())
+        retry = state.partition("funcretryStorageItemsPage(){")[2].partition("func")[0]
+        self.assertIn("letpager=currentStorageItemsPager", retry)
+        self.assertIn("letrequest=pager.request", retry)
+        self.assertIn("pager.load(request)", retry)
+
     def test_regressions(self):
         for sample in ("@State var searchText = \"\"", "if !browse.query.isEmpty {}", "$browse.searchText"):
             with self.assertRaisesRegex(AssertionError, "child views"):
