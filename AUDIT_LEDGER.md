@@ -9,7 +9,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 ## Wave 1 · Subtract first
 
 - [x] #4 Dead code, zombie exports and orphan artifacts — green · PRs #70–77
-- [x] #13 Bundle, dependency and supply-chain bloat — green · PRs #78–80 (local gates complete, macOS encoder check pending)
+- [x] #13 Bundle, dependency and supply-chain bloat — green · PRs #78–80 (combined macOS quality passed)
 
 ## Wave 2 · Harden trust and architectural boundaries
 
@@ -541,3 +541,45 @@ Baseline `70596c8`. Compared jscpd fragments at 60 tokens with call sites and do
 - The process check failed in 0.075 s, passed in 0.143 s. Panel and quick action now require matching preview identity, action and target coverage. The fake bridge recorded zero executions for mismatch and one for approval. The remote check rejected five host shortcuts in 0.127 s. Both views use exact host and owner matching. Thirteen link tests and 31 portable Swift policy tests passed.
 - The new 60-token, 2% jscpd gate rejected a 52.14% synthetic clone in 0.514 s and a 2.03% intermediate Rust tree. Final production Rust 1,144 lines (1.54%), Swift 680 (0.95%) in 0.828 s combined. The original full clone checks including test code remain enabled. Individual and combined changes added zero fingerprints. All Rust including tests still measures 2.90% (224 fingerprints), Swift UI 0.94% (51). This is a production budget with a full-tree regression check.
 - 314 MCP and 251 other Rust tests passed. 284 Python cases, two Darwin-only skips. Strict Apple-target Clippy (type checking with native link metadata), Swift 6 parsing, quality, reachability and contract gates passed. Diff review covered transactional installation, cancellation before mutation, publication order, stale identity checks, preserved wire shapes and typed failures. Native macOS build and integration checks remain with Actions.
+
+## Wave 4 · #2 · A · Rust report subprocesses
+
+Baseline `1c75d56`. Read-only ownership review under `rust/crates/aetower-mcp/src/reports`.
+
+- `repository_scorecard.rs:903–1014` polls two processes for exit before draining piped stdout/stderr. High risk of stalls and unbounded reads after exit with inherited descriptors. Use a single bounded, nonblocking I/O loop with a deadline, close on exit and reap on all errors.
+- `storage/repo.rs:1064,1158,1218,1349` repeats that order across four Git lookups. The last writes the entire ignore request synchronously before starting the timer, risking permanent deadlock on simultaneous backpressure. Use the same deadline for sending and receiving. Preserve budgets and distinct status and fallback behavior.
+- `process/resources.rs:166–223` stores potentially sensitive lsof output in a named file and discards cleanup failures on several exits. Capture without a visible file. Keep no-match handling and a deadline.
+
+### #2 · A · Native Rust resource owners
+
+- `aetower-collector/src/lib.rs:1326,1392,1403` retains Mach host send rights per sample and may skip processor buffer release on zero cores. High. Use scope-bound releases on every return.
+- `aetower-sensors/src/platform.rs:80–89,169–173` drops SMC connections but retains matched service handles. Release the service immediately after open on either outcome. Matching consumes its own dictionary.
+- `aetower-mcp/src/reports/storage/events.rs:350–390` leaks earlier CF strings on partial array initialization failures. Own individual acquisitions before any fallible operation. Keep array release ahead of its strings.
+- `aetower-mcp/src/transport.rs:139–151,215–300,728–738,806–831` relies on the socket pathname to wake accept. Unlink or replacement can hang teardown or remove a replacement. Bound waits and disconnect active peers. `aetower-ffi/src/lib.rs:1554–1585,2064` uses split slot locks during server swap. Serialize replacement.
+- `storage/incremental.rs:69–109` maintains a process-wide worker after the last server exits. Use lifecycle ownership, stop and join without disrupting live scans. Terminal report retention at `storage/jobs.rs:574–605` belongs to #15.
+
+### #2 · A · Remaining Rust lifetimes
+
+- `aetower-helper/src/main.rs:505–515` can abandon eslogger on a polling error. Reap on early errors. `aetower-bench/src/main.rs:50–60,148–155` can detach the benchmark collector on pre-connect failure. Bound accept and always join.
+- `aetower-core/src/adapters.rs:376–385,1271–1331` detaches the reputation task, retaining state and credentials across opt-out. Guard against obsolete jobs and stop. `aetower-reputation/src/lib.rs:46–63` can outgrow a metadata-only size check. Bound actual reads.
+- Reviewed the joined history and diagnostics writers, scoped refresh workers, owned kqueue and bounded Chau7 client. System markers have a generation fence and bounded child cleanup. Declarative handlers and test fixtures are excluded.
+
+### #2 · B–D · Report commands
+
+`test_report_commands.py` flagged six unmanaged subprocess and output paths in 0.082 s, clean in 0.081 s. One caller owns the child, closes input, drains both outputs with a 16 MiB ceiling per stream and reaps on errors or deadline expiry. No detached readers or named resource dump. Eighteen focused tests passed with local socket access, including 1 MiB in each direction and stalled/continuous writers. Strict Apple-target Clippy and quality checks passed. Verified nonzero lsof no-match handling and existing timeout text.
+
+### #2 · B–D · Native resources and Git
+
+- `test_native_lifecycle.py` rejected four leaks and a synthetic success-only SMC release (0.082 s). Five checks now pass in 0.109 s. Eleven collector tests and a focused FSEvents test passed, two manual benchmarks ignored. A local harness compiled the real acquisition and disposal bodies against mock platform symbols, validating order and counts in 17 cases including partial allocation, nulls and zero cores. Actual platform calls require macOS.
+- The Git lifecycle rule rejected four loops in 0.104 s and a synthetic call in 0.076 s. Three checks passed in 0.091 s. Six repository tests pass including 4,096 ignored paths (588,714 bytes). The same nonblocking runner handles all four commands. Git ignore timeout still returns an empty set. Other I/O errors now use the same local ignore fallback as launch errors because the shared runner surfaces I/O errors uniformly. Reviewed scan budgets, command arguments, release order, integer bounds and cloned paths. No new fingerprints in the first three batches.
+- Delayed CI update for Wave 1. GitHub macOS quality jobs for #78 and #80 passed, including the combined release-site build. #79's initial job was cancelled before it started and was requeued.
+
+### #2 · B–D · Rust commands and input lifetime
+
+- `test_tool_lifecycle.py` rejected three original failures and synthetic early returns in 0.112 s. Four checks passed in 0.119 s. Polling failure reaps the child before propagating its error. The collector uses scoped ownership, cancellation and a five-second absolute deadline, even when export fails before connect. Eight helper and three benchmark tests plus a 36-metric loopback export passed. Local error injection verified child termination, reaping and preservation of the poll error. eslogger itself requires macOS.
+- `test_reputation_reader.py` failed in 0.115 s and passed in 0.088 s. Open nonblocking, check the opened object and read at most the reported length plus one byte. Seven tests covered an unconnected FIFO, null device, growing and shrinking input and unchanged hash output. The only lockfile change adds a direct edge to the existing libc for the Unix flag.
+
+### #2 · B–D · Transport and listener lifetimes
+
+- The shutdown check found seven defects in 0.216 s and a synthetic pathname wake regression in 0.074 s. Two real teardown tests timed out. Both now pass, alongside five more transport and three FFI tests (including concurrent starts). A private wake channel interrupts poll, active streams disconnect before join and client slots are scoped. Normal stop/rebind preserves the new owner. Device/inode comparison and unlink are separate syscalls, so the socket directory still needs its existing private permissions.
+- The worker gate found both a static handle and a noninterruptible sleep in 0.152 s. Listener and worker checks now pass in 0.093 s. A lease is acquired at first connection, shared by live listeners and released after clients stop. The last owner signals, unparks and joins. The service test verifies single-worker execution and three restart cycles. Existing durable job fencing and graceful completion of a claimed job remain in force. Reviewed drop order, unblocking peer writes, failure handling and publication. All 325 MCP tests, Apple-target Clippy and combined clone checks passed.

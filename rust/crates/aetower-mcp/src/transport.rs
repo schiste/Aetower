@@ -318,6 +318,10 @@ pub fn start_local_socket_server(
         .spawn(move || {
             let _bound = bound;
             let approval_store = Arc::new(ProcessActionApprovalStore::default());
+            // Start lazily on the first connection. Keep a lease through client
+            // shutdown so a disconnected client cannot cancel another scan.
+            #[cfg(not(test))]
+            let mut _storage_worker = None;
             let mut clients = ClientThreads::default();
             while thread_running.load(Ordering::SeqCst) {
                 let stream = match accept_until_stopped(&listener, &stop) {
@@ -332,6 +336,12 @@ pub fn start_local_socket_server(
                     eprintln!("aetower-mcp socket: {MAX_MCP_CLIENTS}-client limit reached");
                     continue;
                 };
+                #[cfg(not(test))]
+                {
+                    // Acquire before replacing, also retrying a failed spawn.
+                    _storage_worker =
+                        Some(crate::reports::storage::start_storage_background_services());
+                }
                 let peer = Arc::new(stream);
                 let shutdown_peer = Arc::downgrade(&peer);
                 let running = Arc::clone(&thread_running);

@@ -66,29 +66,89 @@ pub(super) fn ensure_dirty_storage_subtree_measurement(
     storage_index.record_incremental_measurement_job(roots, &[], &result, now_millis);
 }
 
-#[cfg(not(test))]
-pub(crate) fn start_storage_background_services() {
-    static WORKER: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
-    let mut worker = lock_or_recover(&WORKER);
-    if let Some(handle) = worker.as_ref() {
-        if !handle.is_finished() {
-            return;
+use std::sync::atomic::AtomicBool;
+
+struct Worker {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+struct WorkerPool {
+    worker: Option<Worker>,
+    owners: usize,
+}
+
+impl WorkerPool {
+    const fn new() -> Self {
+        Self {
+            worker: None,
+            owners: 0,
         }
-        eprintln!("aetower-mcp: storage worker exited unexpectedly, restarting");
     }
-    match thread::Builder::new()
-        .name("aetower-storage-worker".to_owned())
-        .spawn(storage_background_worker_loop)
-    {
-        Ok(handle) => *worker = Some(handle),
-        Err(error) => eprintln!("aetower-mcp: storage worker spawn failed: {error}"),
+
+    fn join(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.stop.store(true, AtomicOrdering::Release);
+            worker.handle.thread().unpark();
+            if worker.handle.join().is_err() {
+                eprintln!("aetower-mcp: storage worker panicked");
+            }
+        }
     }
 }
 
+struct WorkerLease<'a>(&'a Mutex<WorkerPool>);
+
+impl Drop for WorkerLease<'_> {
+    fn drop(&mut self) {
+        // Only listeners lock the pool. Finish a claimed job before handing the
+        // worker to another listener, without opening a second claim window.
+        let mut pool = lock_or_recover(self.0);
+        pool.owners -= 1;
+        if pool.owners == 0 {
+            pool.join();
+        }
+    }
+}
+
+fn acquire_worker(
+    pool: &Mutex<WorkerPool>,
+    run: impl FnOnce(Arc<AtomicBool>) + Send + 'static,
+) -> WorkerLease<'_> {
+    let mut state = lock_or_recover(pool);
+    state.owners += 1;
+    if state
+        .worker
+        .as_ref()
+        .is_some_and(|worker| worker.handle.is_finished())
+    {
+        state.join();
+        eprintln!("aetower-mcp: storage worker exited unexpectedly, restarting");
+    }
+    if state.worker.is_none() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&stop);
+        match thread::Builder::new()
+            .name("aetower-storage-worker".to_owned())
+            .spawn(move || run(signal))
+        {
+            Ok(handle) => state.worker = Some(Worker { stop, handle }),
+            Err(error) => eprintln!("aetower-mcp: storage worker spawn failed: {error}"),
+        }
+    }
+    WorkerLease(pool)
+}
+
 #[cfg(not(test))]
-fn storage_background_worker_loop() {
+pub(crate) fn start_storage_background_services() -> impl Drop {
+    static POOL: Mutex<WorkerPool> = Mutex::new(WorkerPool::new());
+    acquire_worker(&POOL, storage_background_worker_loop)
+}
+
+#[cfg(not(test))]
+fn storage_background_worker_loop(stop: Arc<AtomicBool>) {
     let mut claim_failed = false;
-    loop {
+    while !stop.load(AtomicOrdering::Acquire) {
         let storage_index = StorageSizeIndex::open();
         let now_millis = storage_now_millis();
         let claim = storage_index
@@ -104,7 +164,8 @@ fn storage_background_worker_loop() {
                 );
             }
         } else {
-            thread::sleep(STORAGE_BACKGROUND_WORKER_POLL);
+            drop(storage_index);
+            thread::park_timeout(STORAGE_BACKGROUND_WORKER_POLL);
         }
     }
 }
@@ -361,4 +422,32 @@ pub(super) fn measure_dirty_storage_subtrees_once_with_policy(
         "incremental_dirty_subtree",
     );
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn listener_leases_share_stop_join_and_restart_the_worker() {
+        let pool = Mutex::new(WorkerPool::new());
+        for _ in 0..3 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let lease = acquire_worker(&pool, move |stop| {
+                tx.send("started").unwrap();
+                while !stop.load(AtomicOrdering::Acquire) {
+                    thread::park_timeout(Duration::from_secs(5));
+                }
+                tx.send("stopped").unwrap();
+            });
+            assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "started");
+            let other = acquire_worker(&pool, |_| panic!("duplicate worker"));
+            drop(lease);
+            assert!(rx.try_recv().is_err());
+            let before = Instant::now();
+            drop(other);
+            assert_eq!(rx.try_recv().unwrap(), "stopped");
+            assert!(before.elapsed() < Duration::from_secs(2));
+            assert!(lock_or_recover(&pool).worker.is_none());
+        }
+    }
 }
