@@ -7,8 +7,10 @@
 //! for restricting *which* binaries are hashed (the engine only looks up
 //! unsigned/ad-hoc binaries with active network connections).
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::time::Duration;
 
 use aetower_model::{BinaryReputation, ReputationVerdict};
@@ -42,25 +44,41 @@ pub enum ReputationOutcome {
 }
 
 /// Streaming SHA-256 of a file, returned as a lowercase hex string. Returns
-/// `None` if the file can't be opened/read or exceeds [`MAX_HASHED_FILE_BYTES`].
+/// `None` for special files, read errors, oversize files or length changes.
 pub fn hash_file(path: &str) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    if let Ok(metadata) = file.metadata()
-        && metadata.len() > MAX_HASHED_FILE_BYTES
-    {
+    let mut options = OpenOptions::new();
+    // A FIFO can block open itself. Validate the opened handle, not a path
+    // that could have been replaced between stat and open.
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    let file = options.read(true).open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
         return None;
     }
+    hash_reader(file, metadata.len())
+}
+
+fn hash_reader(reader: impl Read, size: u64) -> Option<String> {
     use sha2::{Digest, Sha256};
+    if size > MAX_HASHED_FILE_BYTES {
+        return None;
+    }
+    // One lookahead byte distinguishes EOF from a file growing under us.
+    let mut bounded = reader.take(size + 1);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; HASH_CHUNK_BYTES];
     loop {
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => hasher.update(&buffer[..read]),
-            Err(_) => return None,
+        let count = bounded.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
         }
+        if bounded.limit() == 0 {
+            return None;
+        }
+        hasher.update(&buffer[..count]);
     }
-    Some(hex_digest(&hasher.finalize()))
+    (bounded.limit() == 1).then(|| hex_digest(&hasher.finalize()))
 }
 
 /// Lowercase hex for a digest. sha2 0.11 returns `hybrid_array::Array`, which
@@ -217,6 +235,36 @@ impl RateLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_requires_the_stated_length_and_caps_growing_streams() {
+        let mut bytes = std::io::Cursor::new(b"abc-extra");
+        assert!(hash_reader(&mut bytes, 3).is_none());
+        assert_eq!(bytes.position(), 4);
+        assert!(hash_reader(&b"ab"[..], 3).is_none());
+        assert!(hash_reader(std::io::empty(), MAX_HASHED_FILE_BYTES + 1).is_none());
+        assert_eq!(
+            hash_reader(&b"abc"[..], 3).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hash_rejects_devices_and_fifos_without_waiting_for_a_writer() {
+        assert!(hash_file("/dev/null").is_none());
+        let fifo = std::env::temp_dir().join(format!("aetower-reputation-{}", std::process::id()));
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("create FIFO")
+                .success()
+        );
+        let digest = hash_file(fifo.to_str().expect("fixture path"));
+        std::fs::remove_file(fifo).expect("remove FIFO");
+        assert!(digest.is_none());
+    }
 
     #[test]
     fn verdict_priority() {
