@@ -1018,7 +1018,8 @@ mod platform {
         fn IOPSCopyPowerSourcesList(blob: CFTypeRef) -> CFArrayRef;
         fn IOPSGetPowerSourceDescription(blob: CFTypeRef, ps: CFTypeRef) -> CFDictionaryRef;
         fn IOPSGetProvidingPowerSourceType(snapshot: CFTypeRef) -> CFStringRef;
-        fn mach_host_self() -> u32;
+        fn mach_host_self() -> MachPort;
+        fn mach_port_deallocate(task: MachPort, name: MachPort) -> KernReturn;
         fn host_page_size(host: u32, page_size: *mut u32) -> i32;
         fn host_statistics64(
             host: u32,
@@ -1318,21 +1319,41 @@ mod platform {
         }
     }
 
+    /// Each mach_host_self call gives the caller one send right.
+    struct HostPort(MachPort);
+
+    impl HostPort {
+        fn acquire() -> Option<Self> {
+            match unsafe { mach_host_self() } {
+                0 => None,
+                port => Some(Self(port)),
+            }
+        }
+    }
+
+    impl Drop for HostPort {
+        fn drop(&mut self) {
+            unsafe {
+                mach_port_deallocate(mach_task_self_, self.0);
+            }
+        }
+    }
+
     /// Read one coherent VM counter sample. Keeping the cumulative counters
     /// from the same `host_statistics64` call avoids mixing slightly different
     /// instants when deriving traffic rates in the collector.
     pub fn memory_counters() -> Option<HostVmCounters> {
+        let host = HostPort::acquire()?;
         unsafe {
-            let host = mach_host_self();
             let mut page_size = 0u32;
-            if host_page_size(host, &mut page_size as *mut u32) != KERN_SUCCESS {
+            if host_page_size(host.0, &mut page_size as *mut u32) != KERN_SUCCESS {
                 return None;
             }
 
             let mut stats = VmStatistics64::default();
             let mut count = (mem::size_of::<VmStatistics64>() / mem::size_of::<i32>()) as u32;
             let result = host_statistics64(
-                host,
+                host.0,
                 HOST_VM_INFO64,
                 &mut stats as *mut VmStatistics64 as *mut i32,
                 &mut count as *mut u32,
@@ -1386,24 +1407,47 @@ mod platform {
         }
     }
 
+    struct ProcessorInfo {
+        data: *mut i32,
+        count: usize,
+    }
+
+    impl Drop for ProcessorInfo {
+        fn drop(&mut self) {
+            unsafe {
+                vm_deallocate(
+                    mach_task_self_,
+                    self.data as usize,
+                    self.count * mem::size_of::<i32>(),
+                );
+            }
+        }
+    }
+
     /// Read cumulative per-logical-core CPU ticks. Empty on failure.
     pub fn per_core_ticks() -> Vec<CoreTicks> {
+        let Some(host) = HostPort::acquire() else {
+            return Vec::new();
+        };
         unsafe {
-            let host = mach_host_self();
             let mut core_count: u32 = 0;
             let mut info: *mut i32 = ptr::null_mut();
             let mut info_count: u32 = 0;
             let result = host_processor_info(
-                host,
+                host.0,
                 PROCESSOR_CPU_LOAD_INFO,
                 &mut core_count,
                 &mut info,
                 &mut info_count,
             );
-            if result != KERN_SUCCESS || info.is_null() || core_count == 0 {
+            if result != KERN_SUCCESS || info.is_null() {
                 return Vec::new();
             }
-            let values = std::slice::from_raw_parts(info, info_count as usize);
+            let info = ProcessorInfo {
+                data: info,
+                count: info_count as usize,
+            };
+            let values = std::slice::from_raw_parts(info.data, info.count);
             let mut cores = Vec::with_capacity(core_count as usize);
             for core in 0..core_count as usize {
                 let base = core * CPU_STATE_MAX;
@@ -1417,11 +1461,6 @@ mod platform {
                     nice: values[base + CPU_STATE_NICE] as u32 as u64,
                 });
             }
-            vm_deallocate(
-                mach_task_self_,
-                info as usize,
-                (info_count as usize) * mem::size_of::<i32>(),
-            );
             cores
         }
     }

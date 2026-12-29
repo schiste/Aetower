@@ -350,7 +350,9 @@ mod native {
     impl Drop for CFPathArray {
         fn drop(&mut self) {
             unsafe {
-                CFRelease(self.array);
+                if !self.array.is_null() {
+                    CFRelease(self.array);
+                }
                 for string in &self.strings {
                     CFRelease(*string);
                 }
@@ -359,8 +361,11 @@ mod native {
     }
 
     fn create_cf_paths_array(roots: &[String]) -> Option<CFPathArray> {
-        let mut strings = Vec::with_capacity(roots.len());
-        let mut values = Vec::with_capacity(roots.len());
+        // With null array callbacks, we own each string through array teardown.
+        let mut paths = CFPathArray {
+            array: std::ptr::null(),
+            strings: Vec::with_capacity(roots.len()),
+        };
         for root in roots {
             let c_root = CString::new(root.as_str()).ok()?;
             let string = unsafe {
@@ -373,21 +378,20 @@ mod native {
             if string.is_null() {
                 return None;
             }
-            values.push(string.cast::<c_void>());
-            strings.push(string);
+            paths.strings.push(string);
         }
-        let array = unsafe {
+        paths.array = unsafe {
             CFArrayCreate(
                 std::ptr::null(),
-                values.as_ptr(),
-                values.len() as CFIndex,
+                paths.strings.as_ptr(),
+                paths.strings.len() as CFIndex,
                 std::ptr::null(),
             )
         };
-        if array.is_null() {
+        if paths.array.is_null() {
             return None;
         }
-        Some(CFPathArray { array, strings })
+        Some(paths)
     }
 }
 
