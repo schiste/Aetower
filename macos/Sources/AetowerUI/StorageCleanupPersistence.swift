@@ -51,17 +51,57 @@ enum StorageCleanupAuditLog {
     }
 
     static func loadRecent(limit: Int = 40) -> [StorageCleanupAuditEvent] {
-        guard let url = auditURL(createDirectory: false),
-              let text = try? String(contentsOf: url, encoding: .utf8)
-        else { return [] }
-        let decoder = JSONDecoder()
-        return text
-            .split(separator: "\n")
-            .suffix(limit)
-            .reversed()
-            .compactMap { line in
-                try? decoder.decode(StorageCleanupAuditEvent.self, from: Data(line.utf8))
+        guard limit > 0, let url = auditURL(createDirectory: false) else { return [] }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            return try recentRecords(limit: limit, end: handle.seekToEnd()) { offset, size in
+                try handle.seek(toOffset: offset)
+                guard let block = try handle.read(upToCount: size), block.count == size else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return block
             }
+        } catch let error as CocoaError where error.isMissingCleanupFile {
+            return []
+        } catch {
+            NSLog("Aetower could not read recent cleanup history (code %ld)", (error as NSError).code)
+            return []
+        }
+    }
+
+    /// Count nonempty records before decoding, as the original suffix did.
+    /// Keep a split UTF-8 scalar intact by assembling the bytes of a whole line.
+    static func recentRecords(
+        limit: Int, end: UInt64, read: (UInt64, Int) throws -> Data
+    ) rethrows -> [StorageCleanupAuditEvent] {
+        let decoder = JSONDecoder()
+        var records = [StorageCleanupAuditEvent]()
+        var remaining = limit
+        var position = end
+        var reversedLine = [UInt8]()
+        func finishLine() {
+            guard !reversedLine.isEmpty else { return }
+            remaining -= 1
+            if let event = try? decoder.decode(StorageCleanupAuditEvent.self, from: Data(reversedLine.reversed())) {
+                records.append(event)
+            }
+            reversedLine.removeAll(keepingCapacity: true)
+        }
+        while position > 0, remaining > 0 {
+            let length = min(position, 16_384)
+            position -= length
+            for byte in try read(position, Int(length)).reversed() {
+                if byte == 0x0A {
+                    finishLine()
+                    if remaining == 0 { return records }
+                } else {
+                    reversedLine.append(byte)
+                }
+            }
+        }
+        finishLine()
+        return records
     }
 
     private static func auditURL(createDirectory: Bool) -> URL? {
