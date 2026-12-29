@@ -21,7 +21,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 ## Wave 3 · Domain correctness and concurrency
 
 - [x] #1 Implicit state machines and lifecycle flags — red · planner reviewed, scoped checks passed
-- [ ] #7 Error swallowing and silent failures — green
+- [x] #7 Error swallowing and silent failures — green · scoped checks passed
 - [ ] #8 Races and concurrency hazards — red
 - [ ] #9 Duplicate business logic and semantic drift — red
 
@@ -418,3 +418,16 @@ The gate rejected the missing diagnostic and failed the offline contract test in
 
 - `test_worker_failures.py` found 17 unchecked queue operations in 0.109 s and passed in 0.127 s. Event batches and each compaction now have checked SQLite transactions. Polling precedes the transaction and memo invalidation follows commit. Seven injected SQLite aborts verified replay, child retention and redaction. Fifteen targeted and all 296 Linux MCP tests passed. Native events used injected batches.
 - `test_history_errors.py` rejected discarded migration and shutdown results in 0.120 s. Green in 0.073 s. Open checks the existing format column, takes an immediate write lock only for legacy stores and rechecks under that lock. Dropping a history store emits a fixed diagnostic on a failed final barrier and still shuts down. Reviewed failure propagation, existing column defaults and stale-read handling. Persistence tests went from 31 to 32 passing, including read-only failure and idempotent reopen. Apple-target strict Clippy and formatting passed.
+
+### #7 · B–D · Swift project, credential and Trash writes
+
+- `test_project_recovery.py` detected three discarded I/O results plus a missing save guard in 0.111 s. Green in 0.082 s. Eleven Swift tests passed with actual temporary files, including a failed backup rename and future versions. A missing file is a first launch. A failed open or backup disables saving for that session and warns on subsequent in-memory edits. Preserved v1 and legacy array reads.
+- `test_credential_failures.py` rejected deletion before replacement in 0.079 s and passed in 0.181 s. Eleven Swift tests used a Security substitute and an isolated credential store. Public wrappers remain compatible. The checked path writes metadata only after success, attempts rollback on partial updates and invalidates OAuth metadata if rollback also fails. Multiple Keychain items have no shared transaction.
+- `test_disconnect_failures.py` rejected three views in 0.154 s and passed in 0.190 s. Simulated Keychain errors, retry, replacement during a blocked revoke and remote rejection. Checked local deletion precedes revocation of the captured token. No live token or request.
+- `test_cleanup_persistence.py` found nine issues in 0.125 s. A synthetic replacement write failed in 0.109 s and three clean gates passed in 0.077 s. Six Swift 6 tests cover failed audit open, concurrent creation, damaged and duplicate records, retry and merge, and delayed removal against a replacement. Review preserved NDJSON and JSON formats and separates Finder outcomes from tracking errors. No Finder or live user files used.
+
+### #7 · D · Settings and combined verification
+
+The settings gate failed in 0.114 s and passed six cases in 0.175 s. The public reset and clear interfaces delegate to checked paths. Failed writes leave the draft pending and block test telemetry. Partial resets identify failed categories. Independent secret writes can still succeed in part. Thirty-two portable Swift cases passed using fake platform services and extracted view methods. The Linux Observation harness allowed unresolved shared-library symbols at link time. Native integration remains unverified.
+
+Together the 28 focused checks ran in 0.323 s. The script suite ran 230 tests with two Darwin skips. The remaining Rust workspace passed 246 tests. UI sources and tests parsed, graph and reachability passed, strict Apple-target Clippy passed, and the diff review found no new clone fingerprints. Backend fingerprints stayed at 263. Frontend fingerprints fell from 55 to 53. External response shapes, callback semantics, URLs and persisted fields were preserved.

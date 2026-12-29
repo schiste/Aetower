@@ -165,12 +165,10 @@ public struct StorageView: View {
     @State private var directTrashUndo: StorageDirectTrashUndo?
     @State private var directTrashUndoDismissTask: Task<Void, Never>?
     @State private var directTrashInFlightPaths: Set<String> = []
-    @State private var trashedItemURLsByOriginalPath = StorageTrackedTrashStore
-        .loadURLsByOriginalPath()
-    /// Bytes this session has moved into Finder Trash but not yet freed —
-    /// reclaim is a two-step operation (Trash, then empty) and the second
-    /// step must stay visible until it happens.
-    @State private var trashPendingBytes = StorageTrackedTrashStore.loadPendingBytes()
+    @State private var trackedTrash = StorageTrackedTrashStore()
+    @State private var trashTrackingFailure: StorageTrackedTrashStore.Failure?
+    @State private var cleanupAuditWarning: String?
+    @State private var trashPendingBytes: UInt64 = 0
     @State private var confirmEmptyTrash = false
     @State private var emptyTrashInFlight = false
     @State private var cleanupAuditEvents = StorageCleanupAuditLog.loadRecent()
@@ -204,6 +202,12 @@ public struct StorageView: View {
         VStack(spacing: AetowerDesign.Spacing.none) {
             storageTabToolBand
             Divider()
+            if let trashTrackingFailure {
+                warningBanner(trashTrackingFailure.message)
+            }
+            if let cleanupAuditWarning {
+                warningBanner(cleanupAuditWarning)
+            }
             HStack(spacing: AetowerDesign.Spacing.none) {
                 storageNavigationRail(report: state.storageHygieneReport)
                 Divider()
@@ -276,9 +280,9 @@ public struct StorageView: View {
             .animation(AetowerDesign.Motion.quick, value: directTrashUndo == nil)
         }
         .task {
-            refreshTrackedTrashState()
+            synchronizeTrackedTrash(pruneMissing: true)
             state.markStoragePathsMovedToTrash(
-                Array(trashedItemURLsByOriginalPath.keys),
+                Array(trackedTrash.urls.keys),
                 refresh: false
             )
             state.loadStorageForDisplay()
@@ -10142,18 +10146,13 @@ public struct StorageView: View {
 
         for (path, trashURL) in result.movedTrashURLs {
             guard let metadata = metadataByPath[path] else { continue }
-            trashedItemURLsByOriginalPath[path] = trashURL
-            StorageTrackedTrashStore.upsert(
+            trackedTrash.upsert(
                 originalPath: path,
                 trashURL: trashURL,
                 bytes: metadata.sizeBytes
             )
         }
-
-        trashPendingBytes = result.movedPaths.reduce(trashPendingBytes) { acc, path in
-            let (sum, overflow) = acc.addingReportingOverflow(metadataByPath[path]?.sizeBytes ?? 0)
-            return overflow ? UInt64.max : sum
-        }
+        synchronizeTrackedTrash()
 
         for path in metadataByPath.keys.sorted() {
             let metadata = metadataByPath[path]
@@ -10778,17 +10777,9 @@ public struct StorageView: View {
                     succeeded: outcome.trashURL != nil
                 )
                 cleanupBasket.removeAll { $0.path == path }
-                if outcome.trashURL != nil {
-                    let (sum, overflow) = trashPendingBytes.addingReportingOverflow(bytes)
-                    trashPendingBytes = overflow ? UInt64.max : sum
-                    trashedItemURLsByOriginalPath[path] = outcome.trashURL
-                    if let trashURL = outcome.trashURL {
-                        StorageTrackedTrashStore.upsert(
-                            originalPath: path,
-                            trashURL: trashURL,
-                            bytes: bytes
-                        )
-                    }
+                if let trashURL = outcome.trashURL {
+                    trackedTrash.upsert(originalPath: path, trashURL: trashURL, bytes: bytes)
+                    synchronizeTrackedTrash()
                     state.markStoragePathsMovedToTrash([path])
                 }
                 presentDirectTrashUndo(
@@ -10861,11 +10852,8 @@ public struct StorageView: View {
                     succeeded: succeeded
                 )
                 if succeeded {
-                    trashPendingBytes = trashPendingBytes >= undo.bytes
-                        ? trashPendingBytes - undo.bytes
-                        : 0
-                    trashedItemURLsByOriginalPath.removeValue(forKey: destination)
-                    StorageTrackedTrashStore.remove(originalPath: destination)
+                    trackedTrash.remove(originalPath: destination, trashURL: trashURL)
+                    synchronizeTrackedTrash()
                 }
                 dismissDirectTrashUndo()
             }
@@ -10873,7 +10861,7 @@ public struct StorageView: View {
     }
 
     private func openTrash() {
-        if let trashURL = trashedItemURLsByOriginalPath.values.first {
+        if let trashURL = trackedTrash.urls.values.first {
             NSWorkspace.shared.open(trashURL.deletingLastPathComponent())
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash"))
@@ -10881,32 +10869,38 @@ public struct StorageView: View {
     }
 
     private func requestEmptyTrashConfirmation() {
-        refreshTrackedTrashState()
-        guard !trashedItemURLsByOriginalPath.isEmpty else {
+        synchronizeTrackedTrash(pruneMissing: true)
+        guard trashTrackingFailure == nil else { return }
+        guard !trackedTrash.urls.isEmpty else {
             emptyTrash()
             return
         }
         appendCleanupAudit(
             action: "empty-trash-confirmation-requested",
             path: "Aetower tracked Trash",
-            detail: "User requested permanent deletion of \(trashedItemURLsByOriginalPath.count) Aetower-tracked Trash item(s).",
+            detail: "User requested permanent deletion of \(trackedTrash.urls.count) Aetower-tracked Trash item(s).",
             bytes: trashPendingBytes,
             succeeded: true
         )
         confirmEmptyTrash = true
     }
 
-    private func refreshTrackedTrashState() {
-        let snapshot = StorageTrackedTrashStore.reconcileExisting()
-        trashedItemURLsByOriginalPath = snapshot.urls
-        trashPendingBytes = snapshot.pendingBytes
+    private func synchronizeTrackedTrash(pruneMissing: Bool = false) {
+        // Keep the aggregate out of the render path, including after a failed save.
+        defer { trashPendingBytes = trackedTrash.pendingBytes }
+        do {
+            try trackedTrash.synchronize(pruneMissing: pruneMissing)
+            trashTrackingFailure = nil
+        } catch {
+            trashTrackingFailure = error
+        }
     }
 
     /// Permanently delete only the Trash items Aetower moved and still tracks.
     /// This avoids Finder's all-or-nothing "empty trash", avoids deleting the
     /// user's unrelated Trash contents, and works for per-volume Trash URLs.
     private func emptyTrash() {
-        let trashURLsByOriginalPath = trashedItemURLsByOriginalPath
+        let trashURLsByOriginalPath = trackedTrash.urls
         guard !trashURLsByOriginalPath.isEmpty else {
             appendCleanupAudit(
                 action: "failed-empty-trash",
@@ -10915,8 +10909,6 @@ public struct StorageView: View {
                 bytes: trashPendingBytes,
                 succeeded: false
             )
-            trashPendingBytes = 0
-            StorageTrackedTrashStore.clear()
             return
         }
         emptyTrashInFlight = true
@@ -10934,12 +10926,13 @@ public struct StorageView: View {
                     bytes: pending,
                     succeeded: succeeded
                 )
-                if outcome.failed == 0 {
-                    trashPendingBytes = 0
-                    trashedItemURLsByOriginalPath.removeAll()
-                    StorageTrackedTrashStore.clear()
+                if outcome.failed == 0 && outcome.missing == 0 {
+                    for (path, url) in trashURLsByOriginalPath {
+                        trackedTrash.remove(originalPath: path, trashURL: url)
+                    }
+                    synchronizeTrackedTrash()
                 } else if outcome.removed > 0 || outcome.missing > 0 {
-                    reconcileTrackedTrashAfterPartialEmpty()
+                    synchronizeTrackedTrash(pruneMissing: true)
                 }
             }
         }
@@ -10968,10 +10961,6 @@ public struct StorageView: View {
             parts.append("\(outcome.failed) failed (\(outcome.firstError ?? "in use or protected"))")
         }
         return parts.joined(separator: "; ") + "."
-    }
-
-    private func reconcileTrackedTrashAfterPartialEmpty() {
-        refreshTrackedTrashState()
     }
 
     private func uniquePaths(_ paths: [String]) -> [String] {
@@ -11063,17 +11052,13 @@ public struct StorageView: View {
         cleanupBasket.removeAll { resolved.contains($0.path) }
         state.markStoragePathsMovedToTrash(Array(resolved))
         for (path, trashURL) in result.movedTrashURLs {
-            trashedItemURLsByOriginalPath[path] = trashURL
-            StorageTrackedTrashStore.upsert(
+            trackedTrash.upsert(
                 originalPath: path,
                 trashURL: trashURL,
                 bytes: bytesByPath[path] ?? fallbackBytes
             )
         }
-        trashPendingBytes = result.movedPaths.reduce(trashPendingBytes) { acc, path in
-            let (sum, overflow) = acc.addingReportingOverflow(bytesByPath[path] ?? fallbackBytes)
-            return overflow ? UInt64.max : sum
-        }
+        synchronizeTrackedTrash()
 
         for path in request.targetPaths {
             let metadata = metadataByPath[path]
@@ -11118,6 +11103,9 @@ public struct StorageView: View {
             succeeded: succeeded
         )
         let auditPersisted = StorageCleanupAuditLog.append(event)
+        if !auditPersisted {
+            cleanupAuditWarning = "A cleanup event couldn’t be saved. Check free space and permissions for the Aetower support folder."
+        }
         state.recordStorageCleanupDiagnostics(
             action: action,
             path: path,
@@ -11129,7 +11117,10 @@ public struct StorageView: View {
             succeeded: succeeded,
             auditPersisted: auditPersisted
         )
-        cleanupAuditEvents = StorageCleanupAuditLog.loadRecent()
+        cleanupAuditEvents.insert(event, at: 0)
+        if cleanupAuditEvents.count > 40 {
+            cleanupAuditEvents.removeLast()
+        }
     }
 
     private nonisolated static func movePathsToTrash(
