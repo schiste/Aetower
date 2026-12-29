@@ -61,8 +61,23 @@ fn repro_roots(real_home: &str) -> Vec<String> {
 fn live_db_indexed_and_overview_timing() {
     let repro_home = std::env::var("AETOWER_REPRO_HOME").expect("set AETOWER_REPRO_HOME");
     let real_home = std::env::var("AETOWER_REPRO_ROOT_HOME").expect("set AETOWER_REPRO_ROOT_HOME");
-    // Redirect dirs::data_local_dir() to the fake home holding the DB copy.
-    unsafe { std::env::set_var("HOME", &repro_home) };
+    // Set HOME before the harness starts any threads, leaving the invoking
+    // test process and the other tests' directory lookups untouched.
+    assert!(!repro_home.is_empty() && repro_home != real_home);
+    if std::env::var("HOME").as_ref() != Ok(&repro_home) {
+        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--ignored",
+                "--exact",
+                "live_db_indexed_and_overview_timing",
+                "--nocapture",
+            ])
+            .env("HOME", &repro_home)
+            .status()
+            .expect("start isolated live database fixture");
+        assert!(status.success());
+        return;
+    }
     let roots = repro_roots(&real_home);
 
     for round in 1..=2 {

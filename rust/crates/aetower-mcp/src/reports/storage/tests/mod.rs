@@ -15,31 +15,46 @@ impl Drop for StorageIndexTestGuard {
     }
 }
 
-struct EnvVarTestGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
+// Scope the override to this test thread. Other tests may read the real
+// environment even while the storage index mutex is held.
+struct EventLedgerFixture(Option<PathBuf>);
 
-impl EnvVarTestGuard {
-    fn set(key: &'static str, value: &Path) -> Self {
-        let previous = std::env::var(key).ok();
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, previous }
+impl EventLedgerFixture {
+    fn install(path: &Path) -> Self {
+        Self(crate::config::TEST_EVENT_LEDGER.replace(Some(path.to_owned())))
     }
 }
 
-impl Drop for EnvVarTestGuard {
+impl Drop for EventLedgerFixture {
     fn drop(&mut self) {
-        unsafe {
-            if let Some(previous) = self.previous.take() {
-                std::env::set_var(self.key, previous);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
+        crate::config::TEST_EVENT_LEDGER.set(self.0.take());
     }
+}
+
+#[test]
+fn event_ledger_fixture_is_nested_and_thread_local() {
+    let before = crate::config::filesystem_event_ledger();
+    {
+        let _outer = EventLedgerFixture::install(Path::new("outer"));
+        {
+            let _inner = EventLedgerFixture::install(Path::new("inner"));
+            assert_eq!(
+                crate::config::filesystem_event_ledger(),
+                Some("inner".into())
+            );
+        }
+        assert_eq!(
+            crate::config::filesystem_event_ledger(),
+            Some("outer".into())
+        );
+        assert_eq!(
+            std::thread::spawn(crate::config::filesystem_event_ledger)
+                .join()
+                .ok(),
+            Some(before.clone())
+        );
+    }
+    assert_eq!(crate::config::filesystem_event_ledger(), before);
 }
 
 fn storage_index_test_guard() -> StorageIndexTestGuard {
@@ -8329,7 +8344,7 @@ fn storage_situation_ingests_fsevents_ledger_before_returning_snapshot() {
         ),
     )
     .expect("write event ledger");
-    let _env_guard = EnvVarTestGuard::set("AETOWER_STORAGE_FILESYSTEM_EVENT_LEDGER", &ledger);
+    let _fixture = EventLedgerFixture::install(&ledger);
 
     let situation = must_ok(
         storage_situation_json(vec![watched.display().to_string()], 4),
@@ -8412,7 +8427,7 @@ fn storage_situation_exposes_unknown_gap_recovery_plan() {
         ),
     )
     .expect("write event ledger");
-    let _env_guard = EnvVarTestGuard::set("AETOWER_STORAGE_FILESYSTEM_EVENT_LEDGER", &ledger);
+    let _fixture = EventLedgerFixture::install(&ledger);
 
     let situation = must_ok(
         storage_situation_json(vec![watched.display().to_string()], 4),

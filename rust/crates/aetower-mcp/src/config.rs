@@ -11,9 +11,18 @@ pub(crate) fn socket_override() -> Option<PathBuf> {
     env::var_os("AETOWER_MCP_SOCKET_PATH").and_then(configured_path)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_EVENT_LEDGER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 // Resolve each optional ledger on demand. A caller can change the diagnostic
 // input between scans, and the platform defaults remain additional sources.
 pub(crate) fn filesystem_event_ledger() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_EVENT_LEDGER.with_borrow(Clone::clone) {
+        return Some(path);
+    }
     configured_path(
         env::var("AETOWER_STORAGE_FILESYSTEM_EVENT_LEDGER")
             .ok()?

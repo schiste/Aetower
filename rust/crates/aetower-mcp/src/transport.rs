@@ -73,6 +73,8 @@ impl ProxyWaiter {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (stdin_open, idle_remaining);
+        // SAFETY: poll may modify the two initialized descriptors exclusively
+        // borrowed for this call. The count is exactly the array length.
         let result = unsafe {
             libc::poll(
                 fds.as_mut_ptr(),
@@ -229,12 +231,15 @@ fn probe_listener(path: &Path) -> std::io::Result<()> {
     {
         address.sun_len = size as u8;
     }
+    // SAFETY: No pointers are passed. A nonnegative return transfers a
+    // fresh Unix stream descriptor, checked before ownership is assumed.
     let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: the successful socket call returns a fresh, owned stream.
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    // SAFETY: stream owns the live descriptor. F_SETFD consumes one int flag.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -827,6 +832,7 @@ fn proxy_stdio_to_socket_polling(socket_path: impl AsRef<Path>) -> Result<(), St
 }
 
 fn current_parent_pid() -> libc::pid_t {
+    // SAFETY: getppid takes no arguments or buffers and needs no shared state.
     unsafe { libc::getppid() }
 }
 
@@ -883,6 +889,8 @@ impl<'a> McpSocketConnection<'a> {
     fn peer_hung_up(&self) -> bool {
         let fd = self.reader.get_ref().as_raw_fd();
         let mut byte = 0u8;
+        // SAFETY: The reader retains the socket and recv can write at most
+        // one byte into this exclusive local byte for the duration of the peek.
         let peeked = unsafe {
             libc::recv(
                 fd,
