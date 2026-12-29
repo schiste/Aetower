@@ -14,14 +14,14 @@ use std::{
     fs,
     io::{BufReader, Read, Write},
     net::Shutdown,
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd},
     os::unix::{
-        fs::{FileTypeExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -115,8 +115,8 @@ pub(crate) enum ReadMessageOutcome {
 
 pub struct LocalMcpServerHandle {
     running: Arc<AtomicBool>,
+    wake: Option<UnixStream>,
     join_handle: Option<thread::JoinHandle<()>>,
-    client_threads: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
     socket_path: PathBuf,
     stats: Arc<McpRuntimeStats>,
     operator_actions_enabled: bool,
@@ -139,16 +139,41 @@ impl LocalMcpServerHandle {
 impl Drop for LocalMcpServerHandle {
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.socket_path);
+        // EOF wakes poll even when the public socket has been moved or unlinked.
+        drop(self.wake.take());
         if let Some(join_handle) = self.join_handle.take() {
             let _ = join_handle.join();
         }
-        if let Ok(mut client_threads) = self.client_threads.lock() {
-            for join_handle in client_threads.drain(..) {
-                let _ = join_handle.join();
-            }
+    }
+}
+
+struct BoundSocketPath {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl BoundSocketPath {
+    fn new(path: &Path, metadata: &fs::Metadata) -> Self {
+        Self {
+            path: path.to_owned(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
         }
-        let _ = fs::remove_file(&self.socket_path);
+    }
+
+    fn is_current(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|entry| {
+            entry.file_type().is_socket() && entry.dev() == self.device && entry.ino() == self.inode
+        })
+    }
+}
+
+impl Drop for BoundSocketPath {
+    fn drop(&mut self) {
+        if self.is_current() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -182,7 +207,43 @@ pub(crate) fn publish_mcp_runtime_stats(
 }
 
 pub fn is_socket_listener_reachable(socket_path: impl AsRef<Path>) -> bool {
-    UnixStream::connect(socket_path.as_ref()).is_ok()
+    probe_listener(socket_path.as_ref()).is_ok()
+}
+
+// Server startup holds the FFI slot lock. A blocking connect to a full accept
+// queue would prevent stop from acquiring the same lock.
+fn probe_listener(path: &Path) -> std::io::Result<()> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    // SAFETY: sockaddr_un contains only integer fields. Zeroing also supplies
+    // the trailing NUL for the checked pathname.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    address.sun_family = libc::AF_UNIX as _;
+    for (out, byte) in address.sun_path.iter_mut().zip(bytes) {
+        *out = *byte as libc::c_char;
+    }
+    let size = std::mem::size_of_val(&address) as libc::socklen_t;
+    #[cfg(target_os = "macos")]
+    {
+        address.sun_len = size as u8;
+    }
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the successful socket call returns a fresh, owned stream.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    stream.set_nonblocking(true)?;
+    // SAFETY: the complete initialized address and stream live across connect.
+    if unsafe { libc::connect(fd, std::ptr::from_ref(&address).cast(), size) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn default_socket_path() -> PathBuf {
@@ -219,13 +280,23 @@ pub fn start_local_socket_server(
                 socket_path.display()
             ));
         }
-        fs::remove_file(&socket_path).map_err(|error| {
-            format!("remove stale MCP socket {}: {error}", socket_path.display())
-        })?;
+        // A live or busy socket belongs to another listener. Only a refused
+        // connection establishes staleness, and identity is checked again on drop.
+        if !matches!(probe_listener(&socket_path), Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+        {
+            return Err(format!("MCP socket is in use: {}", socket_path.display()));
+        }
+        drop(BoundSocketPath::new(&socket_path, &metadata));
     }
 
     let listener = UnixListener::bind(&socket_path)
         .map_err(|error| format!("bind MCP socket {}: {error}", socket_path.display()))?;
+    let metadata = fs::symlink_metadata(&socket_path)
+        .map_err(|error| format!("inspect bound MCP socket: {error}"))?;
+    if !metadata.file_type().is_socket() {
+        return Err("MCP socket was replaced during startup".to_owned());
+    }
+    let bound = BoundSocketPath::new(&socket_path, &metadata);
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(SOCKET_FILE_MODE)).map_err(
         |error| {
             format!(
@@ -234,110 +305,167 @@ pub fn start_local_socket_server(
             )
         },
     )?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("set MCP listener nonblocking: {error}"))?;
+    let (wake, stop) =
+        UnixStream::pair().map_err(|error| format!("create MCP shutdown socket: {error}"))?;
     let running = Arc::new(AtomicBool::new(true));
     let stats = Arc::new(McpRuntimeStats::default());
-    let approval_store = Arc::new(ProcessActionApprovalStore::default());
     let thread_running = Arc::clone(&running);
-    let thread_socket_path = socket_path.clone();
-    let client_threads: Arc<Mutex<Vec<thread::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
-    let thread_client_threads = Arc::clone(&client_threads);
     let thread_stats = Arc::clone(&stats);
-    let thread_approval_store = Arc::clone(&approval_store);
-    let join_handle = thread::spawn(move || {
-        while thread_running.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if !thread_running.load(Ordering::SeqCst) {
+    let join_handle = thread::Builder::new()
+        .spawn(move || {
+            let _bound = bound;
+            let approval_store = Arc::new(ProcessActionApprovalStore::default());
+            let mut clients = ClientThreads::default();
+            while thread_running.load(Ordering::SeqCst) {
+                let stream = match accept_until_stopped(&listener, &stop) {
+                    Ok(Some(stream)) if thread_running.load(Ordering::SeqCst) => stream,
+                    Ok(_) => break,
+                    Err(error) => {
+                        eprintln!("aetower-mcp socket: accept: {error}");
                         break;
                     }
-                    if !try_reserve_client_slot(&thread_stats) {
-                        eprintln!(
-                            "aetower-mcp socket: refusing client because the {}-client limit is reached",
-                            MAX_MCP_CLIENTS
-                        );
-                        drop(stream);
-                        continue;
+                };
+                let Some(slot) = ClientSlot::reserve(&thread_stats, &data_source) else {
+                    eprintln!("aetower-mcp socket: {MAX_MCP_CLIENTS}-client limit reached");
+                    continue;
+                };
+                let peer = Arc::new(stream);
+                let shutdown_peer = Arc::downgrade(&peer);
+                let running = Arc::clone(&thread_running);
+                let approvals = Arc::clone(&approval_store);
+                let worker = thread::Builder::new().spawn(move || {
+                    if let Err(err) = handle_connection(
+                        &peer,
+                        Arc::clone(&slot.source),
+                        running,
+                        Arc::clone(&slot.stats),
+                        operator_actions_enabled,
+                        approvals,
+                    ) {
+                        eprintln!("aetower-mcp socket: handle_connection: {err}");
                     }
-                    let source = Arc::clone(&data_source);
-                    let connection_running = Arc::clone(&thread_running);
-                    let connection_operator_actions_enabled = operator_actions_enabled;
-                    thread_stats
-                        .total_connections
-                        .fetch_add(1, Ordering::Relaxed);
-                    publish_mcp_runtime_stats(&source, &thread_stats);
-                    let stats = Arc::clone(&thread_stats);
-                    let approval_store = Arc::clone(&thread_approval_store);
-                    let join_handle = thread::spawn(move || {
-                        if let Err(err) = handle_connection(
-                            stream,
-                            Arc::clone(&source),
-                            connection_running,
-                            Arc::clone(&stats),
-                            connection_operator_actions_enabled,
-                            approval_store,
-                        ) {
-                            // Surface per-connection failures — handle_connection
-                            // returns Ok on clean peer close, so reaching here
-                            // means a real transport/framing fault the operator
-                            // should see instead of the server reporting healthy
-                            // while silently dropping every request.
-                            eprintln!("aetower-mcp socket: handle_connection: {err}");
-                        }
-                        stats.active_clients.fetch_sub(1, Ordering::Relaxed);
-                        publish_mcp_runtime_stats(&source, &stats);
-                    });
-                    if let Ok(mut handles) = thread_client_threads.lock() {
-                        reap_finished_client_threads(&mut handles);
-                        handles.push(join_handle);
-                    }
+                });
+                match worker {
+                    Ok(handle) => clients.track(shutdown_peer, handle),
+                    Err(error) => eprintln!("aetower-mcp socket: spawn client: {error}"),
                 }
-                Err(_) => break,
             }
-        }
-        if let Ok(mut handles) = thread_client_threads.lock() {
-            reap_finished_client_threads(&mut handles);
-        }
-        let _ = fs::remove_file(thread_socket_path);
-    });
+        })
+        .map_err(|error| format!("spawn MCP listener: {error}"))?;
 
     Ok(LocalMcpServerHandle {
         running,
+        wake: Some(wake),
         join_handle: Some(join_handle),
-        client_threads,
         socket_path,
         stats,
         operator_actions_enabled,
     })
 }
 
-fn try_reserve_client_slot(stats: &McpRuntimeStats) -> bool {
-    let mut current = stats.active_clients.load(Ordering::Relaxed);
+fn accept_until_stopped(
+    listener: &UnixListener,
+    stop: &UnixStream,
+) -> std::io::Result<Option<UnixStream>> {
+    let mut fds = [listener.as_raw_fd(), stop.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
     loop {
-        if current >= MAX_MCP_CLIENTS {
-            return false;
+        // SAFETY: both descriptors and this two-element array live across poll.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
         }
-        match stats.active_clients.compare_exchange_weak(
-            current,
-            current + 1,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return true,
-            Err(observed) => current = observed,
+        if fds[1].revents != 0 || fds[0].revents & libc::POLLIN == 0 {
+            return Ok(None);
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                // BSD may propagate the listener's nonblocking flag to peers.
+                stream.set_nonblocking(false)?;
+                return Ok(Some(stream));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
         }
     }
 }
 
-fn reap_finished_client_threads(handles: &mut Vec<thread::JoinHandle<()>>) {
-    let mut remaining = Vec::with_capacity(handles.len());
-    for handle in handles.drain(..) {
-        if handle.is_finished() {
+// Only the accept thread owns the registry. A weak reference lets the worker
+// close its descriptor immediately on exit, even if nobody else connects.
+#[derive(Default)]
+struct ClientThreads(Vec<(Weak<UnixStream>, thread::JoinHandle<()>)>);
+
+impl ClientThreads {
+    fn track(&mut self, peer: Weak<UnixStream>, handle: thread::JoinHandle<()>) {
+        for (_, handle) in self.0.extract_if(.., |(_, handle)| handle.is_finished()) {
             let _ = handle.join();
-        } else {
-            remaining.push(handle);
+        }
+        self.0.push((peer, handle));
+    }
+}
+
+impl Drop for ClientThreads {
+    fn drop(&mut self) {
+        for (peer, _) in &self.0 {
+            if let Some(stream) = peer.upgrade() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+        for (_, handle) in self.0.drain(..) {
+            let _ = handle.join();
         }
     }
-    *handles = remaining;
+}
+
+struct ClientSlot {
+    stats: Arc<McpRuntimeStats>,
+    source: Arc<dyn AetowerMcpDataSource>,
+}
+
+impl ClientSlot {
+    fn reserve(
+        stats: &Arc<McpRuntimeStats>,
+        source: &Arc<dyn AetowerMcpDataSource>,
+    ) -> Option<Self> {
+        stats
+            .active_clients
+            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
+                (count < MAX_MCP_CLIENTS).then_some(count + 1)
+            })
+            .ok()?;
+        let slot = Self {
+            stats: Arc::clone(stats),
+            source: Arc::clone(source),
+        };
+        stats.total_connections.fetch_add(1, Ordering::Relaxed);
+        publish_mcp_runtime_stats(source, stats);
+        Some(slot)
+    }
+}
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.stats.active_clients.fetch_sub(1, Ordering::Relaxed);
+        if !thread::panicking() {
+            publish_mcp_runtime_stats(&self.source, &self.stats);
+        }
+    }
 }
 
 pub fn proxy_stdio_to_socket(socket_path: impl AsRef<Path>) -> Result<(), String> {
@@ -371,6 +499,9 @@ fn request_once(
     stream
         .set_read_timeout(Some(CLIENT_REQUEST_TIMEOUT))
         .map_err(|error| format!("set MCP socket read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(CLIENT_REQUEST_TIMEOUT))
+        .map_err(|error| format!("set MCP socket write timeout: {error}"))?;
 
     let request = json!({
         "jsonrpc": "2.0",
@@ -703,12 +834,12 @@ pub(crate) fn is_graceful_peer_close(error: &std::io::Error) -> bool {
     )
 }
 
-pub(crate) struct McpSocketConnection {
-    reader: BufReader<UnixStream>,
+pub(crate) struct McpSocketConnection<'a> {
+    reader: BufReader<&'a UnixStream>,
 }
 
-impl McpSocketConnection {
-    pub(crate) fn new(stream: UnixStream) -> Self {
+impl<'a> McpSocketConnection<'a> {
+    pub(crate) fn new(stream: &'a UnixStream) -> Self {
         Self {
             reader: BufReader::new(stream),
         }
@@ -720,8 +851,7 @@ impl McpSocketConnection {
     ///
     /// On macOS, `SO_RCVTIMEO` is rejected with `EINVAL` once the remote end of
     /// an `AF_UNIX` stream has closed. That happens routinely for connect-then-
-    /// close peers — the accept-loop wakeup in `Drop`, `is_socket_listener_reachable`
-    /// probes, or a client that disconnects immediately — so a failure here is
+    /// close peers such as `is_socket_listener_reachable` probes, so a failure here is
     /// usually a benign closed connection, not a transport fault. We confirm the
     /// peer is gone with a non-blocking peek rather than trusting the errno, and
     /// only surface a real error if the socket is somehow still connected.
@@ -774,14 +904,14 @@ impl McpSocketConnection {
     }
 }
 
-impl Drop for McpSocketConnection {
+impl Drop for McpSocketConnection<'_> {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 
 pub(crate) fn handle_connection(
-    stream: UnixStream,
+    stream: &UnixStream,
     data_source: Arc<dyn AetowerMcpDataSource>,
     running: Arc<AtomicBool>,
     stats: Arc<McpRuntimeStats>,
@@ -790,8 +920,7 @@ pub(crate) fn handle_connection(
 ) -> Result<(), String> {
     let mut connection = McpSocketConnection::new(stream);
     if !connection.arm_read_timeout()? {
-        // Peer connected then closed before we could serve it (a reachability
-        // probe or the accept-loop wakeup). Nothing to do; close cleanly.
+        // A reachability probe may have already disconnected.
         return Ok(());
     }
     let server = AetowerMcpServer::new_with_stats_and_approval_store(
@@ -803,8 +932,9 @@ pub(crate) fn handle_connection(
     let mut framing = None;
     let mut last_activity = Instant::now();
 
-    loop {
+    while running.load(Ordering::SeqCst) {
         match connection.read_message(&mut framing)? {
+            _ if !running.load(Ordering::SeqCst) => break,
             ReadMessageOutcome::Message(message) => {
                 last_activity = Instant::now();
                 let response = server.handle_message(message);
@@ -823,15 +953,13 @@ pub(crate) fn handle_connection(
                 ));
             }
             ReadMessageOutcome::Timeout { partial: false }
-                if running.load(Ordering::SeqCst)
-                    && last_activity.elapsed() < PROXY_IDLE_TIMEOUT =>
+                if last_activity.elapsed() < PROXY_IDLE_TIMEOUT =>
             {
                 continue;
             }
             ReadMessageOutcome::Timeout { partial: false } => break,
         }
     }
-    connection.shutdown();
     Ok(())
 }
 
@@ -1032,6 +1160,126 @@ pub(crate) fn write_message(
         }
     }
     writer.flush().map_err(|error| format!("flush: {error}"))
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use crate::tests::FakeSource;
+
+    const DEADLINE: Duration = Duration::from_secs(2);
+
+    fn start(name: &str) -> (PathBuf, LocalMcpServerHandle) {
+        let dir = std::env::temp_dir().join(format!("mcp-{name}-{}", std::process::id()));
+        let path = dir.join("s");
+        let server = start_local_socket_server(Arc::new(FakeSource), &path, false).unwrap();
+        (path, server)
+    }
+
+    fn stop(server: LocalMcpServerHandle) {
+        let stats = Arc::clone(&server.stats);
+        let (done, receiver) = std::sync::mpsc::channel();
+        let shutdown = thread::spawn(move || {
+            drop(server);
+            let _ = done.send(());
+        });
+        receiver
+            .recv_timeout(DEADLINE)
+            .expect("server teardown stalled");
+        shutdown.join().unwrap();
+        assert_eq!(stats.snapshot().1, 0);
+    }
+
+    #[test]
+    fn stop_after_unlink_or_rebind_preserves_replacement() {
+        for rebind in [false, true] {
+            let (path, server) = start(if rebind { "rebind" } else { "unlink" });
+            // A successful round trip ensures the accept loop has started.
+            request_once(&path, "ping", json!({})).unwrap();
+            fs::remove_file(&path).unwrap();
+            let replacement = rebind.then(|| UnixListener::bind(&path).unwrap());
+            stop(server);
+            if let Some(listener) = replacement {
+                listener.set_nonblocking(true).unwrap();
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                assert!(path.exists());
+                fs::remove_file(&path).unwrap();
+            }
+            fs::remove_dir(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn stop_interrupts_unread_response_and_partial_request() {
+        let (path, server) = start("blocked");
+        let mut reader = UnixStream::connect(&path).unwrap();
+        reader.write_all(b"Content-Length: 42\r\n").unwrap();
+        let mut writer = UnixStream::connect(&path).unwrap();
+        writer.set_write_timeout(Some(DEADLINE)).unwrap();
+        let request = json!({"jsonrpc": "2.0", "id": "x".repeat(900_000), "method": "ping"});
+        write_message(&mut writer, &request, MessageFraming::ContentLength).unwrap();
+        // Read only the first byte, leaving the server blocked on the large reply.
+        writer.set_read_timeout(Some(DEADLINE)).unwrap();
+        writer.read_exact(&mut [0]).unwrap();
+        assert_eq!(server.stats(), (2, 2, 1));
+        stop(server);
+        assert!(!path.exists());
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn shutdown_skips_even_buffered_notifications() {
+        let (mut client, stream) = UnixStream::pair().unwrap();
+        client
+            .write_all(b"{\"method\":\"notifications/initialized\"}\n")
+            .unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let stats = Arc::new(McpRuntimeStats::default());
+        handle_connection(
+            &stream,
+            Arc::new(FakeSource),
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&stats),
+            false,
+            Arc::new(ProcessActionApprovalStore::default()),
+        )
+        .unwrap();
+        assert_eq!(stats.snapshot().2, 0);
+    }
+
+    #[test]
+    fn client_slot_is_released_on_unwind_and_unstarted_worker_drop() {
+        let stats = Arc::new(McpRuntimeStats::default());
+        let source: Arc<dyn AetowerMcpDataSource> = Arc::new(FakeSource);
+        let slot = ClientSlot::reserve(&stats, &source).unwrap();
+        let worker = move || drop(slot);
+        assert_eq!(stats.snapshot().1, 1);
+        drop(worker);
+        assert_eq!(stats.snapshot().1, 0);
+        let slot = ClientSlot::reserve(&stats, &source).unwrap();
+        let worker = thread::spawn(move || {
+            let _slot = slot;
+            panic!("simulated handler panic");
+        });
+        assert!(worker.join().is_err());
+        assert_eq!(stats.snapshot().1, 0);
+    }
+
+    #[test]
+    fn startup_reclaims_stale_socket_but_keeps_live_listener() {
+        let (path, server) = start("stale");
+        let other = start_local_socket_server(Arc::new(FakeSource), &path, false);
+        assert!(other.is_err());
+        request_once(&path, "ping", json!({})).unwrap();
+        stop(server);
+        drop(UnixListener::bind(&path).unwrap());
+        let recovered = start_local_socket_server(Arc::new(FakeSource), &path, false).unwrap();
+        stop(recovered);
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
 }
 
 #[cfg(test)]

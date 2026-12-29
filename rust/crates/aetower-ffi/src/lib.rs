@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    os::unix::fs::MetadataExt,
     sync::Arc,
 };
 
@@ -1069,7 +1070,7 @@ pub struct HistoryMaintenanceReport {
 #[derive(uniffi::Object)]
 pub struct MonitorEngine {
     inner: Arc<std::sync::Mutex<Engine>>,
-    mcp_server: std::sync::Mutex<Option<LocalMcpServerHandle>>,
+    mcp_server: std::sync::Mutex<Option<(LocalMcpServerHandle, std::fs::Metadata)>>,
     ui_snapshot_cache: std::sync::Mutex<UiSnapshotCache>,
 }
 
@@ -1552,9 +1553,11 @@ impl MonitorEngine {
     /// shutdown hook (e.g. applicationWillTerminate) because SwiftUI
     /// @State drop is not guaranteed to run under NSApp.terminate().
     pub fn stop_local_mcp_server(&self) {
-        if let Ok(mut slot) = self.mcp_server.lock() {
-            let _ = slot.take();
-        }
+        let mut slot = self
+            .mcp_server
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(slot.take());
     }
 
     pub fn start_local_mcp_server(
@@ -1565,24 +1568,35 @@ impl MonitorEngine {
         let resolved_path = socket_path
             .map(std::path::PathBuf::from)
             .unwrap_or_else(default_socket_path);
-        if let Ok(mut slot) = self.mcp_server.lock() {
-            if let Some(existing) = slot.as_ref()
-                && existing.socket_path() == resolved_path.as_path()
-                && existing.operator_actions_enabled() == operator_actions_enabled
-                && is_socket_listener_reachable(&resolved_path)
-            {
-                return String::new();
-            }
-            let _ = slot.take();
+        // Keep stop and competing starts out until the new handle is installed.
+        let mut slot = self
+            .mcp_server
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((existing, bound)) = slot.as_ref()
+            && existing.socket_path() == resolved_path.as_path()
+            && existing.operator_actions_enabled() == operator_actions_enabled
+            && std::fs::symlink_metadata(&resolved_path)
+                .is_ok_and(|entry| entry.dev() == bound.dev() && entry.ino() == bound.ino())
+            && is_socket_listener_reachable(&resolved_path)
+        {
+            return String::new();
         }
+        drop(slot.take());
         let data_source = Arc::new(MonitorEngineDataSource {
             engine: Arc::clone(&self.inner),
         });
-        match start_local_socket_server(data_source, &resolved_path, operator_actions_enabled) {
-            Ok(handle) => {
-                if let Ok(mut slot) = self.mcp_server.lock() {
-                    *slot = Some(handle);
-                }
+        let started =
+            start_local_socket_server(data_source, &resolved_path, operator_actions_enabled)
+                .and_then(|handle| {
+                    std::fs::symlink_metadata(&resolved_path)
+                        .map(|metadata| (handle, metadata))
+                        .map_err(|error| format!("inspect started MCP socket: {error}"))
+                });
+        match started {
+            Ok(server) => {
+                *slot = Some(server);
+                drop(slot);
                 if let Ok(engine) = self.inner.lock() {
                     engine.record_diagnostics_event(
                         diagnostics::DiagnosticsEvent::builder(
@@ -1599,6 +1613,7 @@ impl MonitorEngine {
                 String::new()
             }
             Err(error) => {
+                drop(slot);
                 // The caller needs the socket error, but it can include a private path.
                 if let Ok(engine) = self.inner.lock() {
                     engine.record_diagnostics_event(
@@ -2063,9 +2078,7 @@ impl MonitorEngine {
 
 impl Drop for MonitorEngine {
     fn drop(&mut self) {
-        if let Ok(mut server) = self.mcp_server.lock() {
-            let _ = server.take();
-        }
+        self.stop_local_mcp_server();
         if let Ok(mut engine) = self.inner.lock() {
             engine.stop();
         }
@@ -5016,6 +5029,36 @@ mod tests {
         assert!(socket_path.exists(), "expected socket at {}", socket_string);
         drop(engine);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_mcp_starts_serialize_and_stop_preserves_rebound_path() {
+        let dir = std::env::temp_dir().join(format!("mcp-race-{}", std::process::id()));
+        let path = dir.join("s");
+        let engine = MonitorEngine::new();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for enabled in [true, false, true, false] {
+                let engine = &engine;
+                let barrier = &barrier;
+                let socket = path.display().to_string();
+                scope.spawn(move || {
+                    barrier.wait();
+                    let error = engine.start_local_mcp_server(Some(socket), enabled);
+                    assert!(error.is_empty(), "{error}");
+                });
+            }
+        });
+        assert!(is_socket_listener_reachable(&path));
+        fs::remove_file(&path).unwrap();
+        let replacement = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let error = engine.start_local_mcp_server(Some(path.display().to_string()), false);
+        assert!(!error.is_empty());
+        engine.stop_local_mcp_server();
+        assert!(is_socket_listener_reachable(&path));
+        drop(replacement);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
