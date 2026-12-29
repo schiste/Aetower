@@ -27,6 +27,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aetower-byte-format"
+version = "0.1.0"
+
+[[package]]
 name = "aetower-cli"
 version = "0.1.0"
 dependencies = [

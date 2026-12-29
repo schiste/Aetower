@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/aetower-byte-format",
   "crates/aetower-time",
   "crates/aetower-model",
   "crates/aetower-collector",
