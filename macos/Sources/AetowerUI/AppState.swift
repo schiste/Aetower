@@ -128,6 +128,7 @@ private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
 
     @MainActor
     func publishStorageSituation(_ situation: StorageSituationModel, updateEstimate: Bool) {
+        guard !Task.isCancelled else { return }
         state?.publishStorageSituation(situation, updateEstimate: updateEstimate)
     }
 
@@ -140,18 +141,13 @@ private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
     }
 
     @MainActor
-    func storageSituationPollRoots() -> [String] {
-        state?.storageSituationPollRootsForBackground() ?? []
+    func storageSituationPollRoots() -> [String]? {
+        state?.storageSituationPollRootsForBackground()
     }
 
     @MainActor
-    func storageBacklogDrainDecision() -> StorageBacklogDrainDecision {
+    func storageBacklogDrainDecision() -> StorageBacklogDrainDecision? {
         state?.storageBacklogDrainDecision()
-            ?? StorageBacklogDrainDecision(
-                shouldDrain: false,
-                reason: "app-state-unavailable",
-                retryDelayNanos: 120_000_000_000
-            )
     }
 
     @MainActor
@@ -162,6 +158,7 @@ private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
         retryDelayNanos: UInt64,
         detail: String
     ) {
+        guard !Task.isCancelled else { return }
         state?.publishStorageBacklogDrainStatus(
             state: status,
             reason: reason,
@@ -479,8 +476,8 @@ public final class AppState {
     @ObservationIgnored private var storageHygieneLoadWatchdogMode = "fast_changed_only"
     @ObservationIgnored private var storageHygieneLoadWatchdogBudgetSeconds: TimeInterval = 30
     private(set) var storageHygieneIsVerifyingCache = false
-    @ObservationIgnored private var storageSituationLiveRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var storageSituationMaintenanceTask: Task<Void, Never>?
+    @ObservationIgnored private let storageSituationLiveRefreshTask = AppStateTask()
+    @ObservationIgnored private let storageSituationMaintenanceTask = AppStateTask()
     @ObservationIgnored private var storageSituationPublishSignature: String?
     @ObservationIgnored private var storageSituationPollRoots: [String] = []
     @ObservationIgnored private var lastStorageVolumeCapacityRefreshDate = Date.distantPast
@@ -584,9 +581,9 @@ public final class AppState {
     @ObservationIgnored
     private let lagMonitor = LagMonitor()
     @ObservationIgnored
-    private var refreshTask: Task<Void, Never>?
+    private let refreshTask = AppStateTask()
     @ObservationIgnored
-    private var refreshFetchTask: Task<Void, Never>?
+    private let refreshFetchTask = AppStateTask()
     @ObservationIgnored
     private var processActionRefreshTask: Task<Void, Never>?
     @ObservationIgnored
@@ -594,11 +591,11 @@ public final class AppState {
     @ObservationIgnored
     private var pendingForcedRefresh = false
     @ObservationIgnored
-    private var workspaceActivationTask: Task<Void, Never>?
+    private let workspaceActivationTask = AppStateTask()
     @ObservationIgnored
-    private var appBecameActiveTask: Task<Void, Never>?
+    private let appBecameActiveTask = AppStateTask()
     @ObservationIgnored
-    private var appResignedActiveTask: Task<Void, Never>?
+    private let appResignedActiveTask = AppStateTask()
     /// Whether any Aetower window is actually on screen (occlusion `.visible`).
     /// A window that is merely unfocused is still visible and must keep its
     /// rings updating — so the refresh loop throttles on occlusion, not on
@@ -630,7 +627,7 @@ public final class AppState {
     @ObservationIgnored
     private var storageHygieneTask: Task<Void, Never>?
     @ObservationIgnored
-    private var storageScheduledScanTask: Task<Void, Never>?
+    private let storageScheduledScanTask = AppStateTask()
     @ObservationIgnored
     private var storageScheduledScansEnabled = false
     @ObservationIgnored
@@ -914,7 +911,16 @@ public final class AppState {
     }
 
     public func start(refreshInterval: Double) {
-        stop()
+        let starting = refreshTask.current == nil
+        baseRefreshIntervalNanos = UInt64(max(1.0, refreshInterval) * 1_000_000_000)
+        refreshTask.schedule(owner: self, interval: { $0.currentRefreshIntervalNanos() }) { state in
+            state.publishFrontmostState()
+            state.refreshBrowserTabAutomation()
+            state.refresh()
+        }
+        // A cadence change replaces only the timer. Existing subscriptions,
+        // in-flight work and the independent storage schedule stay in place.
+        guard starting else { return }
         ensureLocalMcpServer()
         refreshLocalPermissionCapabilities()
         observeWorkspaceActivation()
@@ -924,22 +930,7 @@ public final class AppState {
         updateLagMonitoringState()
         startStorageSituationLiveRefresh()
         startStorageSituationMaintenance()
-        baseRefreshIntervalNanos = UInt64(max(1.0, refreshInterval) * 1_000_000_000)
-        refreshTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                // Read the cadence each iteration so it tracks foreground /
-                // background transitions without restarting the loop.
-                let sleepNanos = await MainActor.run { self.currentRefreshIntervalNanos() }
-                try? await Task.sleep(nanoseconds: sleepNanos)
-                guard !Task.isCancelled else { break }
-                await MainActor.run {
-                    self.publishFrontmostState()
-                    self.refreshBrowserTabAutomation()
-                    self.refresh()
-                }
-            }
-        }
+        restartStorageScheduledScan()
     }
 
     /// Sleep interval for the refresh loop: the foreground cadence whenever any
@@ -955,36 +946,38 @@ public final class AppState {
 
     public func stop() {
         processResponsiveness.stop()
-        refreshTask?.cancel()
-        refreshTask = nil
-        refreshFetchTask?.cancel()
-        refreshFetchTask = nil
+        refreshTask.cancel()
+        refreshFetchTask.cancel()
         processActionRefreshTask?.cancel()
         processActionRefreshTask = nil
         browserTabAutomationTask?.cancel()
         browserTabAutomationTask = nil
+        frontmostTitleProbeTask?.cancel()
+        frontmostTitleProbeTask = nil
         refreshInFlight = false
         pendingForcedRefresh = false
-        workspaceActivationTask?.cancel()
-        workspaceActivationTask = nil
-        appBecameActiveTask?.cancel()
-        appBecameActiveTask = nil
-        appResignedActiveTask?.cancel()
-        appResignedActiveTask = nil
+        workspaceActivationTask.cancel()
+        appBecameActiveTask.cancel()
+        appResignedActiveTask.cancel()
         cancelHistoryRequests()
         selfMemoryAttributionTask?.cancel()
         selfMemoryAttributionTask = nil
+        selfMemoryAttributionIsLoading = false
         diagnosticsLoadTask?.cancel()
         diagnosticsLoadTask = nil
+        persistenceScanTask?.cancel()
+        persistenceScanTask = nil
+        persistenceScanIsLoading = false
+        storageItemsPageTask?.cancel()
+        storageItemsPageTask = nil
+        storageItemsPageRunID = nil
+        storageItemsPageIsLoading = false
         storageHygieneTask?.cancel()
         storageHygieneTask = nil
-        storageSituationLiveRefreshTask?.cancel()
-        storageSituationLiveRefreshTask = nil
-        storageSituationMaintenanceTask?.cancel()
-        storageSituationMaintenanceTask = nil
+        storageSituationLiveRefreshTask.cancel()
+        storageSituationMaintenanceTask.cancel()
         storageHygieneIsVerifyingCache = false
-        storageScheduledScanTask?.cancel()
-        storageScheduledScanTask = nil
+        storageScheduledScanTask.cancel()
         // Retire publishers before cancellation. A reply can already be queued on the main actor.
         providerRequests.stop()
         repositoryScorecardRunIDs.removeAll()
@@ -1003,6 +996,7 @@ public final class AppState {
         repositoryCloudflareProviderTasks.removeAll()
         repositoryInventorySignalTask?.cancel()
         repositoryInventorySignalTask = nil
+        if storageOwnershipRefreshIsLoading { lastStorageOwnershipRefreshMillis = 0 }
         storageOwnershipRefreshTask?.cancel()
         storageOwnershipRefreshTask = nil
         storageOwnershipRefreshIsLoading = false
@@ -1714,10 +1708,12 @@ public final class AppState {
                 settings.storageScheduledScanIntervalHours
             ) * 3600
 
-        storageScheduledScanTask?.cancel()
-        storageScheduledScanTask = nil
+        restartStorageScheduledScan()
+    }
 
-        guard storageScheduledScansEnabled else {
+    private func restartStorageScheduledScan() {
+        guard storageScheduledScansEnabled, refreshTask.current != nil else {
+            storageScheduledScanTask.cancel()
             return
         }
 
@@ -1733,18 +1729,8 @@ public final class AppState {
                 )
             ]
         )
-        storageScheduledScanTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                let sleepNanos = await MainActor.run {
-                    self.storageScheduledScanSleepNanos()
-                }
-                try? await Task.sleep(nanoseconds: sleepNanos)
-                guard !Task.isCancelled else { break }
-                await MainActor.run {
-                    self.runScheduledStorageHygieneScanIfDue()
-                }
-            }
+        storageScheduledScanTask.schedule(owner: self, interval: { $0.storageScheduledScanSleepNanos() }) {
+            $0.runScheduledStorageHygieneScanIfDue()
         }
     }
 
@@ -1892,69 +1878,31 @@ public final class AppState {
         let fetchEvaluatorSnapshot = force
             || ticksSinceFullSnapshot >= fullSnapshotFloorTicks
         let worker = snapshotRefreshWorker
-        refreshFetchTask = Task(priority: .utility) { [weak self] in
-            do {
-                let result = try await worker.refresh(
-                    force: force,
-                    includeOperatorState: includeOperatorState,
-                    collectPayloadDiagnostics: collectPayloadDiagnostics,
-                    publishFullSnapshot: publishFullSnapshot,
-                    fetchEvaluatorSnapshot: fetchEvaluatorSnapshot
+        refreshFetchTask.fetch(owner: self, operation: {
+            try await worker.refresh(
+                force: force,
+                includeOperatorState: includeOperatorState,
+                collectPayloadDiagnostics: collectPayloadDiagnostics,
+                publishFullSnapshot: publishFullSnapshot,
+                fetchEvaluatorSnapshot: fetchEvaluatorSnapshot
+            )
+        }) { state, result in
+            switch result {
+            case .success(let snapshot):
+                state.applySnapshotRefreshResult(snapshot, refreshStartedAt: refreshStartedAt, force: force)
+            case .failure(let error):
+                let failure = error as? SnapshotRefreshFailure
+                state.recordUiRefreshTelemetry(
+                    outcome: .failed,
+                    timings: failure?.timings ?? .zero,
+                    payload: nil,
+                    monitorFetchDiagnostics: nil,
+                    publishMillis: 0,
+                    uiRefreshMillis: (CFAbsoluteTimeGetCurrent() - refreshStartedAt) * 1_000,
+                    hotSlicesPublished: false
                 )
-                let wasCancelled = Task.isCancelled
-                await MainActor.run {
-                    guard let self else { return }
-                    if wasCancelled {
-                        self.recordUiRefreshTelemetry(
-                            outcome: .cancelled,
-                            timings: result.timings,
-                            payload: nil,
-                            monitorFetchDiagnostics: nil,
-                            publishMillis: 0,
-                            uiRefreshMillis: (CFAbsoluteTimeGetCurrent() - refreshStartedAt) * 1_000,
-                            hotSlicesPublished: false
-                        )
-                        self.completeSnapshotRefresh()
-                    } else {
-                        self.applySnapshotRefreshResult(
-                            result,
-                            refreshStartedAt: refreshStartedAt,
-                            force: force
-                        )
-                    }
-                }
-            } catch {
-                let wasCancelled = Task.isCancelled
-                let refreshFailure = error as? SnapshotRefreshFailure
-                let failureTimings = refreshFailure?.timings ?? .zero
-                let failureMessage = refreshFailure?.message ?? error.localizedDescription
-                await MainActor.run {
-                    guard let self else { return }
-                    if wasCancelled {
-                        self.recordUiRefreshTelemetry(
-                            outcome: .cancelled,
-                            timings: failureTimings,
-                            payload: nil,
-                            monitorFetchDiagnostics: nil,
-                            publishMillis: 0,
-                            uiRefreshMillis: (CFAbsoluteTimeGetCurrent() - refreshStartedAt) * 1_000,
-                            hotSlicesPublished: false
-                        )
-                        self.completeSnapshotRefresh()
-                    } else {
-                        self.recordUiRefreshTelemetry(
-                            outcome: .failed,
-                            timings: failureTimings,
-                            payload: nil,
-                            monitorFetchDiagnostics: nil,
-                            publishMillis: 0,
-                            uiRefreshMillis: (CFAbsoluteTimeGetCurrent() - refreshStartedAt) * 1_000,
-                            hotSlicesPublished: false
-                        )
-                        self.lastError = failureMessage
-                        self.completeSnapshotRefresh()
-                    }
-                }
+                state.lastError = failure?.message ?? error.localizedDescription
+                state.completeSnapshotRefresh()
             }
         }
     }
@@ -2117,7 +2065,6 @@ public final class AppState {
     }
 
     private func completeSnapshotRefresh() {
-        refreshFetchTask = nil
         refreshInFlight = false
         if pendingForcedRefresh {
             pendingForcedRefresh = false
@@ -2514,47 +2461,46 @@ public final class AppState {
     }
 
     private func startStorageSituationLiveRefresh() {
-        storageSituationLiveRefreshTask?.cancel()
         let bridge = self.bridge
         let publisher = StorageHygieneMainActorPublisher(self)
         let intervalNanos = Self.storageSituationLiveRefreshIntervalNanos
-        storageSituationLiveRefreshTask = Task.detached(priority: .utility) { [bridge, publisher] in
+        storageSituationLiveRefreshTask.replace(Task.detached(priority: .utility) { [weak bridge, publisher] in
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(nanoseconds: intervalNanos)
                 } catch {
                     break
                 }
-                guard !Task.isCancelled else { break }
-                let roots = await publisher.storageSituationPollRoots()
-                let result = bridge.storageSituationJSON(roots: roots)
+                guard let roots = await publisher.storageSituationPollRoots(), !Task.isCancelled,
+                      let result = bridge?.storageSituationJSON(roots: roots) else { break }
                 guard !Task.isCancelled else { break }
                 guard let situation = Self.decodeStorageSituationForBackground(result) else {
                     continue
                 }
                 await publisher.publishStorageSituation(situation, updateEstimate: true)
             }
-        }
+        })
     }
 
     private func startStorageSituationMaintenance() {
-        storageSituationMaintenanceTask?.cancel()
         let bridge = self.bridge
         let publisher = StorageHygieneMainActorPublisher(self)
         let initialDelayNanos = Self.storageSituationMaintenanceInitialDelayNanos
         let idleDelayNanos = Self.storageSituationMaintenanceIdleNanos
-        storageSituationMaintenanceTask = Task.detached(priority: .utility) { [bridge, publisher] in
+        storageSituationMaintenanceTask.replace(Task.detached(priority: .utility) { [weak bridge, publisher] in
             do {
                 try await Task.sleep(nanoseconds: initialDelayNanos)
             } catch {
                 return
             }
             while !Task.isCancelled {
-                let decision = await publisher.storageBacklogDrainDecision()
-                let roots = await publisher.storageSituationPollRoots()
+                guard let decision = await publisher.storageBacklogDrainDecision(),
+                      let roots = await publisher.storageSituationPollRoots(),
+                      !Task.isCancelled else { break }
                 let result = decision.shouldDrain
-                    ? bridge.storageBacklogDrainJSON(roots: roots)
-                    : bridge.storageSituationJSON(roots: roots)
+                    ? bridge?.storageBacklogDrainJSON(roots: roots)
+                    : bridge?.storageSituationJSON(roots: roots)
+                guard let result, !Task.isCancelled else { break }
                 guard let situation = Self.decodeStorageSituationForBackground(result) else {
                     await publisher.publishStorageBacklogDrainStatus(
                         state: "failed",
@@ -2591,7 +2537,7 @@ public final class AppState {
                     break
                 }
             }
-        }
+        })
     }
 
     nonisolated private static func decodeStorageSituationForBackground(
@@ -2880,10 +2826,12 @@ public final class AppState {
         selfMemoryAttributionIsLoading = true
         selfMemoryAttributionError = nil
         selfMemoryAttributionTask = Task(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
             let started = CFAbsoluteTimeGetCurrent()
             let result = bridge.selfMemoryAttributionJSON(topRegions: topRegions)
             await MainActor.run {
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
+                self.selfMemoryAttributionTask = nil
                 let durationMillis = (CFAbsoluteTimeGetCurrent() - started) * 1000.0
                 self.selfMemoryAttribution = self.decodeJsonQueryResult(
                     result,
@@ -3184,10 +3132,11 @@ public final class AppState {
         persistenceScanIsLoading = true
         persistenceScanError = nil
         persistenceScanTask = Task(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
             let result = deep ? bridge.persistenceDeepScanJSON() : bridge.persistenceScanJSON()
             await MainActor.run {
-                guard let self else { return }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
+                self.persistenceScanTask = nil
                 self.persistenceScanIsLoading = false
                 if let report = self.decodeJsonQueryResult(
                     result, as: PersistenceScanReportModel.self)
@@ -3240,10 +3189,7 @@ public final class AppState {
                 repositoryRoots: roots,
                 force: force
             )
-            guard !Task.isCancelled else {
-                await publisher.publishStorageOwnershipRefreshFinished(nil, errorMessage: nil)
-                return
-            }
+            guard !Task.isCancelled else { return }
             if let errorMessage = refreshResult.errorMessage {
                 await publisher.publishStorageOwnershipRefreshFinished(
                     nil,
@@ -3264,6 +3210,7 @@ public final class AppState {
         _ situation: StorageSituationModel?,
         errorMessage: String?
     ) {
+        guard !Task.isCancelled else { return }
         storageOwnershipRefreshTask = nil
         storageOwnershipRefreshIsLoading = false
         storageOwnershipRefreshError = errorMessage
@@ -4317,6 +4264,7 @@ public final class AppState {
         let clampedLimit = max(1, limit)
         let reportStamp = storageHygieneReport?.capturedAtMillis
         if !force,
+           storageItemsPageRunID != nil,
            storageItemsPageOffset == clampedOffset,
            storageItemsPageSortKey == sortKey,
            storageItemsPageSortDescending == sortDescending,
@@ -5599,9 +5547,9 @@ public final class AppState {
             let runtimeLagMetrics = bridge.latestRuntimeLagMetrics()
             let healthWindowEvents = bridge.queryDiagnostics(healthQuery)
             let sessionLogSummary = shouldAnalyzeSessionLogs ? Result { try SessionLogAnalyzer.analyzeCurrentProcess(lastMinutes: 6) } : nil
-            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
+                self.diagnosticsLoadTask = nil
                 self.diagnosticsEvents = Array(events.prefix(Int(self.diagnosticsMaxRetainedEvents)))
                 self.diagnosticsRecentWarningCount = healthWindowEvents.filter { $0.level == .warn }.count
                 self.diagnosticsRecentErrorCount = healthWindowEvents.filter { $0.level == .error }.count
@@ -5704,18 +5652,15 @@ public final class AppState {
     }
 
     private func observeWorkspaceActivation() {
-        workspaceActivationTask = Task { [weak self] in
-            guard let self else { return }
+        workspaceActivationTask.replace(Task { [weak self] in
             for await _ in NSWorkspace.shared.notificationCenter.notifications(
                 named: NSWorkspace.didActivateApplicationNotification
             ) {
-                guard !Task.isCancelled else { break }
-                await MainActor.run {
-                    self.publishFrontmostState(force: true)
-                    self.refresh()
-                }
+                guard !Task.isCancelled, let self else { break }
+                self.publishFrontmostState(force: true)
+                self.refresh()
             }
-        }
+        })
     }
 
     /// Tracks whether any Aetower window is on screen so the refresh loop only
@@ -5726,24 +5671,22 @@ public final class AppState {
     /// do not always emit an occlusion change.
     private func observeAppActivation() {
         updateWindowsVisible()
-        appResignedActiveTask = Task { [weak self] in
-            guard let self else { return }
+        appResignedActiveTask.replace(Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(
                 named: NSWindow.didChangeOcclusionStateNotification
             ) {
-                guard !Task.isCancelled else { break }
-                await MainActor.run { self.updateWindowsVisible() }
+                guard !Task.isCancelled, let self else { break }
+                self.updateWindowsVisible()
             }
-        }
-        appBecameActiveTask = Task { [weak self] in
-            guard let self else { return }
+        })
+        appBecameActiveTask.replace(Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(
                 named: NSApplication.didBecomeActiveNotification
             ) {
-                guard !Task.isCancelled else { break }
-                await MainActor.run { self.updateWindowsVisible(forceRefreshOnAppear: true) }
+                guard !Task.isCancelled, let self else { break }
+                self.updateWindowsVisible(forceRefreshOnAppear: true)
             }
-        }
+        })
     }
 
     /// A window counts as visible when AppKit reports it on screen (occlusion
@@ -5855,6 +5798,7 @@ public final class AppState {
     private func finishBrowserTabAutomationRefresh(
         _ result: Result<BrowserAutomationCollectionSummary, Error>
     ) {
+        guard !Task.isCancelled else { return }
         browserTabAutomationTask = nil
         guard browserTabAutomationEnabled else {
             bridge.updateBrowserTabContext([])
@@ -5958,6 +5902,8 @@ public final class AppState {
         baseSignature: String,
         windowTitle: String?
     ) {
+        guard !Task.isCancelled else { return }
+        frontmostTitleProbeTask = nil
         // Out-of-order guard: drop the result if the frontmost app moved on
         // while the probe ran off-main.
         guard baseSignature == lastPublishedFrontmostBaseSignature else { return }
