@@ -220,6 +220,7 @@ fn parse_process_action_pids(values: &[String]) -> Result<Vec<u32>> {
         if pid <= 1 {
             bail!("refusing protected pid {pid}");
         }
+        i32::try_from(pid).with_context(|| format!("pid outside native range: {pid}"))?;
         pids.push(pid);
     }
     pids.sort_unstable();
@@ -673,8 +674,22 @@ fn find_by_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_executable_names, parse_eslogger_event, validate_fan_set_args};
+    use super::{
+        collect_executable_names, parse_eslogger_event, parse_process_action_pids,
+        validate_fan_set_args,
+    };
     use serde_json::json;
+
+    #[test]
+    fn validates_process_action_pids_before_invoking_commands() {
+        for invalid in ["0", "1", "2147483648", "4294967295"] {
+            assert!(parse_process_action_pids(&["42".into(), invalid.into()]).is_err());
+        }
+        assert_eq!(
+            parse_process_action_pids(&["2147483647".into(), "2".into(), "2".into()]).unwrap(),
+            vec![2, i32::MAX as u32]
+        );
+    }
 
     #[test]
     fn executable_names_collection_runs() {
