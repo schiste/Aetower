@@ -6,7 +6,10 @@ use serde_json::json;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::{fs::DirBuilderExt, net::UnixListener},
+    os::unix::{
+        fs::DirBuilderExt,
+        net::{UnixListener, UnixStream},
+    },
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
@@ -76,6 +79,64 @@ fn failure(name: &str) -> Exchange {
     )
 }
 
+// A reachability probe connects and immediately hangs up. Darwin rejects
+// SO_RCVTIMEO on that closed peer. Wait for data or EOF without consuming
+// the start of the actual request or blocking indefinitely on an idle peer.
+fn request_reader(
+    stream: &UnixStream,
+    deadline: Instant,
+) -> io::Result<Option<BufReader<&UnixStream>>> {
+    stream.set_nonblocking(true)?;
+    let mut input = BufReader::new(stream);
+    loop {
+        match input.fill_buf() {
+            Ok([]) => return Ok(None),
+            Ok(_) => break,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    stream.set_nonblocking(false)?;
+    let timeout = Some(Duration::from_secs(2));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    Ok(Some(input))
+}
+
+#[test]
+fn disconnected_probe_and_idle_peer_are_distinct() {
+    let (server, peer) = UnixStream::pair().unwrap();
+    drop(peer);
+    assert!(request_reader(&server, Instant::now()).unwrap().is_none());
+
+    let (server, _peer) = UnixStream::pair().unwrap();
+    let error = request_reader(&server, Instant::now()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn request_probe_preserves_buffered_frame_bytes() {
+    let (server, mut peer) = UnixStream::pair().unwrap();
+    let frame = b"Content-Length: 2\r\n\r\n{}";
+    peer.write_all(frame).unwrap();
+    let mut reader = request_reader(&server, Instant::now() + Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    let mut actual = vec![0; frame.len()];
+    reader.read_exact(&mut actual).unwrap();
+    assert_eq!(actual, frame);
+}
+
 fn dispatch(args: &[&str], exchanges: &[Exchange]) -> i32 {
     let socket = Socket::new();
     let cli = socket.parse(args);
@@ -94,16 +155,11 @@ fn dispatch(args: &[&str], exchanges: &[Exchange]) -> i32 {
             }
             Err(error) => panic!("accept {args:?}: {error}"),
         };
-        stream.set_nonblocking(false).unwrap();
-        let timeout = Some(Duration::from_secs(2));
-        stream.set_read_timeout(timeout).unwrap();
-        stream.set_write_timeout(timeout).unwrap();
-        let mut input = BufReader::new(&stream);
-        let mut header = String::new();
-        if input.read_line(&mut header).unwrap() == 0 {
-            // The reachability probe closes without sending a frame.
+        let Some(mut input) = request_reader(&stream, deadline).unwrap() else {
             continue;
-        }
+        };
+        let mut header = String::new();
+        input.read_line(&mut header).unwrap();
         let exchange = pending.next().expect("unexpected MCP request");
         let length: usize = header
             .trim()

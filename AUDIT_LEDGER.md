@@ -1238,3 +1238,15 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - The expanded bridge guard found the dropped result at line 5665 in 0.013 s. Swift 6.2.1 independently reproduced the same Void conversion error by compiling the exact method with the actual queue and generated result type against a fixture bridge. Explicitly type the worker closure, return the value and leave post-read cancellation in the caller.
 - The same method compiled with strict concurrency and warnings as errors, then passed normalized ranges, superseded selection, cancellation and equal timestamps. The two queue tests and four static checks passed. The full script suite ran 638 tests, including two Darwin-only skips. Strict SwiftLint and Semgrep passed. Review confirmed the stale-selection and cancellation guards still precede publication.
 - Separate manual checks on the unchanged Rust sources exercised the seven release benchmarks, the ignored export of 49 tool definitions and two indexed and overview reads in an isolated synthetic database. All returned successful results. The four history fixture shapes and UI trend outputs matched across retained implementations. These runs do not establish native UI performance or real database timings.
+
+## Native build follow-up · CLI probe sockets
+
+### A · Cloud test finding
+
+- [Delayed test log](https://github.com/schiste/Aetower/actions/runs/52468049387/job/162312742231) showed nine CLI scenarios failing with Darwin EINVAL at `rust/crates/aetower-cli/src/tests/dispatch.rs:99`. High confidence. The fixture arms SO_RCVTIMEO on the already-disconnected reachability probe before checking for EOF. Production already checks for a closed peer in `aetower-mcp/src/transport.rs:866–887`. Keep that code and the external framing unchanged.
+- Have the test server distinguish EOF from a real frame before setting timeouts. Bound the wait for the first byte by the dispatch deadline, preserve buffered data and report errors from live connections. Exercise disconnected, idle and framed peers with local socket pairs.
+
+### B–D · Distinguish probe EOF from the first request
+
+- The gate failed on line 99 in 0.009 s and now passes four cases in 0.007 s. The fixture checks for buffered data using a nonblocking reader and bounded retries. EOF ends a probe, a silent live connection times out and a real request keeps every byte before arming read and write timeouts. Other errors still fail the test.
+- All 41 CLI tests passed. Twenty repetitions with eight test threads passed 240 dispatch cases and left zero socket directories. The integrated workspace passed 346 non-MCP and 386 MCP tests. Both strict Rust targets, rustfmt, Semgrep, reachability, layering and source duplication checks passed. Script discovery ran 639 cases with two Darwin skips. The production server already verifies closure with a nonblocking peek and required no change. Native confirmation of the test fix is pending.
