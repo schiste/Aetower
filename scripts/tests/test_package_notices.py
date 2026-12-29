@@ -58,7 +58,7 @@ class PackageNotices(unittest.TestCase):
         for script in ("package-macos.sh", "smoke-package.sh"):
             text = (SCRIPTS / script).read_text().replace("/usr/bin/swift", "fixture-swift")
             (self.scripts / script).write_text(text.replace("/usr/libexec/PlistBuddy", "fixture-plist"))
-        for script in ("build-settings.sh", "check-release-config.py"):
+        for script in ("release-environment.sh", "build-settings.sh", "check-release-config.py"):
             shutil.copyfile(SCRIPTS / script, self.scripts / script)
         for script in ("build-rust.sh", "generate-app-icon.sh", "relocate-macos-executable.py"):
             (self.scripts / script).touch()

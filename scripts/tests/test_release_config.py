@@ -44,7 +44,7 @@ class ReleaseConfigTests(unittest.TestCase):
         self.root = Path(temp.name)
         scripts = self.root / "scripts"
         scripts.mkdir()
-        for name in ("package-macos.sh", "release-preflight.sh", "check-release-config.py"):
+        for name in ("release-environment.sh", "package-macos.sh", "release-preflight.sh", "check-release-config.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
         # Stop exactly at the build boundary, including on an Apple developer machine.
         (scripts / "build-settings.sh").write_text("exit 83\n")

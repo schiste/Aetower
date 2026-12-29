@@ -10,7 +10,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 HELPER = SCRIPTS / "release-environment.sh"
 CALLERS = (
     "release-public-preview", "release-candidate", "generate-source-archive",
-    "verify-public-preview", "publish-homebrew-tap",
+    "verify-public-preview", "publish-homebrew-tap", "verify-published-release", "package-macos",
 )
 
 
