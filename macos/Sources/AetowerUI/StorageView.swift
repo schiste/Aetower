@@ -1881,7 +1881,7 @@ public struct StorageView: View {
     @ViewBuilder
     private func storageItemPrimaryAction(_ item: StorageHygieneItemModel) -> some View {
         let directTrashInFlight = directTrashInFlightPaths.contains(item.path)
-        if storageItemIsTrashActionable(item) && item.safety == "safe" {
+        if storageItemIsSafeDirectTrash(item) {
             Button {
                 trashItemDirectly(item)
             } label: {
@@ -1911,7 +1911,7 @@ public struct StorageView: View {
     private func storageItemActionMenu(_ item: StorageHygieneItemModel) -> some View {
         let directTrashInFlight = directTrashInFlightPaths.contains(item.path)
         return Menu {
-            if storageItemIsTrashActionable(item) && item.safety == "safe" {
+            if storageItemIsSafeDirectTrash(item) {
                 Button("Move to Trash now") { trashItemDirectly(item) }
                     .disabled(directTrashInFlight)
             }
@@ -2246,9 +2246,7 @@ public struct StorageView: View {
             left.sizeBytes == right.sizeBytes ? left.path < right.path : left.sizeBytes > right.sizeBytes
         }
         let stageable = allItems.filter(storageItemIsTrashActionable)
-        let safe = stageable.filter {
-            $0.safety == "safe" && ($0.cleanupTier == "safe" || $0.cleanupTier == "rebuildable")
-        }
+        let safe = stageable.filter(StorageReclaimPolicy.itemIsSafeDirectTrash)
         let developer = stageable.filter(isDeveloperStorageArtifact)
         let largest = Array(allItems.prefix(8))
         let recentlyGrew = storageGrowthEvents(from: report)
@@ -9739,16 +9737,16 @@ public struct StorageView: View {
             && item.cleanupTier != "risky"
     }
 
+    private func trashPathAvailable(_ path: String) -> Bool {
+        storageCleanupPathExists(path) && storagePrivilegedCleanupBlocker(for: path) == nil
+    }
+
     private func storageItemIsTrashActionable(_ item: StorageHygieneItemModel) -> Bool {
-        item.cleanupAllowed
-            && item.defaultCleanupAction == "trash"
-            && item.cleanupBlockers.isEmpty
-            && item.identity != nil
-            && item.scanGenerationId != nil
-            && item.cleanupTier != "risky"
-            && !item.sizeTruncated
-            && storageCleanupPathExists(item.path)
-            && storagePrivilegedCleanupBlocker(for: item.path) == nil
+        StorageReclaimPolicy.itemIsTrashActionable(item) && trashPathAvailable(item.path)
+    }
+
+    private func storageItemIsSafeDirectTrash(_ item: StorageHygieneItemModel) -> Bool {
+        StorageReclaimPolicy.itemIsSafeDirectTrash(item) && trashPathAvailable(item.path)
     }
 
     private var basketSummaryLabel: String {
@@ -10201,9 +10199,7 @@ public struct StorageView: View {
                 && cleanupBundleHasActionableCommands(bundle)
         }
         return !action.stageItems.isEmpty
-            && action.stageItems.allSatisfy { item in
-                storageItemIsTrashActionable(item) && item.safety == "safe"
-            }
+            && action.stageItems.allSatisfy(storageItemIsSafeDirectTrash)
     }
 
     private func storageReclaimActionDecision(for action: StorageHomeAction) -> StorageReclaimActionDecision {
@@ -10746,7 +10742,7 @@ public struct StorageView: View {
     /// One-click Finder Trash for safe-tier items; non-safe items fall back to
     /// silent staging so the review flow is preserved for anything risky.
     private func trashItemDirectly(_ item: StorageHygieneItemModel) {
-        guard storageItemIsTrashActionable(item), item.safety == "safe" else {
+        guard storageItemIsSafeDirectTrash(item) else {
             _ = stageCleanupItem(item)
             return
         }
