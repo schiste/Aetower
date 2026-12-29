@@ -1088,3 +1088,8 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 ### Storage ownership · A · Estimate and drain policy
 
 - `macos/Sources/AetowerUI/AppState.swift:90–115,2227–2235,2246–2307,2496–2561,2694–2742` interleaves estimate and drain decisions with job and journal effects. Medium. The planner approved pure typed decisions. Preserve the active journal reads, loading and verification state, quiet window of 45 seconds, CPU and thermal precedence, 30/75/120-second retry timings, diagnostics and poll scheduling.
+
+### Storage ownership · B–D · Estimate and drain policy
+
+- Separated time and host facts from the job, journal, polling and display effects. Kept both active journal reads. The quiet window uses a guarded subtraction to handle extreme future timestamps. Tests cover overlap of verification, missing facts, partial caches, stale paths and pressure, the exact 45-second boundary and retry delays. The two static checks and a portable Swift fixture with four policy tests and an owner probe passed. The script suite ran 592 cases with two Darwin skips. Swift source duplication checks found no new fingerprints.
+- [#258](https://github.com/schiste/Aetower/pull/258) through [#263](https://github.com/schiste/Aetower/pull/263) cover publication, startup, paging, Explorer, maps and collection. The exact collection archive passed 590 script cases including two Darwin skips. The host files remain large. StorageView fell from 11,762 lines at the start of this pass to 10,578 and AppState from 7,054 to 6,816. Further separation needs native rendering and observation evidence. These figures do not establish an architecture grade.
