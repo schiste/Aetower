@@ -2,6 +2,7 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+python3 "$ROOT/scripts/check-release-config.py" dmg
 DIST_DIR="${AETOWER_DIST_DIR:-$ROOT/dist}"
 APP_DIR="${AETOWER_APP_DIR:-$DIST_DIR/Aetower.app}"
 DMG_PATH="${AETOWER_DMG_PATH:-$DIST_DIR/Aetower.dmg}"
