@@ -10,6 +10,13 @@ final class StorageHygieneModelsTests: XCTestCase {
         }
     }
 
+    func testPeakDeltaNeverNegatesSignedMinimum() {
+        XCTAssertEqual(storageFileSizeDelta(.min), storageFileSize(UInt64(Int64.max) + 1))
+        XCTAssertEqual(storageFileSizeDelta(-1024), storageFileSize(1024))
+        XCTAssertEqual(storageFileSizeDelta(0), storageFileSize(0))
+        XCTAssertEqual(storageFileSizeDelta(1024), "+" + storageFileSize(1024))
+    }
+
     func testStorageSituationPublicationTracksFreshMeasurementsAndDirtyEvents() throws {
         let initial = try storageSituation(
             capturedAtMillis: 10,

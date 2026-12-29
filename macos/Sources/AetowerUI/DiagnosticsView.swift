@@ -338,7 +338,7 @@ public struct DiagnosticsView: View {
                 )
                 diagnosticsMetric(
                     title: "Persisted size",
-                    value: byteCount(state.diagnosticsOverview.persistedBytes),
+                    value: storageFileSize(state.diagnosticsOverview.persistedBytes),
                     subtitle: "diagnostics store"
                 )
                 diagnosticsMetric(
@@ -409,7 +409,7 @@ public struct DiagnosticsView: View {
                 if let historySummary = state.historyStoreSummary ?? state.historyRangeSummary {
                     labeledPersistenceDetail(
                         "History store",
-                        "\(byteCount(historySummary.storeBytes)) db · \(byteCount(historySummary.walBytes)) wal · \(historySummary.snapshotCount) persisted"
+                        "\(storageFileSize(historySummary.storeBytes)) db · \(storageFileSize(historySummary.walBytes)) wal · \(historySummary.snapshotCount) persisted"
                     )
                     labeledPersistenceDetail(
                         "Last history load",
@@ -541,7 +541,7 @@ public struct DiagnosticsView: View {
                     diagnosticsMetric(
                         title: "Aetower self",
                         value: String(format: "%.1f%% CPU", runtime.selfCpuPercent),
-                        subtitle: "\(byteCount(runtime.selfMemoryBytes)) resident · \(String(format: "%.0f/s", runtime.selfWakeupsPerSecond)) wakeups"
+                        subtitle: "\(storageFileSize(runtime.selfMemoryBytes)) resident · \(String(format: "%.0f/s", runtime.selfWakeupsPerSecond)) wakeups"
                     )
                     diagnosticsMetric(
                         title: "Transport strategy",
@@ -686,17 +686,17 @@ public struct DiagnosticsView: View {
                 LazyVGrid(columns: overviewColumns, alignment: .leading, spacing: AetowerDesign.Spacing.md) {
                     diagnosticsMetric(
                         title: "Resident",
-                        value: byteCount(state.selfMemoryAttribution?.currentResidentBytes ?? state.runtimeLagMetrics.selfMemoryBytes),
+                        value: storageFileSize(state.selfMemoryAttribution?.currentResidentBytes ?? state.runtimeLagMetrics.selfMemoryBytes),
                         subtitle: "current Aetower resident memory"
                     )
                     diagnosticsMetric(
                         title: "Footprint",
-                        value: byteCount(state.selfMemoryAttribution?.currentPhysicalFootprintBytes ?? state.runtimeLagMetrics.selfMemoryPhysicalFootprintBytes),
+                        value: storageFileSize(state.selfMemoryAttribution?.currentPhysicalFootprintBytes ?? state.runtimeLagMetrics.selfMemoryPhysicalFootprintBytes),
                         subtitle: "current physical footprint"
                     )
                     diagnosticsMetric(
                         title: "Peak footprint",
-                        value: byteCount(state.selfMemoryAttribution?.peakPhysicalFootprintBytes ?? state.runtimeLagMetrics.selfMemoryPhysicalFootprintBytes),
+                        value: storageFileSize(state.selfMemoryAttribution?.peakPhysicalFootprintBytes ?? state.runtimeLagMetrics.selfMemoryPhysicalFootprintBytes),
                         subtitle: selfPeakSubtitle
                     )
                     diagnosticsMetric(
@@ -723,7 +723,7 @@ public struct DiagnosticsView: View {
                             Text(region.regionType)
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text(byteCount(region.residentBytes))
+                            Text(storageFileSize(region.residentBytes))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -754,7 +754,7 @@ public struct DiagnosticsView: View {
                     diagnosticsMetric(
                         title: "Monitor budget",
                         value: budget.status,
-                        subtitle: "\(byteCount(budget.snapshotBytes)) \(budget.compactPayloadKind) · \(String(format: "%.1f ms", budget.totalMeasuredMillis)) measured",
+                        subtitle: "\(storageFileSize(budget.snapshotBytes)) \(budget.compactPayloadKind) · \(String(format: "%.1f ms", budget.totalMeasuredMillis)) measured",
                         valueColor: uiPerformanceBudgetStatusColor
                     )
                     diagnosticsMetric(
@@ -779,7 +779,7 @@ public struct DiagnosticsView: View {
                     )
                     diagnosticsMetric(
                         title: "Snapshot bytes",
-                        value: byteCount(budget.snapshotBytes),
+                        value: storageFileSize(budget.snapshotBytes),
                         subtitle: budget.updatedAt.map(relativeTimeLabel(from:)) ?? "waiting for Monitor payload"
                     )
                     diagnosticsMetric(
@@ -1012,9 +1012,9 @@ public struct DiagnosticsView: View {
         case .mcp:
             return "\(state.runtimeLagMetrics.mcpActiveClientCount) clients · \(state.runtimeLagMetrics.mcpHelperCount) helpers"
         case .uiPayloads:
-            return "\(state.uiPerformanceBudgetDiagnostics.status) · \(byteCount(state.uiPerformanceBudgetDiagnostics.snapshotBytes)) monitor payload"
+            return "\(state.uiPerformanceBudgetDiagnostics.status) · \(storageFileSize(state.uiPerformanceBudgetDiagnostics.snapshotBytes)) monitor payload"
         case .memory:
-            return byteCount(state.selfMemoryAttribution?.currentResidentBytes ?? state.runtimeLagMetrics.selfMemoryBytes)
+            return storageFileSize(state.selfMemoryAttribution?.currentResidentBytes ?? state.runtimeLagMetrics.selfMemoryBytes)
         case .eventStream:
             return "\(state.diagnosticsEvents.count) loaded · \(eventClusters.count) groups"
         }
@@ -1347,7 +1347,7 @@ public struct DiagnosticsView: View {
             return "current self telemetry"
         }
         let delta = attribution.peakDeltaFromCurrentBytes
-        let deltaLabel = delta > 0 ? "+\(byteCount(UInt64(delta)))" : byteCount(UInt64(abs(delta)))
+        let deltaLabel = storageFileSizeDelta(delta)
         if let peakAtMillis = attribution.peakAtMillis {
             return "\(relativeTimeLabel(from: peakAtMillis)) · delta \(deltaLabel)"
         }
@@ -1617,18 +1617,4 @@ private func levelColor(_ level: DiagnosticsLevel) -> Color {
 private func formattedTimestamp(_ millis: UInt64) -> String {
     Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
         .formatted(date: .omitted, time: .standard)
-}
-
-/// Cached file-style byte formatter. The class method
-/// ByteCountFormatter.string(fromByteCount:countStyle:) allocates a
-/// throwaway formatter on every call. Caching avoids that overhead
-/// when called multiple times per render (persistence detail rows).
-nonisolated(unsafe) private let diagnosticsByteFormatter: ByteCountFormatter = {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .file
-    return formatter
-}()
-
-private func byteCount(_ bytes: UInt64) -> String {
-    diagnosticsByteFormatter.string(fromByteCount: Int64(bytes))
 }
