@@ -441,19 +441,7 @@ fn shell_quote(path: &str) -> String {
 // labelling the result "GB" made server prose disagree with the Swift
 // rendering of the same byte count (e.g. "7.0 GB" vs "7,5 GB").
 fn human_bytes(bytes: u64) -> String {
-    const KB: f64 = 1000.0;
-    const MB: f64 = 1000.0 * KB;
-    const GB: f64 = 1000.0 * MB;
-    let value = bytes as f64;
-    if value >= GB {
-        format!("{:.1} GB", value / GB)
-    } else if value >= MB {
-        format!("{:.1} MB", value / MB)
-    } else if value >= KB {
-        format!("{:.1} KB", value / KB)
-    } else {
-        format!("{bytes} B")
-    }
+    aetower_byte_format::ByteStyle::Storage.render(bytes)
 }
 
 /// Composite reclaim-recommendation score, computed from row-local factors
