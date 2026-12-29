@@ -90,6 +90,7 @@ enum BrowserAttributionSetup {
             throw error
         }
 
+        try Task.checkCancellation()
         let executableURL = try chromeExecutableURL()
         do {
             try prepareDedicatedProfile()
@@ -99,6 +100,7 @@ enum BrowserAttributionSetup {
             )
         }
 
+        try Task.checkCancellation()
         let process = Process()
         process.executableURL = executableURL
         process.arguments = launchArguments()
@@ -112,6 +114,7 @@ enum BrowserAttributionSetup {
     }
 
     static func probeEndpoint(_ endpoint: String) async throws -> BrowserAttributionEndpointSummary {
+        try Task.checkCancellation()
         guard let url = URL(string: endpoint),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -122,6 +125,7 @@ enum BrowserAttributionSetup {
         request.timeoutInterval = requestTimeoutSeconds
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
+            try Task.checkCancellation()
             if let httpResponse = response as? HTTPURLResponse,
                !(200..<300).contains(httpResponse.statusCode) {
                 throw BrowserAttributionSetupError.invalidResponse(
@@ -132,6 +136,7 @@ enum BrowserAttributionSetup {
         } catch let setupError as BrowserAttributionSetupError {
             throw setupError
         } catch {
+            try Task.checkCancellation()
             throw BrowserAttributionSetupError.endpointUnavailable(error.localizedDescription)
         }
     }
@@ -201,14 +206,23 @@ enum BrowserAttributionSetup {
         return nil
     }
 
-    private static func waitForEndpoint(_ endpoint: String) async throws -> BrowserAttributionEndpointSummary {
+    static func waitForEndpoint(
+        _ endpoint: String,
+        probe: @Sendable (String) async throws -> BrowserAttributionEndpointSummary = probeEndpoint
+    ) async throws -> BrowserAttributionEndpointSummary {
         let started = DispatchTime.now().uptimeNanoseconds
         var lastError: Error?
         while DispatchTime.now().uptimeNanoseconds - started < launchReadinessTimeoutNanoseconds {
-            try? await Task.sleep(nanoseconds: launchReadinessPollNanoseconds)
+            try await Task.sleep(nanoseconds: launchReadinessPollNanoseconds)
+            try Task.checkCancellation()
             do {
-                return try await probeEndpoint(endpoint)
+                let result = try await probe(endpoint)
+                try Task.checkCancellation()
+                return result
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 lastError = error
             }
         }
