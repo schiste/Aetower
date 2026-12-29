@@ -12,6 +12,18 @@ final class ProcessResponsivenessTests: XCTestCase {
         ])
     }
 
+    func testPathRequiresACompleteBoundedUTF8Identity() {
+        let path = "/Example/Δ".utf8CString
+        let bytes = Array(path)
+        let count = Int32(bytes.count - 1)
+        XCTAssertEqual(WindowServerResponsivenessProbe.decodePath(bytes, length: count), "/Example/Δ")
+        for invalid in [-1, 0, count - 1, count + 1, Int32.max] {
+            XCTAssertNil(WindowServerResponsivenessProbe.decodePath(bytes, length: invalid))
+        }
+        XCTAssertNil(WindowServerResponsivenessProbe.decodePath([65, 0, 66, 0], length: 3))
+        XCTAssertNil(WindowServerResponsivenessProbe.decodePath([-1, 0], length: 1))
+    }
+
     func testUnknownIsDistinctFromRespondingAndNotResponding() {
         let empty = ProcessResponsivenessSnapshot()
         XCTAssertNil(empty.isAvailable)
