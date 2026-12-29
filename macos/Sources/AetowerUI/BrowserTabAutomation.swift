@@ -58,38 +58,27 @@ enum BrowserTabAutomation {
             throw BrowserTabAutomationError.osascriptUnavailable
         }
 
-        let process = Process()
-        let stdout = Pipe()
-        let stderr = Pipe()
-        let completed = DispatchSemaphore(value: 0)
-
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", scriptSource]
-        process.standardOutput = stdout
-        process.standardError = stderr
-        process.terminationHandler = { _ in completed.signal() }
-
+        let result: CommandCapture.Output
         do {
-            try process.run()
+            result = try CommandCapture.run(
+                executable: "/usr/bin/osascript",
+                arguments: ["-l", "JavaScript", "-e", scriptSource],
+                timeout: timeoutSeconds
+            )
+        } catch CommandCapture.Failure.timedOut {
+            throw BrowserTabAutomationError.timedOut
         } catch {
             throw BrowserTabAutomationError.commandFailed(error.localizedDescription)
         }
 
-        let timeoutMillis = Int(timeoutSeconds * 1_000)
-        if completed.wait(timeout: .now() + .milliseconds(timeoutMillis)) == .timedOut {
-            process.terminate()
-            _ = completed.wait(timeout: .now() + .milliseconds(250))
-            throw BrowserTabAutomationError.timedOut
-        }
-
-        let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errorData = stderr.fileHandleForReading.readDataToEndOfFile()
+        let outputData = result.stdout
+        let errorData = result.stderr
         let errorText = String(data: errorData, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        guard process.terminationStatus == 0 else {
+        guard result.exitCode == 0 else {
             throw BrowserTabAutomationError.commandFailed(
-                friendlyFailureMessage(errorText.isEmpty ? "osascript exited with \(process.terminationStatus)." : errorText)
+                friendlyFailureMessage(errorText.isEmpty ? "osascript exited with \(result.exitCode)." : errorText)
             )
         }
 
