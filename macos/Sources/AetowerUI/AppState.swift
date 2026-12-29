@@ -381,7 +381,10 @@ public final class AppState {
     public private(set) var snapshotCapturedAtMillis: UInt64 = 0
     private(set) var monitorViewModel = MonitorViewModel.empty
     let processResponsiveness = ProcessResponsivenessMonitor()
-    public private(set) var historySnapshots: [SystemSnapshot] = []
+    private(set) var historyRevision: UInt64 = 0
+    public private(set) var historySnapshots: [SystemSnapshot] = [] {
+        didSet { historyRevision &+= 1 }
+    }
     private var historyLoadPhase = HistoryLoadPhase.idle
     public var historyLoadError: String? { historyLoadPhase.error }
     public private(set) var historyRangeSummary: HistoryRangeSummary?
