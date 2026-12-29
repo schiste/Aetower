@@ -184,8 +184,9 @@ if [ "$IMMUTABLE_SHA256" != "$DIRECT_ZIP_SHA256" ]; then
 fi
 
 compare_remote_artifact "Homebrew cask" "$HOMEBREW_CASK_URL" "$LOCAL_CASK_PATH" "aetower.rb"
-CASK_VERSION="$(sed -n 's/^[[:space:]]*version "\(.*\)".*$/\1/p' "$TMP_DIR/aetower.rb" | head -n 1)"
-CASK_SHA256="$(sed -n 's/^[[:space:]]*sha256 "\(.*\)".*$/\1/p' "$TMP_DIR/aetower.rb" | head -n 1)"
+# shellcheck source=scripts/cask-metadata.sh
+. "$ROOT/scripts/cask-metadata.sh"
+read_cask_metadata "$TMP_DIR/aetower.rb" || exit 1
 if [ "$CASK_VERSION" != "$VERSION,$BUILD_NUMBER" ]; then
     printf 'published Homebrew cask version mismatch: %s != %s,%s\n' \
         "$CASK_VERSION" "$VERSION" "$BUILD_NUMBER" >&2
