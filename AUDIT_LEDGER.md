@@ -1013,3 +1013,21 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - Cargo-deny 0.19.0 rejected all four previously warned packages in 1.435 s. Only four versions and their checksums changed. The serde trio is now 1.0.230 and yoke-derive is 0.8.4. No exception was added. The final offline preflight passed in 1.039 s with the refreshed database, retaining five duplicate-version warnings. A concurrent build can slow the policy check (2.397 s observed). The configuration guard took 0.003 s.
 - All 377 MCP and 293 remaining Rust tests passed including legacy bincode and migration fixtures. Both strict Clippy targets passed. The full script suite ran 560 cases with two Darwin skips. The regenerated notice inventory changed only package versions. Reviewed lockfile dependencies and preserved on-disk and public representations. No source APIs changed.
+
+### Documentation follow-up · A · MCP reference
+
+- `rust/crates/aetower-mcp/src/tools/descriptors/tests/mod.rs:11–87` covers selected fields. `scripts/validate-public-claims.py:221–243` checks only total tool count. High. Assert full read-only and operator-enabled registry equality in Rust, then use an offline gate comparing generated Markdown and FAQ against the same schemas.
+- `docs/mcp-tools.md:1488,1501,1514,1526,1542,1554` has six stale storage descriptions and 26 missing argument rows. High. Add five refresh fields each to hygiene, actions and items page, six including limit to overview, four excluding dirty paths to repository detail, and throttle hint to deep scan. `scripts/generate-mcp-tools-doc.py:89–107` omits array item types and bounds. Generate complete advertised parameters and distinguish runtime defaults.
+- `docs/local-mcp.md:9–49,66–82,104–125` lists only 31 tools and omits the storage family. Medium. Link to the reference, document proxy use and explain that deep scan starts or joins a job. `tools/descriptors.rs:437–445` advertises 8/120 but `tools/storage.rs:190–213,268–288` uses 5/80 when absent. Explicit forensic read mode on four views can trigger a synchronous walk. Preserve all wire schemas and behavior.
+
+### Documentation follow-up · A · Architecture and shipped behavior
+
+- `AADR.md:23,332,438` uses an older preview label and suggests memory-only history and a 250 MB ceiling. Medium. Reflect the eight current workspaces, seven-day SQLite policy from `aetower-core/src/engine.rs:73–86` and the real 24 MiB resident growth budget from `bench.rs:210–215,232`. The 512 MiB diagnostic threshold relates to history storage.
+- `docs/module-breakdown.md:16–47,287,342,377,563–564` presents the original proposed layout and implementation slice next to current ownership. Medium. Map actual Cargo members and Swift package paths separately and label old proposals.
+- `docs/download.md:24`, `docs/features.md:190–191` and `site/index.html:904,964` disagree on platform, command set or preview terminology. Medium. Derive controls from current shipping and CLI sources, preserving preview limitations and all existing links.
+
+### Documentation follow-up · B–D · MCP and architecture
+
+- The Rust registry test rejected a changed description in 0.226 s. Four descriptor cases passed and a separate print-only export exactly matched the fixture. The offline claims check caught stale Markdown and FAQ in 0.130 s and passed after regeneration in 0.081 s. The public reference now contains 161 parameter rows, up from 135. All 38 cached examples are unchanged. The public page covers 48 read-only tools and links to the approval flow for the guarded action. No tool ran to generate the reference.
+- Reviewed the mode and default discrepancies separately from the contract fixture. Both visibility modes, array limits, required arguments and same-count mutations are covered. Strict Linux Clippy, rustfmt, 24 documentation and site cases and the pre-push guard passed. No new Rust clone fingerprints. The suite ran 564 script cases including two Darwin skips.
+- Both architecture controls failed in 0.002 s before correction. They now cover all 22 Cargo workspace members, checked paths, SQLite retention wording and actual performance thresholds. The original implementation proposal has a separate heading. The size of the stored database and growth in process memory are documented separately.

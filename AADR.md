@@ -20,11 +20,10 @@ The primary design decision is therefore:
 - Rank those entities by explainable user impact.
 - Add app-specific context only through explicit, supportable adapters.
 
-As of Developer Preview 0.8.1, this architecture has expanded from a monitor
-into a local operator console with eight product workspaces: Monitor, Activity,
-Storage, Repos, Projects, Agents, System, and Settings. The current product
-direction is maintained in [Product Direction](docs/product-direction.md); this
-document remains the architecture and ADR record.
+The current [Developer Preview](README.md) has eight workspaces. Monitor,
+Activity, Storage, Repos, Projects, Agents, System and Settings share a local
+operator console. [Product Direction](docs/product-direction.md) tracks the
+roadmap. This document records the architecture and its decisions.
 
 ## 2. Product thesis
 
@@ -329,7 +328,12 @@ The system stores a bounded rolling history for:
 - event generation
 - anomaly explanations
 
-History should be in-memory by default with optional persisted diagnostics later.
+The engine keeps the rolling window in memory and persists snapshots locally
+in SQLite (`history.db`). The default seven-day retention window can shrink
+under pressure. The engine starts pruning at a 384 MiB soft limit, with a
+1 GiB hard limit, a 32 MiB WAL budget and a three-hour emergency window.
+The 512 MiB warning concerns the size of the history store on disk. See
+[engine retention policy](rust/crates/aetower-core/src/engine.rs).
 
 ## 6. Core subsystems
 
@@ -431,16 +435,21 @@ This section defines hard engineering goals.
 
 ## 7.2 Efficiency requirements
 
-Initial target budgets for v1 on typical developer laptops:
+The [benchmark gate](rust/crates/aetower-core/src/bench.rs) caps average collection at 100 ms,
+average identity at 15 ms, total p95 at 200 ms and resident memory growth at 24 MiB
+when both memory samples are available. The growth measure is the difference
+between samples. It does not impose an absolute resident memory ceiling.
+
+The original product goals for typical developer laptops were:
 
 - idle CPU overhead: under 1% sustained
 - active refresh CPU overhead: under 2% sustained on common workloads
-- memory footprint: under 150 MB preferred, under 250 MB hard ceiling
-- wakeups: bounded and measurable; avoid per-entity timers
-- disk writes: near-zero in steady state unless diagnostics are explicitly enabled
+- keep the working set below 150 MB where possible
+- bound wakeups and avoid per-entity timers
+- limit steady-state disk writes by coalescing history updates
 - launch time to first usable snapshot: under 2 seconds preferred
 
-These are product budgets, not afterthoughts.
+Measure the product goals separately from the benchmark gate.
 
 ## 7.3 Hot path rules
 
