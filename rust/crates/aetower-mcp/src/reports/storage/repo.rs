@@ -100,29 +100,31 @@ pub fn repository_workspace_refresh_json(
         .map(|rollup| (rollup.root_path.clone(), rollup))
         .collect::<BTreeMap<_, _>>();
 
+    let dirty_by_root = if force || cached_rollups.is_empty() {
+        BTreeMap::new()
+    } else {
+        storage_index.latest_dirty_millis_by_root(requested_roots.iter().map(PathBuf::as_path))?
+    };
     let mut rollups = Vec::new();
     let mut measured_root_count = 0u64;
     let mut reused_root_count = 0u64;
-    for root in requested_roots {
+    for root in &requested_roots {
         let root_key = root.display().to_string();
-        let cached = cached_rollups.get(&root_key);
-        let latest_dirty_millis = storage_index.latest_dirty_millis_for_root(&root);
-        let cache_is_fresh = cached.is_some_and(|rollup| {
-            rollup.complete
-                && captured_at_millis.saturating_sub(rollup.measured_at_millis)
-                    < REPOSITORY_WORKSPACE_FRESH_MILLIS
-                && latest_dirty_millis
-                    .is_none_or(|dirty_millis| dirty_millis <= rollup.measured_at_millis)
-        });
-        if !force && cache_is_fresh {
-            if let Some(cached) = cached {
-                rollups.push(cached.clone());
-                reused_root_count = reused_root_count.saturating_add(1);
-            }
+        if !force
+            && let Some(cached) = cached_rollups.get(&root_key)
+            && cached.complete
+            && captured_at_millis.saturating_sub(cached.measured_at_millis)
+                < REPOSITORY_WORKSPACE_FRESH_MILLIS
+            && dirty_by_root
+                .get(root.as_path())
+                .is_none_or(|&millis| millis <= cached.measured_at_millis)
+        {
+            rollups.push(cached.clone());
+            reused_root_count = reused_root_count.saturating_add(1);
             continue;
         }
 
-        let rollup = measure_repository_workspace(&root, &repository_roots);
+        let rollup = measure_repository_workspace(root, &repository_roots);
         storage_index.store_repository_workspace_rollup(&rollup)?;
         rollups.push(rollup);
         measured_root_count = measured_root_count.saturating_add(1);
