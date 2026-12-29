@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::{MutexGuard, TryLockError};
 
+#[cfg(test)]
+mod concurrency_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StorageScanMode {
     InstantCached,
@@ -774,28 +777,28 @@ impl StorageScanJobManager {
     ) -> StorageScanJobResponse {
         let request =
             StorageScanJobRequest::new(roots, max_depth, limit, mode, throttle_hint, dirty_paths);
-        if let Some(existing) = self.find_active_by_signature(&request.signature) {
+        let existing =
+            Self::find_active_by_signature(&lock_or_recover(&self.jobs), &request.signature);
+        if let Some(existing) = existing {
             return existing.response(true);
         }
 
         let persisted_state = StorageScanStateStore::load_resume_candidate(&request.signature);
         let sequence = self.next_id.fetch_add(1, AtomicOrdering::Relaxed);
         let job_id = format!("storage-scan-{}-{sequence}", storage_now_millis());
-        let job = StorageScanJob::new(job_id.clone(), request, persisted_state);
+        let job = StorageScanJob::new(job_id, request, persisted_state);
         let writer = lock_or_recover(&job.writer);
-        {
-            let mut jobs = lock_or_recover(&self.jobs);
-            jobs.insert(job_id, Arc::clone(&job));
+        if let Some(existing) = self.reserve_or_existing(&job) {
+            return existing.response(true);
         }
         if let Some(initial) = job.active_state() {
             job.persist_and_publish(writer, initial, true, StorageScanStateStore::persist);
         }
 
-        let manager = storage_scan_jobs();
         let job_for_thread = Arc::clone(&job);
         match thread::Builder::new()
             .name("aetower-storage-scan".to_owned())
-            .spawn(move || run_storage_scan_job(manager, job_for_thread))
+            .spawn(move || run_storage_scan_job(self, job_for_thread))
         {
             Ok(handle) => {
                 *lock_or_recover(&job.handle) = Some(handle);
@@ -863,9 +866,23 @@ impl StorageScanJobManager {
         lock_or_recover(&self.jobs).get(job_id).cloned()
     }
 
-    fn find_active_by_signature(&self, signature: &str) -> Option<Arc<StorageScanJob>> {
-        lock_or_recover(&self.jobs)
-            .values()
+    // The initial lookup is a fast path only. A peer can win while we load
+    // resume data, so recheck and register under one guard before doing I/O.
+    fn reserve_or_existing(&self, candidate: &Arc<StorageScanJob>) -> Option<Arc<StorageScanJob>> {
+        let mut jobs = lock_or_recover(&self.jobs);
+        if let Some(existing) = Self::find_active_by_signature(&jobs, &candidate.request.signature)
+        {
+            return Some(existing);
+        }
+        jobs.insert(candidate.id.clone(), Arc::clone(candidate));
+        None
+    }
+
+    fn find_active_by_signature(
+        jobs: &BTreeMap<String, Arc<StorageScanJob>>,
+        signature: &str,
+    ) -> Option<Arc<StorageScanJob>> {
+        jobs.values()
             .find(|job| {
                 job.request.signature == signature && lock_or_recover(&job.state).status.is_active()
             })

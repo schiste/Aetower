@@ -431,3 +431,37 @@ The gate rejected the missing diagnostic and failed the offline contract test in
 The settings gate failed in 0.114 s and passed six cases in 0.175 s. The public reset and clear interfaces delegate to checked paths. Failed writes leave the draft pending and block test telemetry. Partial resets identify failed categories. Independent secret writes can still succeed in part. Thirty-two portable Swift cases passed using fake platform services and extracted view methods. The Linux Observation harness allowed unresolved shared-library symbols at link time. Native integration remains unverified.
 
 Together the 28 focused checks ran in 0.323 s. The script suite ran 230 tests with two Darwin skips. The remaining Rust workspace passed 246 tests. UI sources and tests parsed, graph and reachability passed, strict Apple-target Clippy passed, and the diff review found no new clone fingerprints. Backend fingerprints stayed at 263. Frontend fingerprints fell from 55 to 53. External response shapes, callback semantics, URLs and persisted fields were preserved.
+
+## Wave 3 · #8 · A · Concurrent request ownership
+
+Baseline `89df962`. Inspected lock boundaries, insert/update pairs, async bridge starts, active task dictionaries, provider snapshots and caches. High impact where competing calls can start duplicate mutations or publish old data. Exclude append-only telemetry, purely synchronous UI state and already guarded page fetches (`AppState.swift:4300–4351` uses cancellation and a run ID). No payment, replicated cron, multi-tenant HTTP or webhook writes were identified.
+
+### Backend design · frontier reviewed
+
+`aetower-mcp/src/reports/storage/jobs.rs:777–794,866–873` checks the active registry before loading durable state, then inserts without rechecking. High confidence. Two concurrent starts can return two different jobs for the same signature. Retain the fast lookup. Recheck active status and insert atomically under one registry guard. Only the winner persists and spawns with the same manager. Load, SQLite writes, response construction and thread start stay outside the registry lock. Active and paused equivalents coalesce, terminal equivalents restart, unrelated signatures remain independent. Test ten synchronized callers with the worker blocked and verify one owner.
+
+### #8 · A · Additional candidates
+
+| Location | High-confidence risk | Proposed ownership rule |
+| --- | --- | --- |
+| `storage/state_store.rs:3150–3234,3268,3363–3380,6681–6691`, `incremental.rs:117–123,178,219,345` | Expired worker can finish a new lease. Enqueue or progress can overwrite another claimant. | Preserve active leases and check the existing attempt and lease identity at every terminal write, including the dirty worker. |
+| `storage/state_store.rs:2132,2702–2716,2771`, `report.rs:612`, `incremental.rs:329,337` | A scan clears or defers newer dirty and gap records by path alone. | Bind cleanup to records observed before the walk, including descendants. A concurrent change stays pending. |
+| `StorageScanController.swift:146–180,214–228,272–282`, `StorageHygieneDecodePipeline.swift:53–67` | Stop during synchronous start can strand a worker. Cancellation during decode can still write an old cache. | Order start handoff and publication, avoid cancelling another caller’s coalesced job and keep synchronous I/O off MainActor. |
+| `OAuthConnectorPhase.swift:59–80`, `ProjectsView.swift:141,163,249,264,665–744`, `SettingsView.swift:1424,1450,2192–2244`, `SettingsStore.swift:921–923`, GitHub connector `:131,208–224`, Cloudflare connector `:182,239–256,281–307,367–385` | Several instances can replace a new credential or client ID with a late callback. A stale manual draft can undo a disconnect. | Provider-specific actor ownership and credential revisions, checked immediately before effects. Invalidate on reset and disconnect. Reject stale modified drafts and skip unchanged credentials. |
+| `AppState.swift:989–992,3703–3710,3956–3989,4021–4069,4082–4129,4165–4223` | Repeated reruns or redeploys send duplicate requests. A read can publish after a relink, account change or stop. | Guard by project, link identity, revision and request. Claim a mutation synchronously before dispatch. Release the matching claim on completion. No assumptions about remote idempotency. |
+
+### #8 · A · Reviewed claim and provider designs
+
+Frontier review approved B2 with a write-locked selection or one UPDATE RETURNING, then compare job ID, running state, attempt, lease identity and unexpired deadline on every finish. A stale completion must affect zero rows and be rejected. A single terminal write accounts for remaining work and budget. Enqueue preserves running claims and retry deadlines. Recheck dirty work at settlement inside a transaction. Test two handles, expiry/reclaim, both stale outcomes and late arrivals.
+
+Swift A–C approved. Use separate owner and revision per provider on MainActor. Invalidate previous attempts on takeover and check all bindings. Validate touched draft revisions before the first write. Advance per-provider baselines after each successful write. Invalidate reads on relink, even if the original link is restored. Check project and provider identities on dispatch and settlement. Keep one POST in flight per remote target and action until its own settlement. Verify ten duplicate attempts, provider independence, reverse completion, relinking and stop.
+
+### #8 · A · Reviewed scan handoff and event revision
+
+Order startup acknowledgements per controller. Accept on MainActor before callbacks. Dispose unaccepted active starts off actor only for an originating call. Retain the startup tail through stop and queue one early cancellation without suppressing a terminal result. Decode independently. Serialize cache and baseline commit pairs with an actor and check cancellation again at commit entry. An accepted synchronous commit may finish, but cannot overtake the replacement.
+
+For B3 add internal, backward-compatible revision fields on dirty and gap rows, with existing records starting at zero. Maintain one monotonic revision in `storage_index_meta` on queue mutations. A scan captures a cutoff before walking. Final cleanup and deferral only affect rows at or below it. A size measurement alone must not unconditionally acknowledge a subtree. This avoids dependence on clock order even when events have identical or backdated timestamps. Keep all existing column names, data and wire contracts.
+
+### #8 · B–D · Atomic scan reservation
+
+`test_scan_states.py` rejected a separated check and insert in 0.223 s and passed in 0.183 s. The same guard protects the second lookup and reservation. Only the winner persists and spawns. Review confirmed no registry lock during SQLite, spawning or response construction. Eight targeted tests and all 298 MCP tests passed. Both ten-way races passed ten successive repeats, exercising private candidates and real JSON submission under a held volume slot with cancel, join and restart. Strict Apple-target Clippy and reachability passed.

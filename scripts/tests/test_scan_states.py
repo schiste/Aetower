@@ -21,6 +21,19 @@ def ordered_publication(source):
     return "MutexGuard" in before and "persist(record)" in before
 
 
+def atomic_reservation(source):
+    writes = list(re.finditer(r"\bjobs\s*\.\s*insert\s*\(", source))
+    if len(writes) != 1:
+        return False
+    before = source[:writes[0].start()].rsplit("fn ", 1)[-1]
+    lock = before.rfind("lock_or_recover(&self.jobs)")
+    return (
+        lock >= 0
+        and "find_active_by_signature(&jobs," in before[lock:]
+        and not re.search(r"drop\(jobs\)|StorageScanStateStore|\.spawn\(", before[lock:])
+    )
+
+
 class ScanStateTests(unittest.TestCase):
     def test_lifecycle_flags(self):
         for path in CRATES.glob("*/src/**/*.rs"):
@@ -40,6 +53,15 @@ class ScanStateTests(unittest.TestCase):
     def test_worker_honors_rejected_work(self):
         worker = (STORAGE / "jobs.rs").read_text().split("fn run_storage_scan_job(", 1)[1]
         self.assertNotRegex(worker, r"(?m)^\s*job\.apply\(ScanEvent::Work\(")
+
+    def test_scan_reservation_is_atomic(self):
+        source = (STORAGE / "jobs.rs").read_text()
+        self.assertTrue(atomic_reservation(source), "recheck the active signature under the insert lock")
+        for unsafe in (
+            "find_active_by_signature(&jobs, signature); let mut jobs = lock_or_recover(&self.jobs);",
+            "let jobs = lock_or_recover(&self.jobs); find_active_by_signature(&jobs, signature); drop(jobs);",
+        ):
+            self.assertFalse(atomic_reservation(f"fn start() {{ {unsafe} jobs.insert(id, candidate); }}"))
 
     def test_rejects_early_publication_and_unconditional_updates(self):
         publish = "*lock_or_recover(&self.state) = state;"
