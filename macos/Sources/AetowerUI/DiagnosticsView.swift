@@ -89,6 +89,7 @@ private struct DiagnosticsEventCluster: Identifiable {
 }
 
 public struct DiagnosticsView: View {
+    private static let regionLimit: UInt32 = 6
     let state: AppState
     let settings: SettingsStore
     @State private var searchText = ""
@@ -125,14 +126,17 @@ public struct DiagnosticsView: View {
             isVisible = true
             debouncedSearchText = searchText
             state.setDiagnosticsVisible(true)
-            if state.selfMemoryAttribution == nil {
-                state.loadSelfMemoryAttribution()
-            }
         }
         .onDisappear {
             isVisible = false
             state.setDiagnosticsVisible(false)
             searchFieldFocused = false
+        }
+        .task(id: isVisible && selectedSection == .memory) {
+            guard isVisible, selectedSection == .memory,
+                  !Task.isCancelled, state.selfMemoryAttribution == nil,
+                  !state.selfMemoryAttributionIsLoading else { return }
+            state.loadSelfMemoryAttribution(topRegions: Self.regionLimit)
         }
         .task(id: searchText) {
             let candidate = searchText
@@ -676,7 +680,7 @@ public struct DiagnosticsView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Capture vmmap attribution") {
-                        state.loadSelfMemoryAttribution(force: true)
+                        state.loadSelfMemoryAttribution(force: true, topRegions: Self.regionLimit)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -718,7 +722,7 @@ public struct DiagnosticsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    ForEach(attribution.regions.prefix(6)) { region in
+                    ForEach(attribution.regions.prefix(Int(Self.regionLimit))) { region in
                         HStack {
                             Text(region.regionType)
                                 .font(.subheadline.weight(.semibold))
