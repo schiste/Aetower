@@ -28,12 +28,14 @@ impl Readiness {
         if stdin_fd < 0 || socket_fd < 0 || parent_pid <= 1 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
+        // SAFETY: kqueue takes no arguments. Only a nonnegative result is a new descriptor.
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // The new descriptor is owned immediately, including on setup failure.
+        // SAFETY: Successful kqueue transferred a fresh fd with no other Rust owner.
         let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        // SAFETY: queue owns fd across this call. F_SETFD expects a single int argument.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -58,6 +60,8 @@ impl Readiness {
     fn change(queue: &OwnedFd, changes: &[libc::kevent]) -> io::Result<()> {
         // With no output slots a registration error is returned directly;
         // closing the queue rolls back any earlier registrations on failure.
+        // SAFETY: The queue is borrowed, all registration records are initialized
+        // and the null output pointer is paired with an output count of zero.
         let result = unsafe {
             libc::kevent(
                 queue.as_raw_fd(),
@@ -102,7 +106,10 @@ impl Readiness {
             tv_sec: remaining.as_secs() as libc::time_t,
             tv_nsec: remaining.subsec_nanos() as libc::c_long,
         };
+        // SAFETY: kevent consists of integers and a nullable raw pointer, all zero-valid.
         let mut events = unsafe { std::mem::zeroed::<[libc::kevent; 3]>() };
+        // SAFETY: The queue and timespec stay live. The kernel receives no changes
+        // and writes at most three records to this exclusive local array.
         let count = unsafe {
             libc::kevent(
                 self.queue.as_raw_fd(),
