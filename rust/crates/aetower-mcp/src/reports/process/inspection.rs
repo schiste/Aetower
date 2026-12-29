@@ -320,10 +320,8 @@ pub(crate) fn read_process_environment(pid: u32) -> (Vec<EnvVarEntry>, Option<St
     }
 }
 
-/// Heuristic secret detection: redact by key name (the common case) or by a few
-/// well-known value prefixes (OpenAI `sk-`, GitHub `ghp_`, AWS `AKIA`, PEM).
-pub(crate) fn value_is_secret(key: &str, value: &str) -> bool {
-    const SECRET_KEY_MARKERS: [&str; 11] = [
+fn sensitive_key(key: &str) -> bool {
+    const SECRET_KEY_MARKERS: [&str; 12] = [
         "KEY",
         "TOKEN",
         "SECRET",
@@ -333,17 +331,39 @@ pub(crate) fn value_is_secret(key: &str, value: &str) -> bool {
         "SESSION",
         "CREDENTIAL",
         "PRIVATE",
-        "APIKEY",
-        "ACCESS_KEY",
+        "COOKIE",
+        "SIGNATURE",
+        "BEARER",
     ];
     let upper_key = key.to_ascii_uppercase();
-    if SECRET_KEY_MARKERS
+    SECRET_KEY_MARKERS
         .iter()
         .any(|marker| upper_key.contains(marker))
-    {
+}
+
+/// Keep credentials out of process reports even for generic variable names.
+pub(crate) fn value_is_secret(key: &str, value: &str) -> bool {
+    if sensitive_key(key) {
         return true;
     }
     let trimmed = value.trim_start();
+    if let Some((scheme, _)) = trimmed.split_once(char::is_whitespace)
+        && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+    {
+        return true;
+    }
+    if let Some((_, address)) = trimmed.split_once("://") {
+        let authority = address.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.contains('@')
+            || address
+                .split(['?', '&', '#', ';'])
+                .skip(1)
+                .filter_map(|pair| pair.split_once('='))
+                .any(|(name, _)| sensitive_key(name) || name.eq_ignore_ascii_case("sig"))
+        {
+            return true;
+        }
+    }
     ["sk-", "ghp_", "gho_", "github_pat_", "AKIA", "-----BEGIN"]
         .iter()
         .any(|prefix| trimmed.starts_with(prefix))
@@ -443,12 +463,7 @@ pub(crate) fn parse_procargs2(buffer: &[u8]) -> Vec<(String, String)> {
 }
 
 pub(crate) fn lookup_startup_entry(executable_path: &str) -> Option<StartupEntryInfo> {
-    for (kind, directory) in [
-        ("launch-agent", "/Library/LaunchAgents"),
-        ("launch-daemon", "/Library/LaunchDaemons"),
-        ("user-launch-agent", "~/Library/LaunchAgents"),
-    ] {
-        let directory = directory.replace('~', &std::env::var("HOME").unwrap_or_default());
+    for (kind, directory) in crate::config::launchd_directories() {
         let Ok(entries) = std::fs::read_dir(directory) else {
             continue;
         };
@@ -607,4 +622,26 @@ pub(crate) fn parse_ps_summary(output: &str) -> Result<ProcessPsSummary, String>
         nice_value: parts[5].parse::<i32>().ok(),
         command: (parts.len() > 6).then(|| parts[6..].join(" ")),
     })
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::value_is_secret;
+
+    #[test]
+    fn masks_credentials_even_when_the_variable_name_is_generic() {
+        for value in [
+            "https://name:example@collector.invalid/metrics",
+            "postgres://name@example.invalid/db",
+            "https://example.invalid/path?env=dev&access_token=example",
+            "  bEaReR example",
+            "Basic example",
+        ] {
+            assert!(value_is_secret("SERVICE", value));
+        }
+        assert!(!value_is_secret(
+            "SERVICE",
+            "https://example.invalid/@team?env=dev"
+        ));
+    }
 }
