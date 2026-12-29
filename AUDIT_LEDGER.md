@@ -929,3 +929,10 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 ### #2 follow-up · A · Git subprocesses
 
 - The delayed macOS run on [#163](https://github.com/schiste/Aetower/actions/runs/52437244818) returned 0 of 4,096 expected ignored paths at `aetower-mcp/src/reports/storage/repo.rs:2022`. That PR was replaced, but `reports/command.rs:69–106` still sleeps 2 ms on every stalled nonblocking exchange. High. Reproduce the 650 ms budget failure with constrained Unix socket buffers and replace the fixed sleep with deadline-bounded readiness waiting. Preserve full-duplex draining, existing timeout, reaping and output limits.
+
+### #2 follow-up · B–D · Git subprocesses
+
+- The source check failed in 0.131 s. A standalone harness running Git with a 2 KiB send-buffer request and per-line flushing reproduced the timeout at 650.34 ms. Use poll to wait for either stream to be readable or standard input to accept another write. Sleep only when all streams have closed and only child exit remains. Process ownership, the 16 MiB ceiling per output and the original deadline are unchanged.
+- Under identical constraints, ten Git trials returned all 588,714 bytes from 4,096 paths in 8.20–13.02 ms. The committed small-buffer test uses a line-flushing process. Six targeted Rust cases cover input backpressure, simultaneous output, continuous output and child termination. The 13 adjacent source checks passed in 0.256 s and 494 scripts ran with two Darwin skips. Strict Apple-target Clippy and the quality guard passed. Reviewed EINTR, hangup handling and child teardown. A native rerun is still needed.
+
+- The complete MCP rerun passed 377 tests. Strict Linux Clippy also passed.
