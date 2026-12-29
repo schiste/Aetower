@@ -12,11 +12,8 @@ STAPLE="${AETOWER_STAPLE_PKG:-${AETOWER_STAPLE:-1}}"
 NOTARY_PROFILE="${AETOWER_NOTARY_PROFILE:-}"
 ALLOW_UNSIGNED="${AETOWER_ALLOW_UNSIGNED_PKG:-0}"
 
-if [ ! -d "$APP_DIR" ]; then
-    echo "missing app bundle: $APP_DIR" >&2
-    echo "run sh scripts/release-candidate.sh first" >&2
-    exit 1
-fi
+. "$ROOT/scripts/release-bundle-metadata.sh"
+read_release_bundle_metadata "$APP_DIR"
 
 if [ -z "$INSTALLER_IDENTITY" ]; then
     INSTALLER_IDENTITY="$(
@@ -32,9 +29,7 @@ if [ -z "$INSTALLER_IDENTITY" ] && [ "$ALLOW_UNSIGNED" != "1" ]; then
     exit 1
 fi
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Contents/Info.plist")"
-BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_DIR/Contents/Info.plist")"
-BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Contents/Info.plist")"
+BUNDLE_ID="$(release_bundle_value "$APP_DIR" CFBundleIdentifier)"
 
 mkdir -p "$(dirname "$PKG_PATH")"
 rm -f "$PKG_PATH"

@@ -12,14 +12,9 @@ STAPLE="${AETOWER_STAPLE_DMG:-${AETOWER_STAPLE:-1}}"
 NOTARY_PROFILE="${AETOWER_NOTARY_PROFILE:-}"
 ALLOW_UNSTYLED="${AETOWER_DMG_ALLOW_UNSTYLED:-0}"
 
-if [ ! -d "$APP_DIR" ]; then
-    echo "missing app bundle: $APP_DIR" >&2
-    echo "run sh scripts/release-candidate.sh first" >&2
-    exit 1
-fi
+. "$ROOT/scripts/release-bundle-metadata.sh"
+read_release_bundle_metadata "$APP_DIR"
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Contents/Info.plist")"
-BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_DIR/Contents/Info.plist")"
 VOLUME_NAME="Aetower $VERSION"
 
 WORK_DIR="$(mktemp -d /tmp/aetower-dmg.XXXXXX)"
