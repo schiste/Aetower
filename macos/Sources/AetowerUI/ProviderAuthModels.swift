@@ -153,6 +153,18 @@ public protocol ProviderCredentialSecretStoring {
     func delete(account: String) -> Bool
 }
 
+// Existing secret-store adapters expose only an optional. Keychain reads
+// additionally distinguish a missing item from a failure to unlock or decode it.
+protocol CheckedCredentialReading {
+    func checkedValue(account: String) throws -> String?
+}
+
+extension KeychainProviderCredentialSecretStore: CheckedCredentialReading {
+    func checkedValue(account: String) throws -> String? {
+        try KeychainHelper.checkedValue(account: account)
+    }
+}
+
 public struct KeychainProviderCredentialSecretStore: ProviderCredentialSecretStoring {
     public init() {}
 
@@ -192,7 +204,22 @@ public struct ProviderCredentialStore {
 
     @discardableResult
     func storeBinaryReputationKey(_ key: String) -> Bool {
-        secrets.store(key, account: KeychainHelper.binaryReputationAccount)
+        return secrets.store(key, account: KeychainHelper.binaryReputationAccount)
+    }
+
+    private func checkedSecret(_ account: String) throws -> String? {
+        if let reader = secrets as? CheckedCredentialReading {
+            return normalizedSecret(try reader.checkedValue(account: account))
+        }
+        return normalizedSecret(secrets.retrieve(account: account))
+    }
+
+    func checkedBinaryReputationKey() throws -> String? {
+        try checkedSecret(KeychainHelper.binaryReputationAccount)
+    }
+
+    func checkedManualToken(for provider: ProjectProvider) throws -> String? {
+        try checkedSecret(provider.manualTokenAccount)
     }
 
     public func credentialSource(for provider: ProjectProvider) -> ProviderCredentialSource {
@@ -204,7 +231,12 @@ public struct ProviderCredentialStore {
     }
 
     public func metadata(for provider: ProjectProvider) -> ProviderCredentialMetadata {
-        allMetadata()[provider] ?? ProviderCredentialMetadata()
+        do {
+            return try allMetadata()[provider.rawValue] ?? ProviderCredentialMetadata()
+        } catch {
+            NSLog("Aetower could not read provider credential metadata.")
+            return ProviderCredentialMetadata()
+        }
     }
 
     public func manualToken(for provider: ProjectProvider) -> String? {
@@ -213,18 +245,25 @@ public struct ProviderCredentialStore {
 
     @discardableResult
     public func storeManualToken(_ token: String, for provider: ProjectProvider) -> Bool {
-        let sanitized = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stored = secrets.store(sanitized, account: provider.manualTokenAccount)
-        guard stored else { return false }
-
-        var metadataByProvider = allMetadata()
-        var metadata = metadataByProvider[provider] ?? ProviderCredentialMetadata()
-        metadata.source = sanitized.isEmpty && oauthCredential(for: provider) != nil
-            ? .oauth
-            : sanitized.isEmpty ? .none : .manualToken
-        metadataByProvider[provider] = metadata
-        saveAllMetadata(metadataByProvider)
-        return true
+        let sanitized = normalizedSecret(token)
+        do {
+            var records = try allMetadata()
+            var metadata = records[provider.rawValue] ?? ProviderCredentialMetadata()
+            if sanitized != nil {
+                metadata.source = .manualToken
+            } else if metadata.oauth != nil, try checkedSecret(provider.oauthAccessTokenAccount) != nil {
+                metadata.source = .oauth
+            } else {
+                metadata.source = .none
+            }
+            records[provider.rawValue] = metadata
+            let data = try encodedMetadata(records)
+            guard secrets.store(sanitized ?? "", account: provider.manualTokenAccount) else { return false }
+            saveMetadata(data)
+            return true
+        } catch {
+            return false
+        }
     }
 
     public func oauthCredential(for provider: ProjectProvider) -> ProviderOAuthCredential? {
@@ -254,25 +293,36 @@ public struct ProviderCredentialStore {
         for provider: ProjectProvider
     ) -> Bool {
         guard !credential.accessToken.isEmpty else { return false }
-        let accessStored = secrets.store(
-            credential.accessToken,
-            account: provider.oauthAccessTokenAccount
-        )
-        let refreshStored: Bool
-        if let refreshToken = credential.refreshToken {
-            refreshStored = secrets.store(refreshToken, account: provider.oauthRefreshTokenAccount)
-        } else {
-            refreshStored = secrets.delete(account: provider.oauthRefreshTokenAccount)
+        do {
+            var records = try allMetadata()
+            records[provider.rawValue] = ProviderCredentialMetadata(
+                source: .oauth, oauth: ProviderOAuthCredentialMetadata(credential: credential)
+            )
+            let data = try encodedMetadata(records)
+            let account = provider.oauthAccessTokenAccount
+            let previous = try checkedSecret(account)
+            guard secrets.store(credential.accessToken, account: account) else { return false }
+            let refreshStored: Bool
+            if let refreshToken = credential.refreshToken {
+                refreshStored = secrets.store(refreshToken, account: provider.oauthRefreshTokenAccount)
+            } else {
+                refreshStored = secrets.delete(account: provider.oauthRefreshTokenAccount)
+            }
+            guard refreshStored else {
+                // Keychain cannot atomically replace two accounts. If even rollback
+                // fails, never resolve the new access token with old metadata.
+                if !secrets.store(previous ?? "", account: account) {
+                    records[provider.rawValue]?.oauth = nil
+                    saveMetadata(try encodedMetadata(records))
+                    NSLog("Aetower could not restore a previous OAuth credential. Reconnect the provider.")
+                }
+                return false
+            }
+            saveMetadata(data)
+            return true
+        } catch {
+            return false
         }
-        guard accessStored && refreshStored else { return false }
-
-        var metadataByProvider = allMetadata()
-        metadataByProvider[provider] = ProviderCredentialMetadata(
-            source: .oauth,
-            oauth: ProviderOAuthCredentialMetadata(credential: credential)
-        )
-        saveAllMetadata(metadataByProvider)
-        return true
     }
 
     public func resolvedCredential(for provider: ProjectProvider) -> ResolvedProviderCredential? {
@@ -312,61 +362,88 @@ public struct ProviderCredentialStore {
     }
 
     public func clear(_ provider: ProjectProvider) {
-        secrets.delete(account: provider.manualTokenAccount)
-        secrets.delete(account: provider.oauthAccessTokenAccount)
-        secrets.delete(account: provider.oauthRefreshTokenAccount)
-        var metadataByProvider = allMetadata()
-        metadataByProvider[provider] = ProviderCredentialMetadata()
-        saveAllMetadata(metadataByProvider)
+        do {
+            var records = try allMetadata()
+            records[provider.rawValue] = nil
+            let data = try encodedMetadata(records)
+            guard deleteAccounts(for: provider) else { throw CredentialError.deleteFailed }
+            saveMetadata(data)
+        } catch {
+            NSLog("Aetower could not clear all credentials for a provider.")
+        }
     }
 
     public func clearOAuthCredential(for provider: ProjectProvider) {
-        secrets.delete(account: provider.oauthAccessTokenAccount)
-        secrets.delete(account: provider.oauthRefreshTokenAccount)
-        var metadataByProvider = allMetadata()
-        var metadata = metadataByProvider[provider] ?? ProviderCredentialMetadata()
-        metadata.oauth = nil
-        metadata.source = manualToken(for: provider) == nil ? .none : .manualToken
-        metadataByProvider[provider] = metadata
-        saveAllMetadata(metadataByProvider)
+        do {
+            _ = try removeOAuthCredential(for: provider)
+        } catch {
+            NSLog("Aetower could not disconnect an OAuth credential.")
+        }
+    }
+
+    // Capture the token to revoke before deleting it. Keep the access item and
+    // metadata available for retry if removal of the refresh item fails.
+    func removeOAuthCredential(for provider: ProjectProvider) throws -> String? {
+        var records = try allMetadata()
+        let token = try checkedSecret(provider.oauthAccessTokenAccount)
+        let source: ProviderCredentialSource = try checkedManualToken(for: provider) == nil ? .none : .manualToken
+        records[provider.rawValue] = ProviderCredentialMetadata(source: source)
+        let data = try encodedMetadata(records)
+        guard secrets.delete(account: provider.oauthRefreshTokenAccount) else { throw CredentialError.deleteFailed }
+        guard secrets.delete(account: provider.oauthAccessTokenAccount) else { throw CredentialError.deleteFailed }
+        saveMetadata(data)
+        return token
     }
 
     public func resetAll() {
-        for provider in ProjectProvider.allCases {
-            clear(provider)
+        if !resetAllChecked() {
+            NSLog("Aetower could not clear all provider credentials.")
         }
-        defaults.removeObject(forKey: Self.metadataDefaultsKey)
+    }
+
+    func resetAllChecked() -> Bool {
+        var cleared = true
+        for provider in ProjectProvider.allCases {
+            if !deleteAccounts(for: provider) { cleared = false }
+        }
+        if cleared { defaults.removeObject(forKey: Self.metadataDefaultsKey) }
+        return cleared
+    }
+
+    private func deleteAccounts(for provider: ProjectProvider) -> Bool {
+        let manual = secrets.delete(account: provider.manualTokenAccount)
+        let access = secrets.delete(account: provider.oauthAccessTokenAccount)
+        let refresh = secrets.delete(account: provider.oauthRefreshTokenAccount)
+        return manual && access && refresh
     }
 
     public func metadataJSONData() -> Data? {
         defaults.data(forKey: Self.metadataDefaultsKey)
     }
 
-    private func allMetadata() -> [ProjectProvider: ProviderCredentialMetadata] {
-        guard let data = defaults.data(forKey: Self.metadataDefaultsKey),
-              let decoded = try? JSONDecoder().decode([String: ProviderCredentialMetadata].self, from: data)
-        else {
-            return [:]
-        }
-        return decoded.reduce(into: [:]) { result, entry in
-            guard let provider = ProjectProvider(rawValue: entry.key) else { return }
-            result[provider] = entry.value
-        }
+    private enum CredentialError: Error {
+        case invalidMetadata
+        case deleteFailed
     }
 
-    private func saveAllMetadata(_ metadata: [ProjectProvider: ProviderCredentialMetadata]) {
+    private func allMetadata() throws -> [String: ProviderCredentialMetadata] {
+        guard let stored = defaults.object(forKey: Self.metadataDefaultsKey) else { return [:] }
+        guard let data = stored as? Data else { throw CredentialError.invalidMetadata }
+        return try JSONDecoder().decode([String: ProviderCredentialMetadata].self, from: data)
+    }
+
+    private func encodedMetadata(_ metadata: [String: ProviderCredentialMetadata]) throws -> Data? {
         let retained = metadata.filter { _, value in
             value.source != .none || value.oauth != nil
         }
-        guard !retained.isEmpty else {
-            defaults.removeObject(forKey: Self.metadataDefaultsKey)
-            return
-        }
-        let encoded = Dictionary(uniqueKeysWithValues: retained.map { provider, metadata in
-            (provider.rawValue, metadata)
-        })
-        if let data = try? JSONEncoder().encode(encoded) {
+        return retained.isEmpty ? nil : try JSONEncoder().encode(retained)
+    }
+
+    private func saveMetadata(_ data: Data?) {
+        if let data {
             defaults.set(data, forKey: Self.metadataDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.metadataDefaultsKey)
         }
     }
 

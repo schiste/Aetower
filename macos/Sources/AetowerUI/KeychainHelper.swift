@@ -28,19 +28,30 @@ public enum KeychainHelper {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        // Replace any existing item so we never accumulate duplicates.
-        SecItemDelete(query as CFDictionary)
-        var insert = query
-        insert[kSecValueData as String] = data
-        // ThisDeviceOnly keeps provider tokens out of unencrypted local
-        // backups and device-migration transfers; a leaked backup must not
-        // carry the user's GitHub/Cloudflare credentials off the machine.
-        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        // A locked Keychain or failed replacement must leave the original intact.
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        let insert = query.merging(attributes) { _, value in value }
         return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
     }
 
     /// Retrieve the secret for `account`, or nil if absent.
     public static func retrieve(account: String) -> String? {
+        do {
+            return try checkedValue(account: account)
+        } catch {
+            NSLog("Aetower could not read a Keychain item.")
+            return nil
+        }
+    }
+
+    private struct ReadError: Error {}
+
+    static func checkedValue(account: String) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -50,11 +61,12 @@ public enum KeychainHelper {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess,
             let data = result as? Data,
             let value = String(data: data, encoding: .utf8)
         else {
-            return nil
+            throw ReadError()
         }
         return value
     }
