@@ -120,11 +120,17 @@ jobs:
 
       # Cache just the version-pinned tool; keep its advisory database fetch fresh.
       - name: Restore cargo-deny
+        if: runner.arch != 'X64'
         id: deny-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
           key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ env.CARGO_DENY_VERSION }}
+
+      - name: Install verified Intel tools
+        if: runner.arch == 'X64'
+        timeout-minutes: 8
+        run: sh scripts/install-intel-tools.sh
 
       - name: Install dependency policy tool
         run: |
@@ -171,6 +177,7 @@ jobs:
             swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-
 
       - name: Install remaining quality tools
+        if: runner.arch != 'X64'
         run: brew install gitleaks swiftlint semgrep shellcheck
 
       - name: Run the full local pre-push gate
