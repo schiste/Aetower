@@ -1139,3 +1139,20 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 ### Release cache · B–D · Input coverage
 
 - The gate caught the missing helper and reproduced an identical key across an uncommitted edit. With the helper included, the same source produces a stable key and changing that file invalidates it. Explicit loading of local notarization settings skips the cache. Thirteen focused tests and ShellCheck passed. No signed package was created.
+
+### Rust test discipline · A · Command-line client
+
+- `rust/crates/aetower-cli/src/main.rs:33–118,125–388`, `client.rs:37–69`, `verbs.rs:46–433` expose fourteen verbs and human output paths, but only three table tests executed before this pass. High. The initial Linux coverage report recorded 101 of 790 instrumented lines (12.78%). Compare the live Clap command set with real parse cases, use local socket fixtures for dispatch, and render representative tool responses. Do not start the app, install a system command, sign or contact remote services.
+- `install.rs:22–82` can unlink an unrelated executable on install and remove arbitrary links on uninstall. High. Separate review of symlink ownership and staging is needed before testing destructive paths.
+
+### Command-line tests · B–D · Contracts and A · Defects exposed
+
+- The gate failed in 0.002 s with missing parse and renderer cases. All fourteen command variants now have actual argument fixtures and the executable Clap graph is compared with the cases. Eleven renderer tests and nine socket cases cover ordering, limits, empty and missing fields, typed arguments, errors and exit codes. The client passed 27 tests before behavioral corrections. No live app or real install operation ran.
+- `src/main.rs:127–134` advertises ten rows but requests the eight-row server default. Medium. Pass the requested count within the published 1–50 range from `aetower-mcp/src/tools/descriptors.rs:196` and retain the local display limit.
+- `src/main.rs:295–320` turns diagnostics failure into a healthy exit. High. The planner approved retaining partial JSON with null diagnostics, showing unavailability in text and returning the existing tool failure status documented at `site/pages/cli.md:99–103`. Keep valid incident counts and persistence errors distinct.
+- `src/install.rs:32–83`, `scripts/package-macos-pkg.sh:59–61` and `macos/Sources/AetowerUI/CommandLineToolInstaller.swift:69–103` can replace an unrelated path. High. The planner approved create-only installation, explicit conflict handling, a claim and identity check before removing a matching link, and recovery without overwriting a competing destination. The PKG runs as root and must never execute user-controlled helper code. Settings should delegate asynchronously to the unprivileged bundled tool.
+
+### Command-line tests · B–D · Limits and partial diagnostics
+
+- Both static checks failed against the old dispatcher in 0.006 s. The socket fixtures also saw an empty argument object instead of `top_entities: 10` and success when diagnostics failed. The new requests cover 10, 2, the lower bound of 1 and the upper bound of 50. Human output still honors a zero display limit.
+- A failed second query reports the error on stderr and returns code 4. It preserves the host snapshot and a null diagnostics entry in JSON. Text output retains the host and reports unavailable diagnostics. Incident counts alone still return success. All 28 dispatch, renderer, argument and table tests passed along with strict Linux and Apple-target Rust checks.

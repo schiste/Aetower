@@ -133,7 +133,7 @@ fn run(cli: Cli) -> i32 {
             cli.json,
             cli.watch,
             "aetower_host_summary",
-            json_args(&[]),
+            json_args(&[("top_entities", Value::from(limit.clamp(1, 50)))]),
             |v| verbs::top(v, limit),
         ),
         Command::Findings => display(
@@ -294,29 +294,35 @@ fn run_doctor(client: &Client, as_json: bool) -> i32 {
             return exit::TOOL_ERROR;
         }
     };
-    let diagnostics = client
-        .fetch("aetower_diagnostics_overview", json_args(&[]))
-        .unwrap_or(Value::Null);
-
+    let (diagnostics, diagnostics_failed) =
+        match client.fetch("aetower_diagnostics_overview", json_args(&[])) {
+            Ok(value) => (value, false),
+            Err(error) => {
+                eprintln!("aetower: {error}");
+                (Value::Null, true)
+            }
+        };
+    let unhealthy = diagnostics_failed || verbs::doctor_unhealthy(&diagnostics);
     if as_json {
         println!(
             "{}",
             compact(&json_args(&[
-                ("host_summary", host.clone()),
-                ("diagnostics", diagnostics.clone()),
+                ("host_summary", host),
+                ("diagnostics", diagnostics),
             ]))
         );
     } else {
-        println!(
-            "{}",
-            verbs::doctor(
-                &host,
-                &diagnostics,
-                &client.socket_path().display().to_string()
-            )
-        );
+        let socket = client.socket_path().display().to_string();
+        if diagnostics_failed {
+            println!(
+                "{}Diagnostics unavailable",
+                verbs::doctor_host(&host, &socket)
+            );
+        } else {
+            println!("{}", verbs::doctor(&host, &diagnostics, &socket));
+        }
     }
-    if verbs::doctor_unhealthy(&diagnostics) {
+    if unhealthy {
         exit::TOOL_ERROR
     } else {
         exit::OK

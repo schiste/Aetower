@@ -368,8 +368,7 @@ pub fn repos(payload: &Value, limit: usize) -> String {
     )
 }
 
-/// `aetower doctor` — reachability, capabilities, and engine health.
-pub fn doctor(host_summary: &Value, diagnostics: &Value, socket: &str) -> String {
+pub(super) fn doctor_host(host_summary: &Value, socket: &str) -> String {
     let mut out = String::new();
     out.push_str(&format!("Socket:   {socket}  (reachable)\n"));
     out.push_str(&format!(
@@ -395,6 +394,12 @@ pub fn doctor(host_summary: &Value, diagnostics: &Value, socket: &str) -> String
         out.push_str("\n\n");
     }
 
+    out
+}
+
+/// `aetower doctor` — reachability, capabilities, and engine health.
+pub fn doctor(host_summary: &Value, diagnostics: &Value, socket: &str) -> String {
+    let mut out = doctor_host(host_summary, socket);
     let errors = get_u64(diagnostics, "error_count");
     let warns = get_u64(diagnostics, "warn_count");
     let dropped = get_u64(diagnostics, "dropped_events");

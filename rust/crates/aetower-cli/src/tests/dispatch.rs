@@ -139,15 +139,27 @@ fn dispatch(args: &[&str], exchanges: &[Exchange]) -> i32 {
 }
 
 #[test]
-fn read_verbs_keep_top_and_repo_limits_local() {
+fn top_sends_requested_count_within_the_published_bounds() {
+    for (args, count) in [
+        (&["top"][..], 10),
+        (&["top", "--limit", "2", "--json"], 2),
+        (&["top", "--limit", "0"], 1),
+        (&["top", "--limit", "70"], 50),
+    ] {
+        let response = tool(
+            "aetower_host_summary",
+            json!({"top_entities": count}),
+            json!({"structuredContent":{"top_entities":[]}}),
+        );
+        assert_eq!(dispatch(args, &[response]), exit::OK);
+    }
+}
+
+#[test]
+fn read_verbs_keep_repo_limits_local() {
     for (args, name, payload) in [
         (
-            &["top", "--limit", "2"][..],
-            "aetower_host_summary",
-            json!({"top_entities":[{"display_name":"agent"}]}),
-        ),
-        (
-            &["findings"],
+            &["findings"][..],
             "aetower_top_findings",
             json!({"findings":[{"title":"pressure"}]}),
         ),
@@ -298,15 +310,14 @@ fn doctor_checks_host_then_distinguishes_incidents_from_persistence_failure() {
 }
 
 #[test]
-fn doctor_diagnostics_fetch_failure_is_treated_as_healthy() {
-    let host = read("aetower_host_summary", json!({"sequence":19}));
-    assert_eq!(
-        dispatch(
-            &["doctor", "--json"],
-            &[host, failure("aetower_diagnostics_overview")]
-        ),
-        exit::OK
-    );
+fn doctor_diagnostics_failure_preserves_failure_status() {
+    for args in [&["doctor"][..], &["doctor", "--json"]] {
+        let host = read("aetower_host_summary", json!({"sequence":19}));
+        assert_eq!(
+            dispatch(args, &[host, failure("aetower_diagnostics_overview")]),
+            exit::TOOL_ERROR
+        );
+    }
 }
 
 #[test]
