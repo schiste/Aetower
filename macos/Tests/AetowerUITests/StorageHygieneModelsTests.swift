@@ -277,7 +277,7 @@ final class StorageHygieneModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testStorageOpenWithMissingCacheDoesNotStartImplicitLoad() throws {
+    func testStorageOpenWithMissingCacheDoesNotStartImplicitLoad() async throws {
         let temporarySupportURL = FileManager.default
             .temporaryDirectory
             .appendingPathComponent("aetower-cache-miss-\(UUID().uuidString)", isDirectory: true)
@@ -294,6 +294,7 @@ final class StorageHygieneModelsTests: XCTestCase {
 
         let state = AppState()
         state.ensureStorageHygieneScan(roots: [root.path])
+        await state.storageDisplay.current?.value
 
         XCTAssertNil(state.storageHygieneReport)
         XCTAssertFalse(state.storageHygieneIsLoading)
@@ -302,7 +303,7 @@ final class StorageHygieneModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testStorageDisplayLoadWithDirtyCacheDoesNotStartScan() throws {
+    func testStorageDisplayLoadWithDirtyCacheDoesNotStartScan() async throws {
         let temporarySupportURL = FileManager.default
             .temporaryDirectory
             .appendingPathComponent("aetower-cache-display-passive-\(UUID().uuidString)", isDirectory: true)
@@ -343,6 +344,7 @@ final class StorageHygieneModelsTests: XCTestCase {
 
         let state = AppState()
         state.loadStorageForDisplay(roots: [rootURL.path])
+        await state.storageDisplay.current?.value
 
         XCTAssertNotNil(state.storageHygieneReport)
         XCTAssertFalse(state.storageHygieneIsLoading)
