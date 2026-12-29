@@ -1,59 +1,36 @@
 # Aetower module breakdown
 
-This document defines a concrete initial repository layout and module ownership plan for Aetower.
+## 1. Shipped workspace
 
-Current status: `aetower-collector`, `aetower-identity`, `aetower-attribution`,
-`aetower-friction`, and `aetower-history` are split into dedicated workspace crates, while
-`aetower-core` remains the composition layer for engine, adapters, pipeline, and benchmarks.
+The [Cargo workspace](../rust/Cargo.toml) and the [Swift package](../macos/Package.swift)
+define the build. The current Rust members live under `rust/crates/`.
 
-The design target is:
+| Responsibility | Rust members |
+| --- | --- |
+| Types, time and policy | `aetower-model`, `aetower-time`, `aetower-policy` |
+| Sampling and hardware | `aetower-collector`, `aetower-gpu`, `aetower-sensors` |
+| Process interpretation | `aetower-identity`, `aetower-attribution`, `aetower-friction`, `aetower-reputation` |
+| History and local storage | `aetower-history`, `aetower-persistence`, `aetower-regression` |
+| Diagnostics and export | `aetower-diagnostics`, `aetower-telemetry` |
+| Engine and adapters | `aetower-core` |
+| Swift bridge and binding generator | `aetower-ffi`, `uniffi-bindgen-swift` |
+| Local tools and helper | `aetower-mcp`, `aetower-cli`, `aetower-helper` |
+| Benchmarks | `aetower-bench` |
 
-- deterministic execution
-- bounded resource usage
-- low bridge overhead
-- strong separation between core collection and optional enrichments
+`macos/Sources/AetowerApp` composes the desktop application.
+`macos/Sources/AetowerUI` owns the workspaces and UI state.
+`macos/Sources/AetowerBridge` adapts generated bindings to Swift.
+The generator runs through `scripts/build-rust.sh` and
+`scripts/prepare-swift-bindings.py`. Use `scripts/package-macos.sh` to
+assemble the app. The architecture checks live in `scripts/check-crate-layers.py`
+and `scripts/check-swift-targets.py`.
 
-## 1. Repository layout
+## 2. Original design proposal
 
-```text
-Aetower/
-├── AADR.md
-├── docs/
-│   └── module-breakdown.md
-├── rust/
-│   ├── Cargo.toml
-│   ├── crates/
-│   │   ├── aetower-model/
-│   │   ├── aetower-time/
-│   │   ├── aetower-collector/
-│   │   ├── aetower-identity/
-│   │   ├── aetower-attribution/
-│   │   ├── aetower-friction/
-│   │   ├── aetower-history/
-│   │   ├── aetower-adapters/
-│   │   ├── aetower-bridge/
-│   │   ├── aetower-engine/
-│   │   └── aetower-diagnostics/
-│   └── bindings/
-│       └── uniffi/
-├── macos/
-│   ├── AetowerApp/
-│   ├── AetowerUI/
-│   ├── AetowerBridge/
-│   └── Aetower.xcodeproj
-└── scripts/
-    ├── build-rust.sh
-    ├── package-macos.sh
-    └── generate-uniffi.sh
-```
-
-The split is intentional:
-
-- `rust/` contains the deterministic monitoring core.
-- `macos/` contains only presentation and app packaging concerns.
-- `scripts/` contains reproducible build orchestration.
-
-## 2. Rust workspace design
+The remaining sections record the initial design and implementation order.
+The proposed adapter and engine crates now live in `aetower-core`. The bridge
+uses `aetower-ffi` and AetowerBridge. Use the table above to locate current
+code. Names and exclusions in the proposal describe an earlier plan.
 
 The Rust side should be a workspace with small crates and strict dependency direction.
 
@@ -548,9 +525,9 @@ Avoid:
 - UI-only formatting strings in the core model
 - retaining stale high-cardinality component lists unless user opens detail view
 
-## 8. Suggested first implementation slice
+## 8. Original implementation sequence
 
-Build this first:
+The initial proposal prioritized the following components.
 
 ### Rust
 
