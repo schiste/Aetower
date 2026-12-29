@@ -1047,3 +1047,13 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 ### Storage ownership · A · Page reads
 
 - `macos/Sources/AetowerUI/AppState.swift:317–333,619–628,776–780,1114–1117,4595–4682` shares a page across requests with different roots or limits. Medium. The planner approved one observable pager per owner. Use report, roots, offset, limit and ordering as the key. Coalesce only active or successful identical requests. Invalidate before cancel on stop, refresh or replacement. Retain the prior same-report page on failure and allow retry. Only the matching request may publish.
+
+### Storage ownership · B–D · Installation and classification
+
+- The ownership guard rejected the combined store in 0.002 s. Three migration cases, seven schema/growth checks and the public workflow assertions passed after extraction. The moved file revealed 3.04% duplication. Published and staging tables now expand the same compile-time column list with their distinct keys and suffixes preserved. All 55 original string literals matched byte for byte after expansion. Schema file duplication fell to 0.79%.
+- The classifier guard rejected the 594-line coordinator in 0.109 s and rejects swapped app data and cache stages. Four new precedence fixtures passed on both versions. All 64 rule tuples matched. Seventeen focused native cases including cleanup authorization passed in isolated scratch storage. The full MCP run passed 383 tests with one manual case ignored. Strict Linux and Apple-target Rust analysis, formatting and the 575-case script suite passed with two Darwin skips. The schema-specific cases ran again after sharing columns. No read-before-lock change, error suppression or cleanup privilege change.
+
+### Storage ownership · A · Explorer invalidation
+
+- `macos/Sources/AetowerUI/StorageView.swift:142–148,321–347,641–657,1675–1719,7412–7647,7803–7863,9185–9218,11582–11762` reads search and paging state in a host responsible for unrelated cleanup and scan controls. Medium. The planner approved per-view observable browse state and child views that alone read the query. Keep focus shortcuts, server-page filtering, local moved-path filtering, applied sorting and page clamping. Keep destructive row actions in their existing owner.
+- `StorageView.swift:6887–7411,7723–7802,11521–11581` also handles map navigation and geometry. Medium. The approved next boundary is a child map with retained selection and expansion, lazy table content and a reveal callback.
