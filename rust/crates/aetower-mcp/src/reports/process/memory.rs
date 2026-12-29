@@ -8,11 +8,7 @@ pub(crate) fn build_entity_memory_breakdown(
     top_regions: usize,
 ) -> Result<EntityMemoryBreakdown, String> {
     let snapshot = data_source.latest_snapshot()?;
-    let entity = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.entity_id == entity_id)
-        .ok_or_else(|| format!("Unknown entity_id: {entity_id}"))?;
+    let entity = resolve_entity(&snapshot, entity_id)?;
     let process_ids = entity_process_ids(entity);
     if process_ids.is_empty() {
         return Err(format!(

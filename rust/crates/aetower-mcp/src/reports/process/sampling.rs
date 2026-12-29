@@ -18,11 +18,21 @@ pub(crate) fn build_entity_profile(
     top_stacks: usize,
 ) -> Result<EntityProfileReport, String> {
     let snapshot = data_source.latest_snapshot()?;
-    let entity = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.entity_id == entity_id)
-        .ok_or_else(|| format!("Unknown entity_id: {entity_id}"))?;
+    let entity = resolve_entity(&snapshot, entity_id)?;
+    profile_from_entity(
+        entity,
+        snapshot.captured_at_millis,
+        duration_seconds,
+        top_stacks,
+    )
+}
+
+fn profile_from_entity(
+    entity: &aetower_model::EntitySnapshot,
+    captured_at_millis: u64,
+    duration_seconds: u64,
+    top_stacks: usize,
+) -> Result<EntityProfileReport, String> {
     let process_ids = entity_process_ids(entity);
     if process_ids.is_empty() {
         return Err(format!(
@@ -53,7 +63,7 @@ pub(crate) fn build_entity_profile(
         "No non-empty sampled stacks were captured.".to_owned()
     };
     Ok(EntityProfileReport {
-        captured_at_millis: snapshot.captured_at_millis,
+        captured_at_millis,
         entity_id: entity.entity_id.clone(),
         display_name: entity.display_name.clone(),
         duration_seconds,
@@ -86,16 +96,25 @@ pub(crate) fn build_wakeup_attribution(
     top_stacks: usize,
 ) -> Result<WakeupAttributionReport, String> {
     let snapshot = data_source.latest_snapshot()?;
-    let entity = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.entity_id == entity_id)
-        .ok_or_else(|| format!("Unknown entity_id: {entity_id}"))?;
+    wakeup_from_snapshot(&snapshot, entity_id, duration_seconds, top_stacks)
+}
+
+fn wakeup_from_snapshot(
+    snapshot: &SystemSnapshot,
+    entity_id: &str,
+    duration_seconds: u64,
+    top_stacks: usize,
+) -> Result<WakeupAttributionReport, String> {
+    let entity = resolve_entity(snapshot, entity_id)?;
     let process_wakeups_per_second = entity.metrics.wakeups_per_second;
     let display_link_state = build_display_link_state_report(entity);
 
-    let profile =
-        build_entity_profile(data_source, entity_id, duration_seconds, top_stacks.max(3))?;
+    let profile = profile_from_entity(
+        entity,
+        snapshot.captured_at_millis,
+        duration_seconds,
+        top_stacks.max(3),
+    )?;
     let mut grouped = BTreeMap::<(String, String), SampledStackReport>::new();
     for stack in &profile.top_stacks {
         let key = (
@@ -676,6 +695,28 @@ fn parse_key_f32_with_suffix(input: &str, key: &str, suffix: &str) -> Option<f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wakeup_uses_the_supplied_entity_even_when_no_pids_are_attributed() {
+        let snapshot = SystemSnapshot {
+            entities: vec![aetower_model::EntitySnapshot {
+                entity_id: "example".to_owned(),
+                display_name: "Observed".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (id, expected) in [
+            ("missing", "Unknown entity_id: missing"),
+            (
+                "example",
+                "Entity Observed has no attributed process IDs to profile.",
+            ),
+        ] {
+            let error = wakeup_from_snapshot(&snapshot, id, 1, 1).err();
+            assert_eq!(error.as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn process_sample_limits_preserve_the_existing_bounds() {
