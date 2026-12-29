@@ -3,6 +3,8 @@ use std::sync::{MutexGuard, TryLockError};
 
 #[cfg(test)]
 mod concurrency_tests;
+mod retention;
+use retention::JobRegistry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StorageScanMode {
@@ -579,7 +581,6 @@ struct StorageScanJob {
     // see the last published snapshot without waiting on the SQLite writer.
     writer: Mutex<()>,
     state: Mutex<StorageScanJobState>,
-    handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl StorageScanJob {
@@ -602,7 +603,6 @@ impl StorageScanJob {
                 throttle.reason.clone(),
                 persisted_state.as_ref(),
             )),
-            handle: Mutex::new(None),
         })
     }
 
@@ -751,7 +751,7 @@ impl StorageScanJob {
 
 struct StorageScanJobManager {
     next_id: AtomicU64,
-    jobs: Mutex<BTreeMap<String, Arc<StorageScanJob>>>,
+    jobs: Mutex<JobRegistry>,
     active_volume_keys: Mutex<BTreeSet<String>>,
     volume_condvar: Condvar,
 }
@@ -760,7 +760,7 @@ impl StorageScanJobManager {
     fn new() -> Self {
         Self {
             next_id: AtomicU64::new(1),
-            jobs: Mutex::new(BTreeMap::new()),
+            jobs: Mutex::default(),
             active_volume_keys: Mutex::new(BTreeSet::new()),
             volume_condvar: Condvar::new(),
         }
@@ -777,6 +777,7 @@ impl StorageScanJobManager {
     ) -> StorageScanJobResponse {
         let request =
             StorageScanJobRequest::new(roots, max_depth, limit, mode, throttle_hint, dirty_paths);
+        self.expire_finished();
         let existing =
             Self::find_active_by_signature(&lock_or_recover(&self.jobs), &request.signature);
         if let Some(existing) = existing {
@@ -798,15 +799,21 @@ impl StorageScanJobManager {
         let job_for_thread = Arc::clone(&job);
         match thread::Builder::new()
             .name("aetower-storage-scan".to_owned())
-            .spawn(move || run_storage_scan_job(self, job_for_thread))
-        {
+            .spawn(move || {
+                run_storage_scan_job(self, Arc::clone(&job_for_thread));
+                self.retire(&job_for_thread);
+                self.expire_finished();
+            }) {
             Ok(handle) => {
-                *lock_or_recover(&job.handle) = Some(handle);
+                lock_or_recover(&self.jobs)
+                    .workers
+                    .insert(job.id.clone(), handle);
             }
             Err(error) => {
                 job.apply(ScanEvent::Fail(format!(
                     "failed to spawn storage scan job: {error}"
                 )));
+                self.retire(&job);
             }
         }
         job.response(false)
@@ -837,6 +844,7 @@ impl StorageScanJobManager {
     fn cancel(&self, job_id: &str) -> Option<StorageScanJobResponse> {
         self.job(job_id).map(|job| {
             job.apply(ScanEvent::Cancel);
+            self.retire(&job);
             self.volume_condvar.notify_all();
             job.response(false)
         })
@@ -863,6 +871,7 @@ impl StorageScanJobManager {
     }
 
     fn job(&self, job_id: &str) -> Option<Arc<StorageScanJob>> {
+        self.expire_finished();
         lock_or_recover(&self.jobs).get(job_id).cloned()
     }
 
@@ -874,15 +883,16 @@ impl StorageScanJobManager {
         {
             return Some(existing);
         }
-        jobs.insert(candidate.id.clone(), Arc::clone(candidate));
+        jobs.insert(Arc::clone(candidate));
         None
     }
 
     fn find_active_by_signature(
-        jobs: &BTreeMap<String, Arc<StorageScanJob>>,
+        jobs: &JobRegistry,
         signature: &str,
     ) -> Option<Arc<StorageScanJob>> {
-        jobs.values()
+        jobs.active
+            .values()
             .find(|job| {
                 job.request.signature == signature && lock_or_recover(&job.state).status.is_active()
             })

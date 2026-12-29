@@ -43,11 +43,11 @@ fn scan_reservation_rechecks_all_prepared_candidates() {
         .collect::<Vec<_>>();
     let results = simultaneous(|index| manager.reserve_or_existing(&candidates[index]));
     let jobs = lock_or_recover(&manager.jobs);
-    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs.active.len(), 1);
     assert_eq!(results.iter().filter(|result| result.is_none()).count(), 1);
     for (index, existing) in results.iter().enumerate() {
         let job = existing.as_ref().unwrap_or(&candidates[index]);
-        assert!(Arc::ptr_eq(&jobs[&job.id], job));
+        assert!(Arc::ptr_eq(&jobs.active[&job.id], job));
     }
 }
 
@@ -102,15 +102,13 @@ fn scan_start_coalesces_ten_concurrent_requests_and_allows_restart() {
         CALLERS - 1
     );
     let cancel_and_join = |id: &str| {
+        let worker = lock_or_recover(&manager.jobs).workers.remove(id);
         assert!(
             manager
                 .cancel(id)
                 .is_some_and(|job| job.status == "cancelled")
         );
-        let Some(job) = manager.job(id) else {
-            panic!("missing job");
-        };
-        let worker = lock_or_recover(&job.handle).take();
+        assert!(manager.job(id).is_some());
         assert!(worker.is_some_and(|handle| handle.join().is_ok()));
     };
     cancel_and_join(id);
