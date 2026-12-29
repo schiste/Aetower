@@ -106,6 +106,62 @@ struct RepositoryInventoryRefreshState: Equatable, Sendable {
     }
 }
 
+private struct PreparedStorageSituation: Sendable {
+    let value: StorageSituationModel
+    let signature: String
+
+    init(_ decoded: StorageSituationModel) {
+        var situation = decoded
+        situation.volumeStates = StorageVolumeCapacityEnricher.enrich(situation.volumeStates)
+        value = situation
+        signature = AppState.storageSituationPublishSignature(situation)
+    }
+
+    static func decode(_ result: JsonQueryResult) throws -> Self? {
+        guard let data = result.json?.data(using: .utf8), !Task.isCancelled else { return nil }
+        let value = try AetowerJSON.snakeCaseDecoder().decode(StorageSituationModel.self, from: data)
+        guard !Task.isCancelled else { return nil }
+        return Self(value)
+    }
+}
+
+private struct StorageDisplayRead: Sendable {
+    var cache: StorageHygieneReportCacheDisplayLoadResult?
+    var situation: PreparedStorageSituation?
+    var errorMessage: String?
+    var decodeError: Error?
+
+    static func read(
+        bridge: EngineBridge, roots: [String], loadCache: Bool, scanPreview: Bool
+    ) -> Self {
+        var display = Self()
+        var situationRoots = roots
+        if loadCache {
+            display.cache = StorageHygieneReportCacheStore.loadForDisplay(roots: roots)
+            if case let .hit(hit) = display.cache {
+                situationRoots = hit.cache.report.roots
+            } else if scanPreview {
+                return display
+            }
+        }
+        guard !Task.isCancelled else { return display }
+        let result = bridge.storageSituationJSON(roots: situationRoots)
+        do {
+            display.situation = try PreparedStorageSituation.decode(result)
+        } catch {
+            display.decodeError = error
+        }
+        if display.situation == nil {
+            if let error = result.errorMessage, !error.isEmpty {
+                display.errorMessage = error
+            } else if result.json?.isEmpty != false {
+                display.errorMessage = "Storage situation could not be collected."
+            }
+        }
+        return display
+    }
+}
+
 private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
     weak var state: AppState?
 
@@ -127,22 +183,25 @@ private final class StorageHygieneMainActorPublisher: @unchecked Sendable {
     }
 
     @MainActor
-    func publishStorageSituation(_ situation: StorageSituationModel, updateEstimate: Bool) {
-        guard !Task.isCancelled else { return }
-        state?.publishStorageSituation(situation, updateEstimate: updateEstimate)
+    func publishStorageSituation(_ situation: PreparedStorageSituation, poll: StorageDisplayLoader.Poll) {
+        guard !Task.isCancelled, state?.storageDisplay.accept(poll) == true else { return }
+        state?.publishStorageSituation(situation, updateEstimate: true)
     }
 
     @MainActor
     func publishStorageOwnershipRefreshFinished(
-        _ situation: StorageSituationModel?,
+        _ situation: PreparedStorageSituation?,
+        poll: StorageDisplayLoader.Poll? = nil,
         errorMessage: String?
     ) {
-        state?.finishStorageOwnershipRefresh(situation, errorMessage: errorMessage)
+        guard !Task.isCancelled else { return }
+        let accepted = situation != nil && poll.map { state?.storageDisplay.accept($0) == true } == true
+        state?.finishStorageOwnershipRefresh(accepted ? situation : nil, errorMessage: errorMessage)
     }
 
     @MainActor
-    func storageSituationPollRoots() -> [String]? {
-        state?.storageSituationPollRootsForBackground()
+    func storageSituationPollRoots() -> StorageDisplayLoader.Poll? {
+        state?.storageDisplay.beginPoll()
     }
 
     @MainActor
@@ -479,7 +538,8 @@ public final class AppState {
     @ObservationIgnored private let storageSituationLiveRefreshTask = AppStateTask()
     @ObservationIgnored private let storageSituationMaintenanceTask = AppStateTask()
     @ObservationIgnored private var storageSituationPublishSignature: String?
-    @ObservationIgnored private var storageSituationPollRoots: [String] = []
+    @ObservationIgnored let storageDisplay = StorageDisplayLoader()
+    @ObservationIgnored private var storageSituationRoots: [String]?
     @ObservationIgnored private var lastStorageVolumeCapacityRefreshDate = Date.distantPast
     @ObservationIgnored private var lastStorageBacklogDecisionDiagnosticMillis: UInt64 = 0
     @ObservationIgnored private var lastStorageBacklogDecisionDiagnosticKey: String?
@@ -625,8 +685,6 @@ public final class AppState {
     private var diagnosticsLoadTask: Task<Void, Never>?
     @ObservationIgnored
     private var persistenceScanTask: Task<Void, Never>?
-    @ObservationIgnored
-    private var storageHygieneTask: Task<Void, Never>?
     @ObservationIgnored
     private let storageScheduledScanTask = AppStateTask()
     @ObservationIgnored
@@ -974,8 +1032,7 @@ public final class AppState {
         storageItemsPageTask = nil
         storageItemsPageRunID = nil
         storageItemsPageIsLoading = false
-        storageHygieneTask?.cancel()
-        storageHygieneTask = nil
+        storageDisplay.cancel()
         storageSituationLiveRefreshTask.cancel()
         storageSituationMaintenanceTask.cancel()
         storageHygieneIsVerifyingCache = false
@@ -2175,42 +2232,71 @@ public final class AppState {
         return "Latest storage totals are incomplete; rerun when the machine is idle."
     }
 
-    @discardableResult
     private func loadStorageSituationForDisplay(
-        roots: [String] = [],
-        updateEstimate: Bool = true
-    ) -> Bool {
-        storageSituationPollRoots = roots
-        let result = bridge.storageSituationJSON(roots: roots)
-        guard let situation = decodeJsonQueryResult(result, as: StorageSituationModel.self) else {
-            if let message = jsonQueryErrorMessage(
-                result,
-                fallback: "Storage situation could not be collected."
-            ) {
-                recordLocalDiagnosticsEvent(
-                    level: .warn,
-                    subsystem: .ui,
-                    eventType: "storage-situation-load-failed",
-                    message: message
-                )
+        roots: [String], reportRoots: [String]? = nil, loadCache: Bool = false,
+        scanPreview: Bool = false, inventory: Bool = false
+    ) {
+        let bridge = self.bridge
+        // The repository fingerprint cache is keyed by the original request.
+        // Situation reads and polls follow the report's resolved roots.
+        let situationRoots = reportRoots ?? roots
+        storageDisplay.load(owner: self, roots: situationRoots, inventory: inventory, read: {
+            StorageDisplayRead.read(
+                bridge: bridge, roots: situationRoots, loadCache: loadCache, scanPreview: scanPreview
+            )
+        }) { state, display, needsInventory in
+            state.finishStorageDisplay(display, scanPreview: scanPreview)
+            if needsInventory, state.storageHygieneReport?.roots == state.storageDisplay.roots {
+                state.refreshRepositoryInventoryForVisibleCache(roots: roots)
             }
-            return false
         }
-        publishStorageSituation(situation, updateEstimate: updateEstimate)
-        return true
+    }
+
+    private func finishStorageDisplay(_ display: StorageDisplayRead, scanPreview: Bool) {
+        if let error = display.decodeError {
+            recordLocalDiagnosticsEvent(
+                level: .warn,
+                subsystem: .ui,
+                eventType: "report-decode-failed",
+                message: "Could not decode StorageSituationModel: \(Self.decodeErrorSummary(error))",
+                fields: [DiagnosticsField(key: "model", value: "StorageSituationModel")]
+            )
+        }
+        if let message = display.errorMessage {
+            recordLocalDiagnosticsEvent(
+                level: .warn,
+                subsystem: .ui,
+                eventType: "storage-situation-load-failed",
+                message: message
+            )
+        }
+        if case let .hit(hit) = display.cache {
+            storageDisplay.adoptCacheRoots(hit.cache.report.roots)
+            publishStorageHygieneCacheHit(hit.cache, scanPreview: scanPreview)
+            if let reason = hit.staleReason {
+                publishStorageHygieneCacheStale(reason: reason)
+            }
+        }
+        if let situation = display.situation {
+            publishStorageSituation(situation, updateEstimate: !scanPreview)
+        }
+        if case let .miss(reason) = display.cache, !scanPreview {
+            publishStorageHygieneCacheStale(reason: reason)
+            publishStorageHygieneCacheMissAwaitingScan(reason: reason)
+        }
     }
 
     fileprivate func publishStorageSituation(
-        _ decodedSituation: StorageSituationModel,
+        _ prepared: PreparedStorageSituation,
         updateEstimate: Bool
     ) {
-        var situation = decodedSituation
-        situation.volumeStates = StorageVolumeCapacityEnricher.enrich(situation.volumeStates)
-        let signature = Self.storageSituationPublishSignature(situation)
+        storageSituationRoots = storageDisplay.roots
+        let situation = prepared.value
+        let signature = prepared.signature
 
         // The compatibility report can arrive after the situation snapshot. Keep
         // its cheap volume facts live even when the situation itself is unchanged.
-        if var report = storageHygieneReport,
+        if var report = storageHygieneReport, report.roots == storageDisplay.roots,
            Self.storageVolumePublishSignature(report.volumeStates)
                != Self.storageVolumePublishSignature(situation.volumeStates) {
             report.volumeStates = situation.volumeStates
@@ -2236,20 +2322,31 @@ public final class AppState {
         }
         lastStorageVolumeCapacityRefreshDate = now
 
-        if let situation = storageSituation {
-            // Publication refreshes capacity once. Enriching here too repeats
-            // the same filesystem/CacheDelete queries on every capacity tick.
-            publishStorageSituation(situation, updateEstimate: false)
-        } else if var report = storageHygieneReport {
-            let refreshedVolumes = StorageVolumeCapacityEnricher.enrich(report.volumeStates)
-            guard Self.storageVolumePublishSignature(report.volumeStates)
-                    != Self.storageVolumePublishSignature(refreshedVolumes)
-            else {
-                return
+        guard !storageHygieneIsLoading else { return }
+        if let situation = storageSituation, storageSituationRoots == storageDisplay.roots {
+            storageDisplay.refreshCapacity(owner: self, read: {
+                PreparedStorageSituation(situation)
+            }) { state, prepared in
+                state.publishStorageSituation(prepared, updateEstimate: false)
             }
-            report.volumeStates = refreshedVolumes
-            storageHygieneReport = report
+        } else if let volumes = storageHygieneReport?.volumeStates {
+            storageDisplay.refreshCapacity(owner: self, read: {
+                Self.refreshStorageVolumes(volumes)
+            }) { state, refreshed in
+                guard var report = state.storageHygieneReport,
+                      Self.storageVolumePublishSignature(report.volumeStates)
+                        != Self.storageVolumePublishSignature(refreshed)
+                else { return }
+                report.volumeStates = refreshed
+                state.storageHygieneReport = report
+            }
         }
+    }
+
+    nonisolated private static func refreshStorageVolumes(
+        _ volumes: [StorageVolumeStateModel]
+    ) -> [StorageVolumeStateModel] {
+        StorageVolumeCapacityEnricher.enrich(volumes)
     }
 
     nonisolated static func storageSituationPublishSignature(
@@ -2320,10 +2417,6 @@ public final class AppState {
                 "\($0.path)|\($0.totalBytes)|\($0.freeNowBytes)|\($0.availableBytes)|\($0.purgeableBytesEstimate)|\($0.importantUsageAvailableBytes ?? 0)|\($0.opportunisticUsageAvailableBytes ?? 0)"
             }
             .joined(separator: ",")
-    }
-
-    fileprivate func storageSituationPollRootsForBackground() -> [String] {
-        storageSituationPollRoots
     }
 
     fileprivate func storageBacklogDrainDecision() -> StorageBacklogDrainDecision {
@@ -2449,13 +2542,13 @@ public final class AppState {
                 } catch {
                     break
                 }
-                guard let roots = await publisher.storageSituationPollRoots(), !Task.isCancelled,
-                      let result = bridge?.storageSituationJSON(roots: roots) else { break }
+                guard let poll = await publisher.storageSituationPollRoots(), !Task.isCancelled,
+                      let result = bridge?.storageSituationJSON(roots: poll.roots) else { break }
                 guard !Task.isCancelled else { break }
                 guard let situation = Self.decodeStorageSituationForBackground(result) else {
                     continue
                 }
-                await publisher.publishStorageSituation(situation, updateEstimate: true)
+                await publisher.publishStorageSituation(situation, poll: poll)
             }
         })
     }
@@ -2473,11 +2566,11 @@ public final class AppState {
             }
             while !Task.isCancelled {
                 guard let decision = await publisher.storageBacklogDrainDecision(),
-                      let roots = await publisher.storageSituationPollRoots(),
+                      let poll = await publisher.storageSituationPollRoots(),
                       !Task.isCancelled else { break }
                 let result = decision.shouldDrain
-                    ? bridge?.storageBacklogDrainJSON(roots: roots)
-                    : bridge?.storageSituationJSON(roots: roots)
+                    ? bridge?.storageBacklogDrainJSON(roots: poll.roots)
+                    : bridge?.storageSituationJSON(roots: poll.roots)
                 guard let result, !Task.isCancelled else { break }
                 guard let situation = Self.decodeStorageSituationForBackground(result) else {
                     await publisher.publishStorageBacklogDrainStatus(
@@ -2495,9 +2588,9 @@ public final class AppState {
                     continue
                 }
 
-                await publisher.publishStorageSituation(situation, updateEstimate: true)
+                await publisher.publishStorageSituation(situation, poll: poll)
 
-                let queueNeedsWork = situation.dirtyPaths.hasPendingMaintenance
+                let queueNeedsWork = situation.value.dirtyPaths.hasPendingMaintenance
                 await publisher.publishStorageBacklogDrainStatus(
                     state: queueNeedsWork ? (decision.shouldDrain ? "published" : "paused") : "idle",
                     reason: queueNeedsWork ? decision.reason : "queue-clean",
@@ -2520,11 +2613,8 @@ public final class AppState {
 
     nonisolated private static func decodeStorageSituationForBackground(
         _ result: JsonQueryResult
-    ) -> StorageSituationModel? {
-        guard let payload = result.json?.data(using: .utf8) else {
-            return nil
-        }
-        return try? AetowerJSON.snakeCaseDecoder().decode(StorageSituationModel.self, from: payload)
+    ) -> PreparedStorageSituation? {
+        try? PreparedStorageSituation.decode(result)
     }
 
     private func updateStorageEstimateStatus(situation: StorageSituationModel) {
@@ -3137,8 +3227,7 @@ public final class AppState {
     /// Load cache-first storage facts and refresh repository inventory signals.
     /// Storage report scans are explicit operator actions.
     func ensureRepositoryInventoryResponsiveLoad(roots: [String] = []) {
-        loadStorageForDisplay(roots: roots)
-        refreshRepositoryInventoryForVisibleCache(roots: roots)
+        requestStorageDisplay(roots: roots, inventory: true)
     }
 
     /// Refresh the durable whole-volume ownership generation. The Storage view
@@ -3175,17 +3264,18 @@ public final class AppState {
                 )
                 return
             }
-            let situationResult = bridge.storageSituationJSON(roots: [])
+            guard let poll = await publisher.storageSituationPollRoots(), !Task.isCancelled else { return }
+            let situationResult = bridge.storageSituationJSON(roots: poll.roots)
             let situation = Self.decodeStorageSituationForBackground(situationResult)
             await publisher.publishStorageOwnershipRefreshFinished(
-                situation,
+                situation, poll: poll,
                 errorMessage: situation == nil ? "Ownership snapshot could not be decoded." : nil
             )
         }
     }
 
     fileprivate func finishStorageOwnershipRefresh(
-        _ situation: StorageSituationModel?,
+        _ situation: PreparedStorageSituation?,
         errorMessage: String?
     ) {
         guard !Task.isCancelled else { return }
@@ -3202,28 +3292,24 @@ public final class AppState {
     }
 
     func loadStorageForDisplay(roots: [String] = []) {
-        loadStorageSituationForDisplay(roots: roots)
-        guard !storageHygieneIsLoading, !storageHygieneIsVerifyingCache else { return }
-        if let storageHygieneReport,
-           roots.isEmpty || Self.storageHygieneReportMatchesRequestedRoots(storageHygieneReport, roots: roots)
-        {
-            updateStorageEstimateStatus(report: storageHygieneReport)
-            return
-        }
-        storageHygieneTask?.cancel()
+        requestStorageDisplay(roots: roots, inventory: false)
+    }
 
-        switch StorageHygieneReportCacheStore.loadForDisplay(roots: roots) {
-        case let .hit(display):
-            publishStorageHygieneCacheHit(display.cache)
-            if let staleReason = display.staleReason {
-                publishStorageHygieneCacheStale(reason: staleReason)
-            }
-            return
-        case let .miss(reason):
-            publishStorageHygieneCacheStale(reason: reason)
-            publishStorageHygieneCacheMissAwaitingScan(reason: reason)
-            return
+    private func requestStorageDisplay(roots: [String], inventory: Bool) {
+        guard !storageHygieneIsLoading, !storageHygieneIsVerifyingCache else { return }
+        let visible = storageHygieneReport.flatMap { report in
+            roots.isEmpty || Self.storageHygieneReportMatchesRequestedRoots(report, roots: roots)
+                ? report : nil
         }
+        if let visible {
+            updateStorageEstimateStatus(report: visible)
+        } else {
+            repositoryInventorySignalTask?.cancel()
+            repositoryInventoryRefreshState = nil
+        }
+        loadStorageSituationForDisplay(
+            roots: roots, reportRoots: visible?.roots, loadCache: visible == nil, inventory: inventory
+        )
     }
 
     func ensureStorageHygieneScan(roots: [String] = []) {
@@ -3524,17 +3610,6 @@ public final class AppState {
         limit: UInt32 = 200,
         mode: String = "fast_changed_only"
     ) {
-        storageHygieneTask?.cancel()
-
-        if storageHygieneReport == nil,
-           case let .hit(display) = StorageHygieneReportCacheStore.loadForDisplay(roots: roots)
-        {
-            publishStorageHygieneCacheHit(display.cache)
-            if let staleReason = display.staleReason {
-                publishStorageHygieneCacheStale(reason: staleReason)
-            }
-        }
-
         let dirtySummary = StorageRootChangeJournal.summary(sampleLimit: 4)
         recordLocalDiagnosticsEvent(
             level: .info,
@@ -4447,12 +4522,17 @@ public final class AppState {
         limit: UInt32,
         mode: String
     ) {
+        storageDisplay.cancel(roots: roots)
+        repositoryInventorySignalTask?.cancel()
         configureStorageHygieneLoadWatchdog(mode: mode)
         storageHygieneIsLoading = true
         storageHygieneIsVerifyingCache = false
         storageHygieneError = nil
         repositoryInventoryRefreshState = nil
         storageScanJob = nil
+        if storageHygieneReport == nil {
+            loadStorageSituationForDisplay(roots: roots, loadCache: true, scanPreview: true)
+        }
         let dirtyPaths = StorageRootChangeJournal.dirtyPaths()
         recordLocalDiagnosticsEvent(
             level: .info,
@@ -4479,18 +4559,19 @@ public final class AppState {
         )
     }
 
-    fileprivate func publishStorageHygieneCacheHit(_ cache: StorageHygieneReportCacheHit) {
+    private func publishStorageHygieneCacheHit(_ cache: StorageHygieneReportCacheHit, scanPreview: Bool) {
         guard !Task.isCancelled else { return }
-        storageHygieneIsLoading = false
-        storageScanJob = nil
         storageHygieneReport = cache.report
-        updateStorageEstimateStatus(report: cache.report)
+        // A preview may finish after a scan starts. Keep live job state intact.
+        if !scanPreview {
+            storageScanJob = nil
+            storageHygieneError = nil
+            updateStorageEstimateStatus(report: cache.report)
+        }
         repositorySummaryInputsGeneration += 1
         storageRootChangeMonitor.startWatching(roots: cache.report.roots)
-        loadStorageSituationForDisplay(roots: cache.report.roots, updateEstimate: false)
         storageHygieneCompletedAt =
             Date(timeIntervalSince1970: Double(cache.savedAtMillis) / 1000.0)
-        storageHygieneError = nil
         recordLocalDiagnosticsEvent(
             level: .info,
             subsystem: .ui,
@@ -4519,12 +4600,11 @@ public final class AppState {
         guard !Task.isCancelled else { return }
         storageHygieneIsLoading = false
         storageHygieneIsVerifyingCache = false
-        storageHygieneTask = nil
         storageScanJob = nil
         repositoryInventoryRefreshState = nil
         storageHygieneError = nil
 
-        if let storageSituation, storageSituation.hasCachedFacts {
+        if storageSituationRoots == storageDisplay.roots, let storageSituation, storageSituation.hasCachedFacts {
             updateStorageEstimateStatus(situation: storageSituation)
             recordLocalDiagnosticsEvent(
                 level: .info,
@@ -4577,7 +4657,6 @@ public final class AppState {
         if !signalOnly {
             storageHygieneIsLoading = false
             storageHygieneIsVerifyingCache = false
-            storageHygieneTask = nil
         }
         guard var report = storageHygieneReport else {
             repositoryInventoryRefreshState = nil
@@ -4702,6 +4781,7 @@ public final class AppState {
     }
 
     func publishStorageScanJob(_ job: StorageScanJobResponseModel) {
+        if !job.isActive { storageDisplay.cancel(roots: storageHygieneReport?.roots) }
         storageHygieneIsVerifyingCache = false
         storageScanJob = job
         storageScanController.setActiveJobId(job.isActive ? job.jobId : nil)
@@ -4736,6 +4816,7 @@ public final class AppState {
     }
 
     func publishStorageScanFailure(_ message: String) {
+        storageDisplay.cancel(roots: storageHygieneReport?.roots)
         storageHygieneIsLoading = false
         storageHygieneIsVerifyingCache = false
         storageHygieneError = message
@@ -4754,9 +4835,11 @@ public final class AppState {
         _ prepared: PreparedStorageHygieneResult
     ) {
         guard !Task.isCancelled else { return }
+        storageDisplay.cancel()
         storageHygieneIsLoading = false
         storageHygieneIsVerifyingCache = false
         if let report = prepared.report {
+            storageSituationRoots = nil
             storageScanController.setActiveJobId(nil)
             let storagePublishStartedAt = CFAbsoluteTimeGetCurrent()
             previousStorageHygieneReport = storageHygieneReport
@@ -4771,7 +4854,7 @@ public final class AppState {
             if report.scanMode != "instant_cached" {
                 StorageRootChangeJournal.clearDirtyPaths()
             }
-            loadStorageSituationForDisplay(roots: report.roots, updateEstimate: false)
+            loadStorageSituationForDisplay(roots: report.roots)
             storageHygieneCompletedAt = Date()
             storageHygieneError = nil
             let storagePublishMillis = UInt64(
