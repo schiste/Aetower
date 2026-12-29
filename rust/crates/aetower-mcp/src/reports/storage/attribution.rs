@@ -61,7 +61,7 @@ pub(super) fn attribute_storage_growth_delta(
             sources.push(source.to_owned());
         }
         sources.push("writer_ledger".to_owned());
-        if let Some(prefix) = writer_record_path_prefixes(record).first() {
+        if let Some(prefix) = writer_record_path_prefixes(record, None).first() {
             evidence.push(format!("Writer ledger path prefix matched: {prefix}."));
         }
         if let Some(command) = command.as_deref() {
@@ -310,23 +310,13 @@ fn storage_filesystem_event_matches_delta(
     (lower..=upper).contains(&timestamp)
 }
 
-fn paths_overlap(left: &str, right: &str) -> bool {
-    left == right
-        || left
-            .strip_prefix(right)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-        || right
-            .strip_prefix(left)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
 fn storage_writer_record_matches_delta(
     record: &StorageWriterLedgerRecord,
     delta: &StorageGrowthDelta,
 ) -> bool {
-    let path_matches = writer_record_path_prefixes(record)
+    let path_matches = writer_record_path_prefixes(record, None)
         .iter()
-        .any(|prefix| delta.path == *prefix || delta.path.starts_with(&format!("{prefix}/")));
+        .any(|prefix| writer_path_matches(&delta.path, prefix));
     let repo_matches = record
         .repo_root
         .as_deref()
@@ -336,29 +326,6 @@ fn storage_writer_record_matches_delta(
         return false;
     }
     storage_writer_record_time_matches(record, delta.scan_millis, delta.bucket_millis)
-}
-
-fn writer_record_path_prefixes(record: &StorageWriterLedgerRecord) -> Vec<String> {
-    unique_limited(
-        [
-            record.path_prefix.as_deref(),
-            record.working_directory.as_deref(),
-            record.cwd.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(normalized_writer_path_prefix)
-        .collect(),
-        4,
-    )
-}
-
-fn normalized_writer_path_prefix(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.trim_end_matches('/').to_owned())
 }
 
 fn writer_record_source(record: &StorageWriterLedgerRecord) -> Option<String> {

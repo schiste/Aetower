@@ -139,7 +139,7 @@ fn rebuild_cost_observation(record: &StorageWriterLedgerRecord) -> Option<Rebuil
         .filter(|value| command_looks_like_build(value))?
         .to_owned();
     let duration_seconds = ((ended - started) / 1_000).clamp(1, 12 * 60 * 60);
-    let path_prefixes = writer_record_path_prefixes(record);
+    let path_prefixes = writer_record_path_prefixes(record, record.repo_root.as_deref());
     if path_prefixes.is_empty()
         && record
             .repo_root
@@ -186,37 +186,6 @@ fn observation_matches_item(
         .iter()
         .any(|prefix| paths_overlap(prefix, &item.path));
     repo_matches || path_matches
-}
-
-fn writer_record_path_prefixes(record: &StorageWriterLedgerRecord) -> Vec<String> {
-    unique_limited(
-        [
-            record.path_prefix.as_deref(),
-            record.working_directory.as_deref(),
-            record.cwd.as_deref(),
-            record.repo_root.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(normalized_writer_path_prefix)
-        .collect(),
-        4,
-    )
-}
-
-fn normalized_writer_path_prefix(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.trim_end_matches('/').to_owned())
-}
-
-fn paths_overlap(left: &str, right: &str) -> bool {
-    left == right
-        || left
-            .strip_prefix(right)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-        || right
-            .strip_prefix(left)
-            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn command_matches_artifact_kind(command: &str, kind: &str) -> bool {

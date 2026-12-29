@@ -295,6 +295,65 @@ fn path_is_under_root(path: &str, root: &Path) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+fn normalized_writer_path_prefix(value: &str) -> Option<String> {
+    let prefix = value.trim().trim_end_matches('/');
+    (!prefix.is_empty()).then(|| prefix.to_owned())
+}
+
+fn writer_record_path_prefixes(
+    record: &StorageWriterLedgerRecord,
+    fallback_repo: Option<&str>,
+) -> Vec<String> {
+    unique_limited(
+        [
+            record.path_prefix.as_deref(),
+            record.working_directory.as_deref(),
+            record.cwd.as_deref(),
+            fallback_repo,
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(normalized_writer_path_prefix)
+        .collect(),
+        4,
+    )
+}
+
+fn writer_path_matches(path: &str, prefix: &str) -> bool {
+    !prefix.is_empty()
+        && (path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+}
+
+fn paths_overlap(left: &str, right: &str) -> bool {
+    writer_path_matches(left, right) || writer_path_matches(right, left)
+}
+
+#[test]
+fn writer_paths_require_evidence_and_respect_directory_boundaries() {
+    let record = StorageWriterLedgerRecord {
+        path_prefix: Some(" /// ".to_owned()),
+        cwd: Some("/work/app".to_owned()),
+        working_directory: Some(" /work/app/ ".to_owned()),
+        repo_root: Some("/work".to_owned()),
+        ..Default::default()
+    };
+    assert_eq!(writer_record_path_prefixes(&record, None), ["/work/app"]);
+    assert_eq!(
+        writer_record_path_prefixes(&record, record.repo_root.as_deref()),
+        ["/work/app", "/work"]
+    );
+    assert!(normalized_writer_path_prefix("/").is_none());
+    assert!(!paths_overlap("", "/work/app"));
+    assert!(!paths_overlap("/work/app", "/work/apple"));
+    assert!(writer_path_matches("/work/app", "/work/app"));
+    assert!(writer_path_matches("/work/app/build", "/work/app"));
+    assert!(!writer_path_matches("/work/app", "/work/app/build"));
+    assert!(paths_overlap("/work/app", "/work/app/build"));
+}
+
 fn first_non_empty(primary: Option<&str>, fallback: Option<&str>) -> Option<String> {
     primary
         .filter(|value| !value.trim().is_empty())
