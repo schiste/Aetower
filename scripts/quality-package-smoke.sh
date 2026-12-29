@@ -9,20 +9,8 @@ CACHE_DIR="$CACHE_ROOT/package-smoke"
 CACHE_SCHEMA="package-smoke-v1"
 CACHE_KEEP="${AETOWER_PACKAGE_SMOKE_CACHE_KEEP:-5}"
 DISABLE_CACHE="${AETOWER_QUALITY_DISABLE_CACHE:-${AETOWER_PREPUSH_DISABLE_CACHE:-0}}"
-CARGO_BIN="${CARGO_BIN:-$(command -v cargo || printf '%s' cargo)}"
-if [ -n "${HOME:-}" ] \
-    && [ -x "$HOME/.cargo/bin/cargo" ] \
-    && [ "$CARGO_BIN" = "$HOME/.chau7/cto_bin/cargo" ]; then
-    CARGO_BIN="$HOME/.cargo/bin/cargo"
-fi
+. "$ROOT/scripts/build-settings.sh"
 export CARGO_BIN
-
-remove_tree() {
-    target="$1"
-    if [ -e "$target" ]; then
-        rm -rf "$target"
-    fi
-}
 
 cache_allowed() {
     if [ "$DISABLE_CACHE" = "1" ]; then
@@ -93,10 +81,10 @@ restore_cache_entry() {
         return 1
     fi
 
-    mkdir -p "$ROOT/dist"
-    remove_tree "$APP_DIR"
-    remove_tree "$ZIP_PATH"
-    ditto "$entry/Aetower.app" "$APP_DIR"
+    mkdir -p "$ROOT/dist" || return 1
+    remove_tree "$APP_DIR" 1 0 || return 1
+    remove_tree "$ZIP_PATH" 1 0 || return 1
+    ditto "$entry/Aetower.app" "$APP_DIR" || return 1
     cp "$entry/Aetower.zip" "$ZIP_PATH"
 }
 
@@ -106,11 +94,11 @@ store_cache_entry() {
     tmp_entry="$CACHE_DIR/.tmp-$key-$$"
 
     mkdir -p "$CACHE_DIR"
-    remove_tree "$tmp_entry"
+    remove_tree "$tmp_entry" 1 0
     mkdir -p "$tmp_entry"
     ditto "$APP_DIR" "$tmp_entry/Aetower.app"
     cp "$ZIP_PATH" "$tmp_entry/Aetower.zip"
-    remove_tree "$entry"
+    remove_tree "$entry" 1 0
     mv "$tmp_entry" "$entry"
 }
 
@@ -127,7 +115,7 @@ prune_cache() {
     ls -1dt "$CACHE_DIR"/* 2>/dev/null \
         | tail -n +"$((CACHE_KEEP + 1))" \
         | while IFS= read -r old_entry; do
-            remove_tree "$old_entry"
+            remove_tree "$old_entry" 1 0
         done
 }
 
@@ -146,7 +134,7 @@ if restore_cache_entry "$ENTRY"; then
         exit 0
     fi
     printf 'package smoke cache entry failed verification; rebuilding package\n' >&2
-    remove_tree "$ENTRY"
+    remove_tree "$ENTRY" 1 0
 fi
 
 printf 'package smoke cache miss: %s\n' "$KEY"
