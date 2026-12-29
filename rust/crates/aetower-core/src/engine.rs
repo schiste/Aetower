@@ -99,6 +99,7 @@ const NANOJOULES_PER_WATT_HOUR: f64 = 3_600_000_000_000.0;
 const NANOWATTS_PER_WATT: f64 = 1_000_000_000.0;
 const MCP_HELPER_STALE_MILLIS: u64 = 15 * 60 * 1000;
 const MCP_HELPER_LIFECYCLE_AGE_BUCKET_MILLIS: u64 = 15 * 60 * 1000;
+const _: () = assert!(MCP_HELPER_LIFECYCLE_AGE_BUCKET_MILLIS > 0);
 const SYSTEM_MARKER_LOOKBACK_MILLIS: u64 = 15 * 60 * 1000;
 const SYSTEM_MARKER_LOG_SHOW_TIMEOUT: Duration = Duration::from_secs(4);
 const DIAGNOSTIC_REPORT_MARKER_LOOKBACK_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -109,7 +110,7 @@ const UNIFIED_LOG_TIMESTAMP_FORMAT: &[::time::format_description::FormatItem<'st
     "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond][offset_hour sign:mandatory][offset_minute]"
 );
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct RuntimeCollectionConfig {
     full_collection: bool,
     adaptive_cadence: bool,
@@ -129,6 +130,24 @@ pub struct RuntimeCollectionSettings {
     pub low_power_tick_millis: u64,
     pub gpu_sample_interval_millis: u64,
     pub gpu_sample_low_power_interval_millis: u64,
+}
+
+impl From<RuntimeCollectionSettings> for RuntimeCollectionConfig {
+    fn from(settings: RuntimeCollectionSettings) -> Self {
+        let active = settings.active_tick_millis.max(500);
+        let gpu = settings.gpu_sample_interval_millis.max(5_000);
+        Self {
+            full_collection: settings.full_collection,
+            adaptive_cadence: settings.adaptive_cadence,
+            active_tick: Duration::from_millis(active),
+            idle_tick: Duration::from_millis(settings.idle_tick_millis.max(active)),
+            low_power_tick: Duration::from_millis(settings.low_power_tick_millis.max(active)),
+            gpu_sample_interval: Duration::from_millis(gpu),
+            gpu_sample_low_power_interval: Duration::from_millis(
+                settings.gpu_sample_low_power_interval_millis.max(gpu),
+            ),
+        }
+    }
 }
 
 impl Default for RuntimeCollectionConfig {
@@ -652,7 +671,7 @@ impl EngineState {
             })
             .flatten();
         (
-            self.runtime_config.clone(),
+            self.runtime_config,
             self.runtime_lag_metrics.clone(),
             defer_reason,
         )
@@ -1541,7 +1560,7 @@ impl Engine {
                     let exporter = telemetry.lock();
                     (
                         exporter.is_enabled(),
-                        exporter.config().export_interval_secs.max(5),
+                        exporter.config().export_interval_secs,
                     )
                 };
 
@@ -2023,38 +2042,15 @@ impl Engine {
                 "Telemetry configuration updated.",
             )
             .field("enabled", enabled)
-            .field("export_interval_secs", export_interval_secs.max(5))
+            .field("export_interval_secs", guard.config().export_interval_secs)
             .field("endpoint", "<redacted>")
             .build(),
         );
     }
 
     pub fn configure_runtime_collection(&self, settings: RuntimeCollectionSettings) {
-        let mut guard = self.state.lock();
-        guard.runtime_config = RuntimeCollectionConfig {
-            full_collection: settings.full_collection,
-            adaptive_cadence: settings.adaptive_cadence,
-            active_tick: Duration::from_millis(settings.active_tick_millis.max(500)),
-            idle_tick: Duration::from_millis(
-                settings
-                    .idle_tick_millis
-                    .max(settings.active_tick_millis.max(500)),
-            ),
-            low_power_tick: Duration::from_millis(
-                settings
-                    .low_power_tick_millis
-                    .max(settings.active_tick_millis.max(500)),
-            ),
-            gpu_sample_interval: Duration::from_millis(
-                settings.gpu_sample_interval_millis.max(5_000),
-            ),
-            gpu_sample_low_power_interval: Duration::from_millis(
-                settings
-                    .gpu_sample_low_power_interval_millis
-                    .max(settings.gpu_sample_interval_millis.max(5_000)),
-            ),
-        };
-        drop(guard);
+        let policy = RuntimeCollectionConfig::from(settings);
+        self.state.lock().runtime_config = policy;
         self.diagnostics.emit(
             DiagnosticsEvent::builder(
                 DiagnosticsLevel::Info,
@@ -2062,30 +2058,18 @@ impl Engine {
                 "runtime-collection-config-updated",
                 "Runtime collection policy updated.",
             )
-            .field("full_collection", settings.full_collection)
-            .field("adaptive_cadence", settings.adaptive_cadence)
-            .field("active_tick_millis", settings.active_tick_millis.max(500))
-            .field(
-                "idle_tick_millis",
-                settings
-                    .idle_tick_millis
-                    .max(settings.active_tick_millis.max(500)),
-            )
-            .field(
-                "low_power_tick_millis",
-                settings
-                    .low_power_tick_millis
-                    .max(settings.active_tick_millis.max(500)),
-            )
+            .field("full_collection", policy.full_collection)
+            .field("adaptive_cadence", policy.adaptive_cadence)
+            .field("active_tick_millis", policy.active_tick.as_millis())
+            .field("idle_tick_millis", policy.idle_tick.as_millis())
+            .field("low_power_tick_millis", policy.low_power_tick.as_millis())
             .field(
                 "gpu_sample_interval_millis",
-                settings.gpu_sample_interval_millis.max(5_000),
+                policy.gpu_sample_interval.as_millis(),
             )
             .field(
                 "gpu_sample_low_power_interval_millis",
-                settings
-                    .gpu_sample_low_power_interval_millis
-                    .max(settings.gpu_sample_interval_millis.max(5_000)),
+                policy.gpu_sample_low_power_interval.as_millis(),
             )
             .build(),
         );
@@ -2238,7 +2222,7 @@ fn emit_mcp_helper_lifecycle(
     oldest_age_millis: u64,
     state: &mut McpHelperLifecycleState,
 ) {
-    let oldest_age_bucket = oldest_age_millis / MCP_HELPER_LIFECYCLE_AGE_BUCKET_MILLIS.max(1);
+    let oldest_age_bucket = oldest_age_millis / MCP_HELPER_LIFECYCLE_AGE_BUCKET_MILLIS;
     let count_changed = state.helper_count != helper_count;
     let stale_changed = state.stale_helper_count != stale_helper_count;
     let age_bucket_changed = state.oldest_age_bucket != oldest_age_bucket;
@@ -2564,7 +2548,7 @@ fn telemetry_config_with_overrides(
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| OtlpConfig::default().endpoint);
     config.enabled = enabled;
-    config.export_interval_secs = export_interval_secs.max(5);
+    config.export_interval_secs = crate::config::telemetry_interval(export_interval_secs);
     config
 }
 
@@ -3656,6 +3640,46 @@ mod tests {
             history_maintenance_busy_reason(&state),
             Some("host-memory-pressure")
         );
+    }
+
+    #[test]
+    fn published_cadence_matches_the_effective_collection_policy() {
+        for (tick, gpu, expected) in [
+            (0, 0, [500, 700, 500, 5_000, 6_000]),
+            (1_500, 8_000, [1_500, 1_500, 1_500, 8_000, 8_000]),
+            (u64::MAX, u64::MAX, [u64::MAX; 5]),
+        ] {
+            let engine = engine_with_test_capability();
+            engine.configure_runtime_collection(RuntimeCollectionSettings {
+                full_collection: true,
+                adaptive_cadence: false,
+                active_tick_millis: tick,
+                idle_tick_millis: 700,
+                low_power_tick_millis: 400,
+                gpu_sample_interval_millis: gpu,
+                gpu_sample_low_power_interval_millis: 6_000,
+            });
+            let config = engine.state.lock().runtime_config;
+            let fields = engine.latest_diagnostics(1).pop().unwrap().fields;
+            let values = [
+                ("active_tick_millis", config.active_tick),
+                ("idle_tick_millis", config.idle_tick),
+                ("low_power_tick_millis", config.low_power_tick),
+                ("gpu_sample_interval_millis", config.gpu_sample_interval),
+                (
+                    "gpu_sample_low_power_interval_millis",
+                    config.gpu_sample_low_power_interval,
+                ),
+            ];
+            for ((key, duration), value) in values.into_iter().zip(expected) {
+                assert_eq!(duration, Duration::from_millis(value));
+                assert!(
+                    fields
+                        .iter()
+                        .any(|field| field.key == key && field.value == value.to_string())
+                );
+            }
+        }
     }
 
     #[test]

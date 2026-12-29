@@ -19,6 +19,10 @@ fn flag(key: Key, value: &str) -> Result<bool, Key> {
     }
 }
 
+pub(crate) fn telemetry_interval(seconds: u32) -> u32 {
+    seconds.max(5)
+}
+
 pub(crate) fn telemetry() -> Result<OtlpConfig, Key> {
     parse_telemetry(value)
 }
@@ -36,7 +40,8 @@ fn parse_telemetry(read: impl Fn(Key) -> Result<Option<String>, Key>) -> Result<
         config.endpoint = endpoint;
     }
     if let Some(interval) = read(INTERVAL)? {
-        config.export_interval_secs = interval.parse::<u32>().map_err(|_| INTERVAL)?.max(5);
+        config.export_interval_secs =
+            telemetry_interval(interval.parse::<u32>().map_err(|_| INTERVAL)?);
     }
     if let Some(enabled) = read(ENABLED)? {
         config.enabled = flag(ENABLED, &enabled)?;

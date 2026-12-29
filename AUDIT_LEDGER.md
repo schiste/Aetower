@@ -289,3 +289,27 @@ Additional #5 ingress findings at `aetower-mcp/src/reports/process.rs:242` and `
 ### #5 workspace verification and follow-up
 
 The Rust workspace excluding MCP passed 244 tests with seven ignored. MCP's 286 tests ran separately. An absolute scratch path under an unrelated parent `.git` and then relative fixture paths produced conflicting repository expectations. A fresh absolute path via `/proc/self/cwd` in the same scratch area resolved those fixture cases. An independent intermittent failure at `reports/storage/tests/mod.rs:7187` then observed persisted status "running" after in-memory completion. A single-test rerun failed once and passed four times. Carry this evidence to the state and concurrency audits (#1, #8). Do not loosen the assertion. This is an open reliability finding, independent of the boundary controls.
+
+## Wave 2 · #12 · A · Redundant defenses
+
+Baseline `8d70320`. Searched for repeated `.max()`, `unwrap_or`, redundant boolean comparisons, optional chains and post-parse defaults. Followed constructors to their consumers.
+
+| Location | Finding, confidence, risk and proposed fix |
+| --- | --- |
+| `aetower-core/src/engine.rs:2032–2089` | High confidence, medium risk. The same five cadence settings are clamped for storage and recomputed for the diagnostic. Construct the private policy once, publish its exact values, retain existing minima and ordering. |
+| `aetower-core/src/config.rs:39`, `engine.rs:1544,2026,2567` | High confidence, low risk. OTLP interval limits repeat in both entry points, worker and log. Share the clamp at configuration entry, then consume the validated value. Preserve disabled defaults and lock scopes. |
+| `engine.rs:101,2241` | High confidence, low risk. A fixed positive helper bucket is clamped at use. Check positivity at compile time. |
+| `scripts/validate-public-claims.py:554–563,591,593` | High confidence, low risk. After required archive URL validation in `check-release-config.py:43–53`, the consumer retests presence and prints a missing fallback. Require the actual signature separately and parse length once. |
+
+Keep Docker's genuinely optional counters, raw CLI tool dictionaries and legacy rows, optional feed configuration, expected release metadata, the trade-off for host memory pressure and conditional UI placeholders. The public runtime settings and OtlpConfig schemas must stay unchanged.
+
+`macos/Sources/AetowerUI/RepositoryGitHubProviderClient.swift:37,51,285,315–318,354–355` (high confidence, low risk). Whitespace-only credentials pass through two entry points and are rechecked on every request and again for failure classification. Normalize once at either entry. Keep guest requests, branch/ref guards on provider data, Keychain and Cloudflare's optional endpoints.
+
+- `aetower-mcp/src/tools/process.rs:121–124`, `reports/process.rs:97–105`, `reports/process/sampling.rs:242,266–270` (high confidence, low risk). Duration and stack limits are applied at three depths. Route both dispatch and public JSON entry through a private limits type. Preserve the request schema, PID checks and separate profiling bounds.
+- `ExportController.swift:465,516,571` (high confidence, medium risk). Sensitive keys are classified twice on some paths. Separate classification from string pattern checks and compare all three tiers. Hold repeated repository root normalization in `SettingsStore.swift:460–467,613,619,838,965` because trailing spaces and slashes can change a second pass. These checks are not equivalent.
+
+#5 follow-up verification completed with all 286 isolated MCP tests passing in 58.91 s and 244 other Rust tests passing. The intermittent status race remains scheduled for #1 and #8.
+
+### #12 backend · B–D · Runtime policy
+
+The `test_cadence.py` gate rejected 12 repeated or misplaced floors in 0.115 s, then passed in 0.108 s. A private settings conversion now captures one cadence policy for both the engine and diagnostic. Startup and overrides share one OTLP interval floor. The static helper bucket must be positive at compile time. All 83 core tests and strict Clippy passed, including expected diagnostic values for minimum, uneven and maximum settings. Diff review confirmed the state guard is released before diagnostic work, with the original 500 ms, 5 s and dependent lower bounds preserved.
