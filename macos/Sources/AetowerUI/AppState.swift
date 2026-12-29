@@ -928,6 +928,8 @@ public final class AppState {
         self.hostState = initialSnapshot.host
         self.hostTrendState = initialSnapshot.hostTrend
         self.sensorDashboardPayload = SensorDashboardPayload(snapshot: initialSnapshot)
+        ProviderCredentialAuthority.github.observe(self) { $0.retireProvider(.github) }
+        ProviderCredentialAuthority.cloudflare.observe(self) { $0.retireProvider(.cloudflare) }
         self.storageScanController.attach(self)
         do {
             repositoryProjects = try RepositoryProjectStore.load()
@@ -3874,6 +3876,45 @@ public final class AppState {
         runStorageHygieneScan(mode: "fast_changed_only")
     }
 
+    private func synchronizeProvider(_ provider: ProjectProvider) {
+        let selection = ProviderCredentialStore().selection(for: provider)
+        switch provider {
+        case .github: ProviderCredentialAuthority.github.synchronize(selection)
+        case .cloudflare: ProviderCredentialAuthority.cloudflare.synchronize(selection)
+        }
+    }
+
+    private func retireProvider(_ provider: ProjectProvider) {
+        switch provider {
+        case .github: repositoryProjectGitHubErrorsByRoot.removeAll()
+        case .cloudflare: repositoryProjectCloudflareErrorsByKey.removeAll()
+        }
+        for index in repositoryProjects.indices {
+            repositoryProjects[index].removeStatus(for: provider)
+        }
+        // Tickets capture the old revision. Retire reads immediately while
+        // retaining POST reservations until their original completions.
+        invalidateProviderRequests()
+        repositorySummaryInputsGeneration += 1
+    }
+
+    private func invalidateAfterMutation(
+        _ provider: ProjectProvider, root: String, link: RepositoryProjectLinkModel? = nil
+    ) {
+        guard let index = repositoryProjects.firstIndex(where: { $0.primaryRepoRoot == root }) else { return }
+        repositoryProjects[index].removeStatus(for: provider, link: link)
+        repositorySummaryInputsGeneration += 1
+    }
+
+    private func forgetProjectErrors(id: String) {
+        guard let project = repositoryProjects.first(where: { $0.id == id }) else { return }
+        repositoryProjectGitHubErrorsByRoot[project.primaryRepoRoot] = nil
+        for link in project.cloudflareLinks {
+            let key = repositoryCloudflareProviderKey(repoRoot: project.primaryRepoRoot, link: link)
+            repositoryProjectCloudflareErrorsByKey[key] = nil
+        }
+    }
+
     private func invalidateProviderRequests() {
         for request in providerRequests.invalidateObsolete(in: repositoryProjects) {
             switch request {
@@ -3888,13 +3929,16 @@ public final class AppState {
     }
 
     func upsertRepositoryProject(_ project: RepositoryProjectModel) {
-        repositoryProjects = RepositoryProjectStore.upsert(project, into: repositoryProjects)
+        forgetProjectErrors(id: project.id)
+        let edited = project.applyingEdits(to: repositoryProjects)
+        repositoryProjects = RepositoryProjectStore.upsert(edited, into: repositoryProjects)
         invalidateProviderRequests()
         repositorySummaryInputsGeneration += 1
         persistRepositoryProjects()
     }
 
     func removeRepositoryProject(id: String) {
+        forgetProjectErrors(id: id)
         repositoryProjects = RepositoryProjectStore.remove(id: id, from: repositoryProjects)
         invalidateProviderRequests()
         repositorySummaryInputsGeneration += 1
@@ -4143,6 +4187,7 @@ public final class AppState {
     /// Re-run a GitHub Actions workflow from the provider tile, then refresh
     /// status. Turns the read-only CI readout into a control surface.
     func rerunRepositoryWorkflow(repoRoot: String, runId: UInt64) {
+        synchronizeProvider(.github)
         let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         guard let project = repositoryProject(forRepoRoot: key),
               let link = project.githubRepositoryLink,
@@ -4169,6 +4214,7 @@ public final class AppState {
         repoRoot: String,
         error: String?
     ) {
+        synchronizeProvider(.github)
         guard providerRequests.finish(mutation, current: repositoryProject(forRepoRoot: repoRoot)) else { return }
         if let error {
             repositoryProjectGitHubErrorsByRoot[repoRoot] = error
@@ -4183,6 +4229,7 @@ public final class AppState {
         }
         repositoryProjectGitHubErrorsByRoot[repoRoot] = nil
         // Give GitHub a moment to register the queued run, then refresh.
+        invalidateAfterMutation(.github, root: repoRoot)
         refreshRepositoryGitHubStatus(repoRoot: repoRoot, force: true)
     }
 
@@ -4192,6 +4239,7 @@ public final class AppState {
         currentHead: String? = nil,
         force: Bool = false
     ) {
+        synchronizeProvider(.github)
         let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         guard !key.isEmpty else { return }
         guard let project = repositoryProject(forRepoRoot: key) else {
@@ -4243,6 +4291,7 @@ public final class AppState {
         runID: String,
         status: RepositoryGitHubProviderStatusModel
     ) {
+        synchronizeProvider(.github)
         guard let ticket = providerRequests.takeRead(.github(key), id: runID) else { return }
         repositoryGitHubProviderTasks[key] = nil
         repositoryProjectGitHubLoadingRoots.remove(key)
@@ -4251,7 +4300,6 @@ public final class AppState {
         project.githubStatus = status
         repositoryProjects = RepositoryProjectStore.upsert(project, into: repositoryProjects)
         repositorySummaryInputsGeneration += 1
-        persistRepositoryProjects()
     }
 
     func repositoryCloudflareProviderKey(
@@ -4269,6 +4317,7 @@ public final class AppState {
         link: RepositoryProjectLinkModel,
         deploymentId: String
     ) {
+        synchronizeProvider(.cloudflare)
         let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         let loadingKey = repositoryCloudflareProviderKey(repoRoot: key, link: link)
         guard let project = repositoryProject(forRepoRoot: key),
@@ -4303,6 +4352,7 @@ public final class AppState {
         link: RepositoryProjectLinkModel,
         error: String?
     ) {
+        synchronizeProvider(.cloudflare)
         guard providerRequests.finish(mutation, current: repositoryProject(forRepoRoot: repoRoot)) else { return }
         let loadingKey = repositoryCloudflareProviderKey(repoRoot: repoRoot, link: link)
         if let error {
@@ -4317,6 +4367,7 @@ public final class AppState {
             return
         }
         repositoryProjectCloudflareErrorsByKey[loadingKey] = nil
+        invalidateAfterMutation(.cloudflare, root: repoRoot, link: link)
         refreshRepositoryCloudflareStatus(repoRoot: repoRoot, link: link, force: true)
     }
 
@@ -4325,6 +4376,7 @@ public final class AppState {
         link: RepositoryProjectLinkModel,
         force: Bool = false
     ) {
+        synchronizeProvider(.cloudflare)
         let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         let loadingKey = repositoryCloudflareProviderKey(repoRoot: key, link: link)
         guard !key.isEmpty else { return }
@@ -4385,6 +4437,7 @@ public final class AppState {
         runID: String,
         status: RepositoryCloudflareProviderStatusModel
     ) {
+        synchronizeProvider(.cloudflare)
         guard let ticket = providerRequests.takeRead(.cloudflare(linkKey), id: runID) else { return }
         repositoryCloudflareProviderTasks[linkKey] = nil
         repositoryProjectCloudflareLoadingKeys.remove(linkKey)
@@ -4399,7 +4452,6 @@ public final class AppState {
         }
         repositoryProjects = RepositoryProjectStore.upsert(project, into: repositoryProjects)
         repositorySummaryInputsGeneration += 1
-        persistRepositoryProjects()
     }
 
     /// On-demand per-repo storage drill-down. instant_cached serves from the
