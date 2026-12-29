@@ -3,9 +3,24 @@ import Foundation
 struct GitHubOAuthDeviceCode: Equatable, Sendable {
     let deviceCode: String
     let userCode: String
-    let verificationURI: String
+    let verificationURI: URL
     let expiresIn: Int
     let interval: Int
+
+    static func delayNanoseconds(_ seconds: Int) throws -> UInt64 {
+        guard seconds > 0 else { throw GitHubOAuthDeviceClientError.invalidInterval }
+        let (delay, overflow) = UInt64(seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        guard !overflow else { throw GitHubOAuthDeviceClientError.invalidInterval }
+        return delay
+    }
+
+    static func slowerInterval(current: Int, suggested: Int?) throws -> Int {
+        let (minimum, overflow) = current.addingReportingOverflow(5)
+        guard !overflow else { throw GitHubOAuthDeviceClientError.invalidInterval }
+        let next = max(minimum, suggested ?? minimum)
+        _ = try delayNanoseconds(next)
+        return next
+    }
 }
 
 struct GitHubOAuthAccessToken: Equatable, Sendable {
@@ -56,12 +71,28 @@ struct GitHubOAuthDeviceClient: Sendable {
                 "scope": scopes.joined(separator: " "),
             ]
         )
+        guard !response.deviceCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !response.userCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              response.expiresIn > 0,
+              let url = URL(string: response.verificationURI),
+              url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased()
+        else { throw GitHubOAuthDeviceClientError.invalidDeviceCode }
+        let port = url.port ?? 443
+        let isGitHub = host == "github.com" && port == 443
+        let isConfiguredOrigin = host == githubBaseURL.host?.lowercased() && port == (githubBaseURL.port ?? 443)
+        guard isGitHub || isConfiguredOrigin else { throw GitHubOAuthDeviceClientError.invalidDeviceCode }
+
+        // RFC 8628 defaults to five seconds when the server omits its interval.
+        let interval = response.interval ?? 5
+        _ = try GitHubOAuthDeviceCode.delayNanoseconds(interval)
         return GitHubOAuthDeviceCode(
             deviceCode: response.deviceCode,
             userCode: response.userCode,
-            verificationURI: response.verificationURI,
+            verificationURI: url,
             expiresIn: response.expiresIn,
-            interval: max(1, response.interval)
+            interval: interval
         )
     }
 
@@ -78,7 +109,9 @@ struct GitHubOAuthDeviceClient: Sendable {
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             ]
         )
-        if let accessToken = response.accessToken {
+        if response.error == nil,
+           let accessToken = response.accessToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !accessToken.isEmpty {
             return .authorized(
                 GitHubOAuthAccessToken(
                     accessToken: accessToken,
@@ -91,6 +124,9 @@ struct GitHubOAuthDeviceClient: Sendable {
         case "authorization_pending":
             return .pending
         case "slow_down":
+            if let interval = response.interval {
+                _ = try GitHubOAuthDeviceCode.delayNanoseconds(interval)
+            }
             return .slowDown(interval: response.interval)
         case "expired_token", "token_expired":
             return .expired(response.errorDescription ?? "GitHub device code expired.")
@@ -148,7 +184,7 @@ private struct GitHubOAuthDeviceCodeResponse: Decodable {
     let userCode: String
     let verificationURI: String
     let expiresIn: Int
-    let interval: Int
+    let interval: Int?
 
     private enum CodingKeys: String, CodingKey {
         case deviceCode = "device_code"
@@ -183,10 +219,16 @@ private struct GitHubOAuthUserResponse: Decodable {
 
 private enum GitHubOAuthDeviceClientError: LocalizedError {
     case invalidResponse
+    case invalidDeviceCode
+    case invalidInterval
     case httpStatus(Int)
 
     var errorDescription: String? {
         switch self {
+        case .invalidDeviceCode:
+            return "GitHub returned an invalid device code or verification URL."
+        case .invalidInterval:
+            return "GitHub returned an invalid device polling interval."
         case .invalidResponse:
             return "GitHub OAuth returned a non-HTTP response."
         case let .httpStatus(status):
