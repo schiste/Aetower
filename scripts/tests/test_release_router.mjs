@@ -9,7 +9,7 @@ const bytes = new Uint8Array([0, 255, 13, 10, 128]);
 const conditional = { Range: "bytes=1-2", "If-None-Match": '"old"', "If-Modified-Since": "fixture" };
 const credentials = ["Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key",
                      "CF-Access-Client-Secret", "CF-Access-Jwt-Assertion"];
-const headers = new Headers({ ...conditional, Accept: "application/zip", "If-Match": '"current"' });
+const headers = new Headers({ ...conditional, Accept: "application/zip" });
 for (const name of credentials) headers.set(name, "fixture");
 const request = new Request(url, { headers });
 
@@ -39,7 +39,6 @@ assert.equal(upstream.target, "https://aetower-releases.pages.dev/releases/examp
 assert.equal(upstream.method, "GET");
 assert.equal(upstream.signal, request.signal);
 assert.equal(upstream.headers.get("Accept"), "application/zip");
-assert.equal(upstream.headers.get("If-Match"), '"current"');
 for (const name of [...credentials, ...Object.keys(conditional)]) {
   assert.equal(upstream.headers.has(name), false, "origin received " + name);
 }
@@ -65,6 +64,107 @@ assert.equal(upstream.method, "HEAD");
 assert.equal(upstream.headers.has("Cookie"), false);
 assert.equal(missing.status, 404);
 assert.equal(missing.headers.get("x-aetower-release-router"), "1");
+
+// Pages owns the preconditions the Cache API ignores. Neither success nor
+// failure should read or populate the shared entry.
+for (const [name, value, status] of [
+  ["If-Match", '"current"', 200],
+  ["If-Match", '"old"', 412],
+  ["If-Unmodified-Since", "Tue, 15 Nov 1994 12:45:26 GMT", 200],
+  ["If-Unmodified-Since", "Mon, 14 Nov 1994 12:45:26 GMT", 412],
+]) {
+  const conditions = new Headers({ [name]: value, Accept: "application/zip" });
+  for (const header of credentials) conditions.set(header, "fixture");
+  let lookups = 0;
+  let writes = 0;
+  caches.default.match = async () => { lookups += 1; };
+  caches.default.put = async () => { writes += 1; };
+  globalThis.fetch = async (target, options) => {
+    upstream = { target, ...options };
+    return new Response(status === 200 ? bytes : null, { status });
+  };
+  const direct = await router.fetch(new Request(url, { headers: conditions }));
+  assert.equal(lookups, 0, name + " reached the shared cache");
+  assert.equal(writes, 0, name + " populated the shared cache");
+  assert.equal(upstream.headers.get(name), value);
+  for (const header of credentials) assert.equal(upstream.headers.has(header), false);
+  assert.equal(direct.status, status);
+  assert.equal(direct.headers.get("x-aetower-release-router"), "1");
+  assert.deepEqual(new Uint8Array(await direct.arrayBuffer()), status === 200 ? bytes : new Uint8Array());
+}
+
+// Model a Cache API which slices any Range regardless of If-Range.
+const current = '"current"';
+const weak = 'W/"current"';
+const date = "Tue, 15 Nov 1994 12:45:26 GMT";
+for (const cold of [false, true]) {
+  for (const [validator, etag, resume] of [
+    [current, current, true],
+    [current, '"CURRENT"', false],
+    [current, undefined, false],
+    [current, weak, false],
+    [weak, weak, false],
+    [date, date, false],
+    ['"a", "b"', '"a", "b"', false],
+    ["*", "*", false],
+    ["", "", false],
+  ]) {
+    let ready = !cold;
+    let partial;
+    let origin;
+    const responseHeaders = etag === undefined ? {} : { ETag: etag };
+    globalThis.fetch = async () => {
+      origin = new Response(bytes, { headers: responseHeaders });
+      return origin;
+    };
+    caches.default.match = async (key) => {
+      if (!ready) return;
+      if (!key.headers.has("Range")) {
+        assert.equal(key.headers.has("If-Range"), false);
+        return new Response(bytes, { headers: responseHeaders });
+      }
+      partial = new Response(bytes.slice(1, 3), { status: 206, headers: responseHeaders });
+      return partial;
+    };
+    caches.default.put = async (_key, copy) => {
+      assert.deepEqual(new Uint8Array(await copy.arrayBuffer()), bytes);
+      ready = true;
+    };
+    const resumed = await router.fetch(new Request(url, {
+      headers: { Range: "bytes=1-2", "If-Range": validator },
+    }));
+    assert.equal(Boolean(origin), cold);
+    assert.equal(resumed.status, resume ? 206 : 200);
+    assert.equal(resumed.headers.get("x-aetower-release-router"), "1");
+    assert.equal(partial.bodyUsed, !resume, "discard an unsafe partial response");
+    if (cold) assert.equal(origin.bodyUsed, resume, "preserve the exact whole-body fallback");
+    assert.deepEqual(new Uint8Array(await resumed.arrayBuffer()), resume ? bytes.slice(1, 3) : bytes);
+  }
+}
+
+// Even if the whole-response retry returns another 206, discard it. A racing
+// cache fill may then match If-Range yet disagree with the fresh origin bytes.
+let filled = false;
+const stale = [];
+caches.default.match = async () => {
+  const part = new Response(new Uint8Array([9, 9]), {
+    status: 206, headers: { ETag: filled ? '"old"' : current },
+  });
+  stale.push(part);
+  return part;
+};
+caches.default.put = async (_key, copy) => {
+  await copy.arrayBuffer();
+  filled = true;
+};
+globalThis.fetch = async () => new Response(bytes, { headers: { ETag: current } });
+const raced = await router.fetch(new Request(url, {
+  headers: { Range: "bytes=1-2", "If-Range": '"old"' },
+}));
+assert.equal(raced.status, 200);
+assert.equal(stale.length, 3);
+assert.ok(stale.every((part) => part.bodyUsed));
+assert.deepEqual(new Uint8Array(await raced.arrayBuffer()), bytes);
 
 // A revalidated hit bypasses the origin. Failed origin reads cannot populate the cache.
 globalThis.fetch = async () => { throw new Error("offline fixture"); };

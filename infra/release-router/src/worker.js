@@ -27,10 +27,12 @@ export default {
   async fetch(request, _env, ctx) {
     const url = new URL(request.url);
     const originUrl = ORIGIN + url.pathname + url.search;
-    let cache = request.method === "GET" ? caches.default : null;
+    // The Cache API does not enforce these origin preconditions.
+    const originOnly = request.headers.has("if-match") || request.headers.has("if-unmodified-since");
+    let cache = request.method === "GET" && !originOnly ? caches.default : null;
     if (cache) {
       try {
-        const cached = await cache.match(request);
+        const cached = await matchRelease(cache, request, ctx);
         if (cached) return withMarker(cached);
       } catch {
         reportFailure("lookup");
@@ -73,7 +75,7 @@ export default {
       // a second fetch of a mutable release alias could serve a different file.
       if (await write && conditional) {
         try {
-          const stored = await cache.match(request);
+          const stored = await matchRelease(cache, request, ctx, response);
           if (stored) {
             const hit = withMarker(stored);
             discard(response, ctx);
@@ -88,6 +90,33 @@ export default {
     return withMarker(response);
   },
 };
+
+async function matchRelease(cache, request, ctx, origin) {
+  const hit = await cache.match(request);
+  if (hit?.status !== 206) return hit;
+
+  // Cache.match can slice a different release at a mutable alias. Only a
+  // single strong entity-tag can prove that a resume uses the same bytes.
+  const validator = request.headers.get("if-range");
+  const strongMatch = validator !== null &&
+    /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(validator) &&
+    hit.headers.get("etag") === validator &&
+    (!origin || origin.headers.get("etag") === validator);
+  const ranged = request.headers.has("range");
+  if (ranged && (validator === null || strongMatch)) return hit;
+
+  discard(hit, ctx);
+  if (origin || !ranged) return; // A cold miss still owns the original body.
+
+  // A warm mismatch can restart from the full cached copy. Keep independent
+  // If-None-Match and If-Modified-Since checks intact on the second lookup.
+  const headers = new Headers(request.headers);
+  headers.delete("range");
+  headers.delete("if-range");
+  const full = await cache.match(new Request(request.url, { headers }));
+  if (full?.status !== 206) return full;
+  discard(full, ctx);
+}
 
 async function store(cache, url, response, ctx) {
   let copy;

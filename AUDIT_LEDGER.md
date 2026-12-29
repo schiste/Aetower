@@ -31,7 +31,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 - [x] #3 Data fetching, I/O cascades and sequential async work — yellow · scoped checks passed
 - [x] #6 Over-fetching and payload bloat — green · scoped checks passed
 - [x] #10 CPU hotspots and render thrashing — yellow · scoped checks passed
-- [ ] #15 Cache invalidation, stampedes and memory bounds — yellow
+- [x] #15 Cache invalidation, stampedes and memory bounds — yellow · scoped checks passed
 
 ## Wave 1 · #4 · Phase A
 
@@ -856,3 +856,13 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 - Six credential authority checks failed in 0.289 s, nine passed in 0.351 s. Per-provider weak subscriptions and a 60-second expiry margin fence reads, actions and publication. Clear shared status and error maps when the authority changes, including in other live windows. Keep existing POST reservations until completion. Twenty-three portable Swift cases include two isolated windows, stale callbacks and stale drafts. This harness uses an in-memory secret store, extracted AppState methods and a Linux Observation linker workaround.
 - Duplicate storage identities failed four checks in 0.170 s. Negative control in 0.088 s, green in 0.107 s. Nine isolated Swift cases include old or future schema previews, duplicate roots, last-good cache preservation and first-size-zero growth. Reject ambiguous persisted identities and safely join live report rows.
 - A delayed macOS job on [#149](https://github.com/schiste/Aetower/actions/runs/52435058963) reached Swift compilation and rejected a UserDefaults capture in a credential test teardown. A guard reproduced all three suite captures in 0.106 s. Capture only the suite name in XCTest callbacks. Negative control in 0.087 s, green in 0.142 s. Swift 6.2.1 rejected the original sending closure and accepted the corrected helpers. Isolated checks verified removal of each intended suite and 26 provider tests passed. A native macOS rerun is still needed.
+
+### #15 · B–D · repository reads and release delivery
+
+- The path-only reuse guard failed in 0.139 s. The gate and negative control passed in 0.100 s. Bound the observed payloads to 64 settled results, five minutes for a detail, one hour for a scorecard, one minute for errors. Active request ownership is separate. A new inventory invalidates detail and a changed identity invalidates both kinds. Project edits and Trash remove affected entries and revoke late publishers. An expiry triggers a reload of visible detail, without a retry loop for failures. Five portable Swift tests include extracted AppState paths and a late failure after Trash.
+- Origin preconditions and partial downloads failed the static check in 0.126 s and a real Worker fixture in 0.128 s. Green in 0.092 s and 0.138 s. Route If-Match and If-Unmodified-Since directly to origin. Require matching strong tags on If-Range partial responses. The 17 offline checks include stale release swaps, malformed and weak tags, full-byte fallback, disposal, ordinary range hits, alias headers and zero shared writes on precondition failures. No changes were deployed.
+- On the combined tree 479 script tests ran with two Darwin-only skips. Rust formatting, strict Apple-target Clippy, Swift parsing, usage, reachability, quality and per-commit clone checks passed. Reviewed envelopes, cancellation ordering, failed storage reads, identity changes and streamed bytes. No external storage, URL, wire or SDK changes. Native Swift and live edge behavior require separate confirmation.
+
+## Verification status
+
+Checked boxes record completion of the four scoped steps. They do not assign grades. Some GitHub Actions macOS jobs remain queued. Local tests use portable fixtures where platform APIs are unavailable. The historical scorecard will be checked against the combined tree separately.
