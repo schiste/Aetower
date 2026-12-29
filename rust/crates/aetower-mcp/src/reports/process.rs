@@ -59,60 +59,53 @@ pub(crate) fn process_dynamic_tool_request(
         DynamicToolRequest::MemoryBreakdown {
             entity_id,
             top_regions,
-        } => tool_json(build_entity_memory_breakdown(
+        } => structured_content(build_entity_memory_breakdown(
             data_source,
             entity_id,
             *top_regions,
-        )?)
-        .map_err(|error| extract_tool_error_message(&error)),
+        )?),
         DynamicToolRequest::ProfileEntity {
             entity_id,
             duration_seconds,
             top_stacks,
-        } => tool_json(build_entity_profile(
+        } => structured_content(build_entity_profile(
             data_source,
             entity_id,
             *duration_seconds,
             *top_stacks,
-        )?)
-        .map_err(|error| extract_tool_error_message(&error)),
+        )?),
         DynamicToolRequest::WakeupAttribution {
             entity_id,
             duration_seconds,
             top_stacks,
-        } => tool_json(build_wakeup_attribution(
+        } => structured_content(build_wakeup_attribution(
             data_source,
             entity_id,
             *duration_seconds,
             *top_stacks,
-        )?)
-        .map_err(|error| extract_tool_error_message(&error)),
+        )?),
         DynamicToolRequest::ProcessInspect { pid } => {
-            tool_json(build_process_inspection(data_source, *pid)?)
-                .map_err(|error| extract_tool_error_message(&error))
+            structured_content(build_process_inspection(data_source, *pid)?)
         }
         DynamicToolRequest::ProcessOpenResources { pid, limit } => {
-            tool_json(build_process_open_resources(*pid, *limit)?)
-                .map_err(|error| extract_tool_error_message(&error))
+            structured_content(build_process_open_resources(*pid, *limit)?)
         }
         DynamicToolRequest::ProcessSample {
             pid,
             duration_seconds,
             top_stacks,
-        } => tool_json(build_process_sample(
+        } => structured_content(build_process_sample(
             *pid,
             ProcessSampleLimits::new(*duration_seconds, *top_stacks),
-        )?)
-        .map_err(|error| extract_tool_error_message(&error)),
+        )?),
         DynamicToolRequest::ProcessActionHistory {
             window_minutes,
             limit,
-        } => tool_json(build_process_action_history(
+        } => structured_content(build_process_action_history(
             data_source,
             *window_minutes,
             *limit,
-        )?)
-        .map_err(|error| extract_tool_error_message(&error)),
+        )?),
     }
 }
 
@@ -315,17 +308,6 @@ pub(crate) fn run_os_command(program: &str, args: &[String]) -> Result<String, S
         });
     }
     String::from_utf8(output.stdout).map_err(|error| format!("decode {} output: {error}", program))
-}
-
-pub(crate) fn extract_tool_error_message(value: &Value) -> String {
-    value
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|content| content.first())
-        .and_then(|item| item.get("text"))
-        .and_then(Value::as_str)
-        .unwrap_or("tool request failed")
-        .to_owned()
 }
 
 pub(crate) fn format_metric_value(metric: &str, value: f64) -> String {

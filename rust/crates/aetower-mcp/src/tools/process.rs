@@ -34,8 +34,7 @@ impl AetowerMcpServer {
             entity_id: args.entity_id,
             top_regions: args.top_regions.max(1),
         };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 
     pub(crate) fn tool_profile_entity(&self, arguments: Value) -> Result<Value, Value> {
@@ -54,8 +53,7 @@ impl AetowerMcpServer {
             duration_seconds: args.duration_seconds.clamp(1, MAX_PROFILE_DURATION_SECONDS),
             top_stacks: args.top_stacks.max(1),
         };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 
     pub(crate) fn tool_wakeup_attribution(&self, arguments: Value) -> Result<Value, Value> {
@@ -74,8 +72,7 @@ impl AetowerMcpServer {
             duration_seconds: args.duration_seconds.clamp(1, MAX_PROFILE_DURATION_SECONDS),
             top_stacks: args.top_stacks.max(1),
         };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 
     pub(crate) fn tool_process_inspect(&self, arguments: Value) -> Result<Value, Value> {
@@ -86,8 +83,7 @@ impl AetowerMcpServer {
 
         let args: Args = parse_args(arguments)?;
         let request = DynamicToolRequest::ProcessInspect { pid: args.pid };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 
     pub(crate) fn tool_process_open_resources(&self, arguments: Value) -> Result<Value, Value> {
@@ -103,8 +99,7 @@ impl AetowerMcpServer {
             pid: args.pid,
             limit: args.limit.clamp(1, 500),
         };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 
     pub(crate) fn tool_process_sample(&self, arguments: Value) -> Result<Value, Value> {
@@ -123,8 +118,7 @@ impl AetowerMcpServer {
             duration_seconds: args.duration_seconds,
             top_stacks: args.top_stacks,
         };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 
     pub(crate) fn tool_process_action(&self, arguments: Value) -> Result<Value, Value> {
@@ -261,7 +255,6 @@ impl AetowerMcpServer {
             window_minutes: args.window_minutes.max(1),
             limit: args.limit.clamp(1, 200),
         };
-        let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
-        Ok(result)
+        self.execute_dynamic_request(&request)
     }
 }

@@ -324,3 +324,26 @@ The `test_cadence.py` gate rejected 12 repeated or misplaced floors in 0.115 s, 
 | `test_export_privacy.py` | Reclassification failed in 0.158 s, clean in 0.169 s | Static controls and four portable tests passed. Compared 780 outputs to `8d70320` across 20 keys, 13 inputs and all three privacy tiers. All byte-identical. |
 
 Combined portable scripts ran 187 tests with two Darwin skips. Quality and reachability passed. Rust clone fingerprints fell from 265 to 264, Swift stayed at 55. Diff review preserved guest access, ingress errors and schemas. No new lock or task lifetime changes. Native macOS behavior remains subject to Actions.
+
+## Wave 2 · #14 · A · Layer design review
+
+Baseline `46a0b83`. Inspected the Cargo graph, SwiftPM manifest, internal imports, process dispatch, DTO mapping and `Process`, `KeychainHelper`, SQL, URLSession, JSON and AppState references. Native module cycles and same-target file coupling are separate checks. The existing Cargo test found 22 workspace crates, 44 internal edges and no cycles. SwiftPM has an acyclic target graph. Its current view gate passed in 0.143 s despite direct process launches.
+
+| Location | Risk and approved target direction |
+| --- | --- |
+| `aetower-mcp/src/reports/process.rs:54–115,320–330`, `src/lib.rs:1418,1443,4232`, `src/tools/process.rs:37,57,77,89,106,126,264` | High confidence, medium risk. Seven report branches build tool envelopes and then extract error text again. Frontier review approved returning plain `Result<Value, String>` after one serialization. The MCP boundary owns response/error mapping, compact byte ceiling and inline text. No query or transport dependency in reports. Keep internal request matching and original operator checks. |
+| `scripts/tests/test_rust_layers.py:7–41`, `macos/Package.swift:28–75`, `scripts/tests/test_ui_layers.py:9–19` | High confidence, low risk. Existing tests omit much of the internal dependency direction and Swift target graph. Enforce domain, infrastructure, composition and binding direction, plus cycles, with synthetic negative controls. Preserve designated CLI, FFI mapping, app bootstrap and generated targets. |
+| `Chau7AgentLauncher.swift:87,185`, `Chau7ToolResult.swift:75,89,99` | High confidence, low risk. The Foundation decoder references errors declared with the Darwin launcher. Extract the shared error so launcher depends on reply and both depend on the error. |
+| `MonitorListCore.swift:187–343`, `MonitorRowViews.swift:23–334` | High confidence, medium risk. List caches construct view-owned models. Move row data and sections into a model module within the same target. Views depend on row models, row models on core list types. Preserve equality, caching and actor isolation. |
+| `SnapshotSlices.swift:196–242`, `AppState.swift:395–398` | High confidence, low risk. A view modifier couples snapshot payloads back to their owner. Separate demand tracking from data. Preserve mount and unmount timing. |
+| `StorageScanController.swift:5,30,38,167`, `AppState.swift:27–36,119–193,655,869,4815–4865` | High confidence, medium risk. Controller and store depend on each other. Use a class-bound main-actor sink with publish job, failure and prepared-result callbacks. Keep references weak and move decoding and prepared data out of the store. |
+| `StorageView.swift:11340–11373` | High confidence, medium risk. View creates comparison and Quick Look processes. Use a narrow path-based adapter with injectable execution. Preserve operator arguments, tilde expansion, disabled paths, copy and reveal fallbacks. |
+| `SettingsView.swift:536,2200,2265,2663` | High confidence, medium risk. View names the account and directly selects credential operations. Move account selection into the credential adapter. Preserve explicit save, load and cleared-key behavior. |
+
+No direct SQL or third-party calls in MCP dispatch or FFI handlers. Keep the framework-neutral domain modules, generated bindings, legacy DTO conversion, top-level compositions, native presentation actions, typed OAuth clients and the Worker that intentionally proxies a public file. Static HTML has no application module graph. Source cycles below refer to dependencies, not runtime retain cycles.
+
+### #14 planning decision and backend · B–D
+
+Frontier review approved the seven-branch report split and four Swift file dependency splits before implementation. Keep the two demand modifier overloads public and use a main-actor class-bound weak sink for storage. The existing app composition and presenter callbacks stay at their current boundary. Also identified a longer AppState → RepositorySummaryModel → SnapshotSlices → AppState dependency addressed by the same modifier split.
+
+`test_rust_layers.py` rejected seven envelope calls, seven extractions and the extractor in 0.207 s, and passed in 0.204 s. Five focused MCP tests and nine boundary tests passed. A single structured conversion feeds the shared byte ceiling and text formatter. Review checked the hidden-tool message, invalid argument code, normal report shape and explicit tool failures. No changes to approval order, actor or thread ownership. Apple-target strict Rust Clippy passed for MCP. The previous #12 candidate also passed workspace-wide Apple-target Clippy with external C link declarations.
