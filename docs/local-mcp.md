@@ -1,85 +1,47 @@
 # Aetower local MCP server
 
-Aetower includes a local MCP server for agents that need direct access to
-live snapshot, history, lag, and diagnostics data. Guarded operator actions are
-visible by default so trusted local agents can discover the available operator
-workflow, but every action remains preview- and approval-gated. Operators can
-hide MCP operator actions in Settings to expose only read-only tools.
+Aetower's local MCP server lets agents inspect live snapshots, history,
+processes, repositories, storage, and diagnostics. Keep Aetower.app running
+while the client is connected.
 
 ## What it exposes
 
-By default the server exposes raw data, agent-facing summaries, and guarded
-operator-action tools:
-
-- `aetower_current_snapshot`
-- `aetower_host_summary`
-- `aetower_entity_details`
-- `aetower_runtime_lag`
-- `aetower_diff_snapshots`
-- `aetower_reboot_report`
-- `aetower_explain_anomalies`
-- `aetower_entity_process_tree`
-- `aetower_top_findings`
-- `aetower_host_alerts`
-- `aetower_investigation_bundle`
-- `aetower_entity_group_tree`
-- `aetower_ai_runtime_report`
-- `aetower_recent_changes`
-- `aetower_capability_status`
-- `aetower_history_summary`
-- `aetower_history_page`
-- `aetower_history_store_health`
-- `aetower_history_data_quality`
-- `aetower_memory_breakdown`
-- `aetower_profile_entity`
-- `aetower_wakeup_attribution`
-- `aetower_diagnostics_overview`
-- `aetower_diagnostics_summary`
-- `aetower_query_diagnostics`
-- `aetower_support_bundle_manifest`
-- `aetower_recommendations`
-- `aetower_process_action`
-- `aetower_process_action_history`
-- `aetower_session_health`
-- `aetower_export_query`
-
-The runtime implementation lives in [aetower-mcp](../rust/crates/aetower-mcp/src/lib.rs). The
-binary at [main.rs](../rust/crates/aetower-mcp/src/main.rs) serves MCP over
-stdio for local clients. It reads the app-written cache for standard tools and
-uses an app-owned request channel for deeper profiling tools.
+By default, `tools/list` returns 49 tools. The [MCP tool reference](mcp-tools.md)
+documents the 48 read-only tools. The [operator-action approval flow](#operator-action-approval-flow)
+covers the guarded `aetower_process_action` tool. Turning off operator
+actions in Settings hides only that tool. Clients can still read
+`aetower_process_action_history`.
 
 ## Runtime model
 
-The macOS app owns the live MCP server directly. When Aetower launches, it
-starts a local Unix socket at:
+The app runs the [MCP server](../rust/crates/aetower-mcp/src/lib.rs) against
+its live engine. The [stdio proxy](../rust/crates/aetower-mcp/src/main.rs)
+forwards JSON-RPC requests to the app's Unix socket. The default path is
 
 ```text
 ~/.aetower/mcp.sock
 ```
 
-That means:
-
-- the app and the MCP server share one live engine
-- there is no duplicate collector process
-- agents can query the exact same live state the app is using
+If you set `AETOWER_MCP_SOCKET_PATH` for the app, pass that same path to
+the proxy. It takes exactly one argument, the socket path. It exits when
+the socket is unreachable or the app closes the connection.
 
 ## Run locally
 
-Build the lightweight stdio proxy once:
+Build the debug proxy from the repository root.
 
 ```sh
 sh scripts/build-rust.sh
 ```
 
-Then agents can use:
+Start Aetower.app, then launch the proxy with the socket path.
 
 ```sh
-sh scripts/run-aetower-mcp.sh
+sh scripts/run-aetower-mcp.sh "${AETOWER_MCP_SOCKET_PATH:-$HOME/.aetower/mcp.sock}"
 ```
 
-That command does not start another Aetower engine. It serves from Aetower’s
-app-written cache and asks the running app to perform deeper profiling when a
-tool needs `vmmap`/`sample` access.
+The wrapper uses `rust/target/debug/aetower-mcp` by default. Set
+`AETOWER_MCP_BIN` to use another build. The proxy shares the app's collector.
 
 ## Discovery smoke test
 
@@ -103,11 +65,15 @@ helper as `command`.
 
 ## Example MCP client config
 
+Replace `/Users/you` with your absolute home directory. A client launching
+the helper directly may pass a literal `~` or `$HOME` without expanding it.
+
 ```json
 {
   "mcpServers": {
     "aetower": {
-      "command": "/Applications/Aetower.app/Contents/Helpers/aetower-mcp"
+      "command": "/Applications/Aetower.app/Contents/Helpers/aetower-mcp",
+      "args": ["/Users/you/.aetower/mcp.sock"]
     }
   }
 }
@@ -117,10 +83,6 @@ Aetower does not register local AI clients automatically by default. The
 first-run Settings flow offers one-click registration for supported Claude and
 Codex clients, and other AI clients require manual setup unless they expose a
 stable writable MCP config file.
-
-If the app is not running, standard cached tools still work from the last
-written cache. Dynamic profiling tools return a clear error telling the caller
-that the running Aetower app is required.
 
 ## Tool behavior
 
@@ -219,25 +181,6 @@ would include before exporting anything.
 `aetower_recommendations` returns structured remediation guidance derived from
 host load, history health, diagnostics, and entity recommendations.
 
-## Operator-action approval flow
-
-`aetower_process_action` is hidden when operator actions are disabled. When it
-is enabled, callers must use this sequence:
-
-1. Call the tool with `dry_run: true` (the default).
-2. Confirm that the returned target set and stable identities are the intended
-   targets. A successful preview returns a short-lived, one-time
-   `approval_token` bound to that action and target set.
-3. Call the tool with `dry_run: false` and the token. Aetower re-reads process
-   state, rejects PID reuse or process-tree drift, and shows a native macOS
-   confirmation dialog immediately before sending a signal or changing nice.
-
-The token cannot be supplied by the client as a substitute for confirmation,
-cannot be reused, and expires after a short interval. The older
-`expected_targets` and `privileged_helper_approved` request fields are not part
-of the MCP tool schema; those fields remain internal to the already-confirmed
-macOS UI/FFI path.
-
 `aetower_session_health` returns a merged health view across runtime lag,
 diagnostics, history store, capabilities, host load, and MCP state.
 
@@ -245,3 +188,93 @@ diagnostics, history store, capabilities, host load, and MCP state.
 to the agent without writing any files. It also accepts
 `include_ai_runtime_report` when the caller wants the grouped AI-runtime view
 embedded in the export payload.
+
+## Storage reads and background jobs
+
+For an indexed read with background verification, omit `mode` and pass
+`refresh: true` and `refresh_mode: "forensic_verified"`. For example, use
+these `tools/call` parameters.
+
+```json
+{
+  "name": "aetower_storage_hygiene_overview",
+  "arguments": {
+    "roots": ["~/Projects"],
+    "refresh": true,
+    "refresh_mode": "forensic_verified"
+  }
+}
+```
+
+The [storage handlers](../rust/crates/aetower-mcp/src/tools/storage.rs)
+read the report before requesting a refresh. Inspect
+`result.structuredContent.cache_status.background_scan` for the job
+acknowledgement or a refresh error. A failed refresh can still return a
+valid cached report. The overview reads with a fixed limit of 40 and
+returns up to 12 items. Its `limit` argument applies to the refresh.
+
+An explicit `mode: "forensic_verified"` can walk the filesystem
+synchronously for `aetower_storage_hygiene_overview`,
+`aetower_storage_hygiene_actions`, `aetower_storage_hygiene_items_page`
+and `aetower_storage_hygiene_repo_detail`, even when `refresh` is true.
+The [projection code](../rust/crates/aetower-mcp/src/reports/storage/projection.rs)
+passes that read mode to the [verification report](../rust/crates/aetower-mcp/src/reports/storage/report.rs).
+
+`aetower_storage_hygiene_deep_scan` starts or joins a `deep_native`
+background job. A successful response contains
+`result.structuredContent.job_id` and `result.structuredContent.status`.
+The call returns job status immediately. Use a later indexed read for
+updated results.
+
+**Deep scan defaults differ.** The [advertised schema](../rust/crates/aetower-mcp/src/tools/descriptors.rs)
+lists `max_depth: 8` and `limit: 120`. The [handler](../rust/crates/aetower-mcp/src/tools/storage.rs)
+uses `max_depth: 5` and `limit: 80` for fields omitted from the request.
+Pass both explicitly to get consistent behavior across clients that may
+or may not insert schema defaults.
+
+## Operator-action approval flow
+
+`aetower_process_action` requires a preview followed by a separate request
+to execute the approved operation.
+
+1. Pass the required `pid` and `action` with `dry_run: true` (the default).
+2. Confirm that the returned target set and stable identities are the intended
+   targets. A preview with visible, stable targets returns a short-lived,
+   one-time `approval_token` bound to that action and target set. Stop if
+   the preview omits the token.
+3. Repeat the request with `dry_run: false` and the token. Aetower re-reads
+   process state, rejects PID reuse or process-tree drift, and shows a native
+   macOS confirmation dialog before sending a signal or changing priority.
+
+Both MCP and the macOS UI require native operator consent. Only the approved
+plan authorizes execution. The MCP schema excludes `expected_targets` and
+`privileged_helper_approved`. Neither field can grant approval.
+
+## Verify the tool reference offline
+
+The [descriptor tests](../rust/crates/aetower-mcp/src/tools/descriptors/tests/mod.rs)
+compare both visibility modes with the saved `tools/list` result. Run them
+from the repository root with the locked Rust dependencies available locally.
+
+```sh
+cargo test --offline --locked --manifest-path rust/Cargo.toml -p aetower-mcp --lib tools::descriptors::tests -- --test-threads=1
+python3 scripts/generate-mcp-tools-doc.py --check
+```
+
+After an intentional descriptor change, print the full result with the
+guarded action included. This command reads the registry offline and writes
+JSON to stdout without changing the fixture or invoking any MCP tool.
+
+```sh
+cargo test --offline --locked --manifest-path rust/Cargo.toml -p aetower-mcp \
+  --lib tools::descriptors::tests::print_tools_list_fixture \
+  -- --exact --ignored --nocapture --test-threads=1 \
+  | sed -n 's/^AETOWER_TOOLS_LIST=//p' \
+  | python3 -m json.tool --no-ensure-ascii --sort-keys --indent 2
+```
+
+Review the output before replacing
+`rust/crates/aetower-mcp/src/tools/descriptors/tests/tools-list.json`.
+Keep the result object containing `tools` without the JSON-RPC envelope.
+Run `python3 scripts/generate-mcp-tools-doc.py --offline` to regenerate the
+reference and FAQ from the fixture and cached examples, then rerun the checks.

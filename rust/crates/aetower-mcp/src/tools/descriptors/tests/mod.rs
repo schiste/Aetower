@@ -1,5 +1,41 @@
 use super::*;
 
+fn assert_tool_list_matches(operator_actions: bool, expected: &Value) {
+    let actual = tool_list_result(operator_actions);
+    // Report the first changed schema without dumping both complete registries.
+    let tools = expected["tools"].as_array().expect("tool array");
+    for (index, tool) in tools.iter().enumerate() {
+        assert_eq!(
+            &actual["tools"][index], tool,
+            "tools/list entry {index} with operator actions enabled={operator_actions}"
+        );
+    }
+    assert!(
+        actual == *expected,
+        "unexpected tool count or response fields"
+    );
+}
+
+#[test]
+fn tools_list_matches_documented_contract_in_both_modes() {
+    let mut expected: Value =
+        serde_json::from_str(include_str!("tools-list.json")).expect("tools/list result fixture");
+    assert_tool_list_matches(true, &expected);
+
+    // Pin the visibility boundary independently of the descriptor flags.
+    let tools = expected["tools"].as_array_mut().expect("tool array");
+    let count = tools.len();
+    tools.retain(|tool| tool["name"] != "aetower_process_action");
+    assert_eq!(tools.len() + 1, count, "expected exactly one guarded tool");
+    assert_tool_list_matches(false, &expected);
+}
+
+#[test]
+#[ignore = "manual offline export for the documented tools/list fixture"]
+fn print_tools_list_fixture() {
+    println!("\nAETOWER_TOOLS_LIST={}", tool_list_result(true));
+}
+
 fn storage_descriptor(suffix: &str) -> &'static ToolDescriptor {
     let name = format!("aetower_storage_{suffix}");
     TOOL_DESCRIPTORS
