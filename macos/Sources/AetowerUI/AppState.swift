@@ -507,7 +507,8 @@ public final class AppState {
     private(set) var repositoryCleanupResultByRoot: [String: RepositoryArtifactCleanupResult] = [:]
     private(set) var repositoryBulkLabel: String?
     private(set) var repositoryBulkRoots: Set<String> = []
-    private(set) var repositoryProjects: [RepositoryProjectModel] = RepositoryProjectStore.load()
+    private(set) var repositoryProjects: [RepositoryProjectModel] = []
+    private var repositoryProjectStoreAvailable = true
     private(set) var repositoryProjectGitHubLoadingRoots: Set<String> = []
     private(set) var repositoryProjectGitHubErrorsByRoot: [String: String] = [:]
     private(set) var repositoryProjectCloudflareLoadingKeys: Set<String> = []
@@ -792,6 +793,18 @@ public final class AppState {
         self.hostTrendState = initialSnapshot.hostTrend
         self.sensorDashboardPayload = SensorDashboardPayload(snapshot: initialSnapshot)
         self.storageScanController.attach(self)
+        do {
+            repositoryProjects = try RepositoryProjectStore.load()
+        } catch {
+            repositoryProjectStoreAvailable = false
+            lastError = "Could not open project links. Changes will stay in memory until you restart Aetower."
+            recordLocalDiagnosticsEvent(
+                level: .warn,
+                subsystem: .ui,
+                eventType: "repository-projects-open-failed",
+                message: "Project link storage is unavailable or uses an unsupported format."
+            )
+        }
     }
 
     static func emptySnapshot() -> SystemSnapshot {
@@ -3909,7 +3922,12 @@ public final class AppState {
     /// failure. The store also backs up a corrupt file on load, so a failed
     /// write no longer silently loses every configured link.
     private func persistRepositoryProjects() {
+        guard repositoryProjectStoreAvailable else {
+            lastError = "Project links are unavailable on disk. Changes are in memory only."
+            return
+        }
         guard !RepositoryProjectStore.save(repositoryProjects) else { return }
+        lastError = "Could not save project links. Changes are in memory only."
         recordLocalDiagnosticsEvent(
             level: .warn,
             subsystem: .ui,

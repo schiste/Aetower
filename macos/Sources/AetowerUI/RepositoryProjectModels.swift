@@ -798,25 +798,34 @@ enum RepositoryProjectStore {
     private static let schemaVersion: UInt8 = 1
     private static let fileName = "repository-projects-v1.json"
 
-    static func load(fileURL: URL? = nil) -> [RepositoryProjectModel] {
-        guard let url = fileURL ?? defaultURL(createDirectory: false) else { return [] }
-        guard let data = try? Data(contentsOf: url) else {
-            // No file yet is a legitimate empty state, not corruption.
+    enum OpenError: Error {
+        case unsupportedSchema
+    }
+
+    static func load(fileURL: URL? = nil) throws -> [RepositoryProjectModel] {
+        guard let url = fileURL ?? defaultURL() else { throw CocoaError(.fileNoSuchFile) }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
             return []
         }
         let decoder = JSONDecoder()
-        if let record = try? decoder.decode(RepositoryProjectStoreRecord.self, from: data),
-           record.schemaVersion == schemaVersion
-        {
+        if let record = try? decoder.decode(RepositoryProjectStoreRecord.self, from: data) {
+            guard record.schemaVersion == schemaVersion else { throw OpenError.unsupportedSchema }
             return sortedProjects(record.projects)
         }
         if let projects = try? decoder.decode([RepositoryProjectModel].self, from: data) {
             return sortedProjects(projects)
         }
-        // The file exists but does not decode: it is corrupt, not empty.
-        // Preserve it under a sidecar name so the next save cannot silently
-        // overwrite recoverable data, then start clean.
-        backUpCorruptFile(at: url)
+        // A newer schema may also have an unfamiliar record shape.
+        struct Version: Decodable { let schema_version: UInt64 }
+        if let header = try? decoder.decode(Version.self, from: data),
+           header.schema_version != UInt64(schemaVersion) {
+            throw OpenError.unsupportedSchema
+        }
+        // Start clean only after preserving the original outside the write path.
+        try backUpCorruptFile(at: url)
         return []
     }
 
@@ -827,7 +836,7 @@ enum RepositoryProjectStore {
         _ projects: [RepositoryProjectModel],
         fileURL: URL? = nil
     ) -> Bool {
-        guard let url = fileURL ?? defaultURL(createDirectory: true) else { return false }
+        guard let url = fileURL ?? defaultURL() else { return false }
         let record = RepositoryProjectStoreRecord(
             schemaVersion: schemaVersion,
             projects: sortedProjects(projects)
@@ -845,12 +854,12 @@ enum RepositoryProjectStore {
         }
     }
 
-    private static func backUpCorruptFile(at url: URL) {
+    private static func backUpCorruptFile(at url: URL) throws {
         let stamp = ISO8601DateFormatter().string(from: Date())
             .replacingOccurrences(of: ":", with: "-")
         let backup = url.deletingPathExtension()
             .appendingPathExtension("corrupt-\(stamp).json")
-        try? FileManager.default.moveItem(at: url, to: backup)
+        try FileManager.default.moveItem(at: url, to: backup)
     }
 
     static func upsert(
@@ -880,7 +889,7 @@ enum RepositoryProjectStore {
         return projects.first { $0.primaryRepoRoot == normalized }
     }
 
-    private static func defaultURL(createDirectory: Bool) -> URL? {
+    private static func defaultURL() -> URL? {
         guard let baseURL = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -888,12 +897,6 @@ enum RepositoryProjectStore {
             return nil
         }
         let directory = baseURL.appendingPathComponent("Aetower", isDirectory: true)
-        if createDirectory {
-            try? FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-        }
         return directory.appendingPathComponent(fileName, isDirectory: false)
     }
 

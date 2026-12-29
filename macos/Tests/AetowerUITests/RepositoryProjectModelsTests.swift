@@ -74,10 +74,47 @@ final class RepositoryProjectModelsTests: XCTestCase {
         )
 
         RepositoryProjectStore.save([project], fileURL: url)
-        let loaded = RepositoryProjectStore.load(fileURL: url)
+        let loaded = try RepositoryProjectStore.load(fileURL: url)
 
         XCTAssertEqual(loaded, [project])
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testProjectRecoveryPreservesCorruptBytesAndRejectsFutureSchemas() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("projects.json")
+        XCTAssertTrue(try RepositoryProjectStore.load(fileURL: file).isEmpty)
+        let corrupt = Data("truncated".utf8)
+        try corrupt.write(to: file)
+        XCTAssertTrue(try RepositoryProjectStore.load(fileURL: file).isEmpty)
+        let contents = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(contents.first)
+        XCTAssertTrue(backup.lastPathComponent.contains(".corrupt-"))
+        XCTAssertEqual(try Data(contentsOf: backup), corrupt)
+
+        for json in [#"{"schema_version":2,"projects":[]}"#, #"{"schema_version":300,"links":[]}"#] {
+            let future = Data(json.utf8)
+            try future.write(to: file)
+            XCTAssertThrowsError(try RepositoryProjectStore.load(fileURL: file))
+            XCTAssertEqual(try Data(contentsOf: file), future)
+        }
+        try Data("[]".utf8).write(to: file)
+        XCTAssertTrue(try RepositoryProjectStore.load(fileURL: file).isEmpty)
+        XCTAssertThrowsError(try RepositoryProjectStore.load(fileURL: directory))
+    }
+
+    func testFailedBackupLeavesOriginalAndReportsFailure() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // The original fits the filesystem component limit. Its sidecar cannot.
+        let file = directory.appendingPathComponent(String(repeating: "a", count: 249) + ".json")
+        let bytes = Data("broken".utf8)
+        try bytes.write(to: file)
+        XCTAssertThrowsError(try RepositoryProjectStore.load(fileURL: file))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
     }
 
     func testRepositoryProjectStoreUpsertRemoveAndLookup() throws {
