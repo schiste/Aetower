@@ -20,8 +20,11 @@ bundle paths, parent/child relationships, terminal/session metadata, repository
 names, branch names, Docker metadata, browser tab metadata, diagnostics, and
 history summaries.
 
-This data stays local unless the user explicitly exports it, enables telemetry
-export, shares screenshots, or shares support artifacts.
+Monitoring runs locally. Telemetry, reputation checks, repository integrations,
+connected agents and shared exports can send data elsewhere. Fleet serves the
+current host and process snapshot without peer authentication or encryption.
+Use it only on a trusted network. Sparkle can check for updates automatically.
+See [Privacy](../PRIVACY.md) for what each feature sends.
 
 ## MCP Access
 
