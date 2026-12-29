@@ -1444,11 +1444,7 @@ impl StorageSizeIndex {
                 attempt_count INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_storage_measurement_job_root
-                ON storage_measurement_job(root_key, updated_at_millis DESC);
-             CREATE INDEX IF NOT EXISTS idx_storage_measurement_job_status
-                ON storage_measurement_job(status, next_attempt_millis, updated_at_millis DESC);
-             CREATE INDEX IF NOT EXISTS idx_storage_measurement_job_lease
-                ON storage_measurement_job(status, lease_until_millis);",
+                ON storage_measurement_job(root_key, updated_at_millis DESC);",
         )
     }
 
