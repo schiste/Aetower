@@ -55,10 +55,12 @@ cat > "$SCRIPTS_DIR/postinstall" <<'POSTINSTALL'
 # install if /usr/local/bin is unwritable — the user can still run
 # `aetower install` or use the in-app action.
 CLI="/Applications/Aetower.app/Contents/Helpers/aetower"
-LINK="/usr/local/bin/aetower"
-if [ -x "$CLI" ]; then
-    /bin/mkdir -p /usr/local/bin 2>/dev/null || true
-    /bin/ln -sf "$CLI" "$LINK" 2>/dev/null || true
+BIN="/usr/local/bin"
+if [ -x "$CLI" ] && [ ! -L "$BIN" ]; then
+    /bin/mkdir -p "$BIN" 2>/dev/null || exit 0
+    # Link by basename. An occupied name must fail, even if a directory
+    # or a symlink to one appears just before ln runs.
+    /bin/ln -s "$CLI" "$BIN/" 2>/dev/null || exit 0
 fi
 exit 0
 POSTINSTALL

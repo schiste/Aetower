@@ -132,8 +132,9 @@ PAGE_FAQS: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "How do I install the aetower command?",
-            "The installer package links it onto your PATH automatically; the Homebrew tap "
-            "declares it as a binary; DMG/ZIP installs add it from Settings → AI Clients or "
+            "The installer package links /usr/local/bin/aetower if that name is available "
+            "and the directory is writable. Homebrew links it into its bin directory. "
+            "For DMG or ZIP installs, add it from Settings → AI Clients or "
             "with aetower install.",
         ),
         (
