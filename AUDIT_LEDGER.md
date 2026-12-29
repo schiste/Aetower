@@ -15,7 +15,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 - [x] #11 Configuration hygiene and secret isolation — green · PRs #81–91, native CI pending
 - [x] #5 Type safety and boundary validation — green · scoped checks passed, storage race tracked separately
-- [ ] #12 Redundant defensive checks and silent defaults — green
+- [x] #12 Redundant defensive checks and silent defaults — green · scoped checks passed
 - [ ] #14 Architectural layer boundaries — red
 
 ## Wave 3 · Domain correctness and concurrency
@@ -313,3 +313,14 @@ Keep Docker's genuinely optional counters, raw CLI tool dictionaries and legacy 
 ### #12 backend · B–D · Runtime policy
 
 The `test_cadence.py` gate rejected 12 repeated or misplaced floors in 0.115 s, then passed in 0.108 s. A private settings conversion now captures one cadence policy for both the engine and diagnostic. Startup and overrides share one OTLP interval floor. The static helper bucket must be positive at compile time. All 83 core tests and strict Clippy passed, including expected diagnostic values for minimum, uneven and maximum settings. Diff review confirmed the state guard is released before diagnostic work, with the original 500 ms, 5 s and dependent lower bounds preserved.
+
+### #12 sampling, release and frontend · B–D
+
+| Gate | Before and after | Checks and review |
+| --- | --- | --- |
+| `test_process_sample_limits.py` | Six checks in four scopes rejected in 0.100 s, clean in 0.080 s | Both paths construct private limits. Two new tests, socket vs JSON protected PID checks, Apple-target Rust Clippy and all 288 isolated MCP tests passed. No change to native commands, bounds or request layout. |
+| `test_public_claims.py` | Three redundant expressions in 0.213 s, clean in 0.309 s | Frozen parsed archive metadata, positive lengths parsed once, missing signatures still reported. Fifteen focused tests and offline validator passed. |
+| `test_github_credentials.py` | Duplicate checks failed in 0.116 s, clean in 0.252 s | Four portable Swift tests preserve trimmed GET and POST, guest behavior and the 404 distinction. |
+| `test_export_privacy.py` | Reclassification failed in 0.158 s, clean in 0.169 s | Static controls and four portable tests passed. Compared 780 outputs to `8d70320` across 20 keys, 13 inputs and all three privacy tiers. All byte-identical. |
+
+Combined portable scripts ran 187 tests with two Darwin skips. Quality and reachability passed. Rust clone fingerprints fell from 265 to 264, Swift stayed at 55. Diff review preserved guest access, ingress errors and schemas. No new lock or task lifetime changes. Native macOS behavior remains subject to Actions.

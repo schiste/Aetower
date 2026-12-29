@@ -14,9 +14,22 @@ def check_export(source):
         raise AssertionError("Raw JSON must only be returned for explicit full exports")
 
 
+def check_string_classification(source):
+    classifier = source.split("func shouldRedactStringValue(", 1)[1].split("\n    }", 1)[0]
+    if "isSensitiveExportKey(" in classifier or re.search(r"\bkey\s*:", classifier):
+        raise AssertionError("Classify the key once before examining the string content")
+
+
 class ExportPrivacyTests(unittest.TestCase):
     def test_controller(self):
         check_export((UI / "ExportController.swift").read_text())
+
+    def test_string_classification_uses_content_only(self):
+        check_string_classification((UI / "ExportController.swift").read_text())
+
+    def test_rejects_repeated_key_classification(self):
+        with self.assertRaisesRegex(AssertionError, "Classify the key once"):
+            check_string_classification("func shouldRedactStringValue(_ value: String) { isSensitiveExportKey(key) }")
 
     def test_support_metadata_uses_selected_privacy_tier(self):
         controller = (UI / "ExportController.swift").read_text()

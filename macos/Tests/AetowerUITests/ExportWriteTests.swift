@@ -34,6 +34,28 @@ final class ExportWriteTests: XCTestCase {
     }
 
     @MainActor
+    func testStringPrivacyKeepsKeyAndContentRulesDistinct() throws {
+        let json = """
+        {"path":"","label":"","rows":[{"cwd":"/private/folder","note":"https://example.test/hidden","name":"ok"}]}
+        """
+        for tier in [ExportPrivacyTier.redacted, .operatorMode, .full] {
+            let output = try ExportController.exportControlledJson(json, privacyTier: tier)
+            if tier == .full {
+                XCTAssertEqual(output, json)
+                continue
+            }
+            let root = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+            let rows = try XCTUnwrap(root?["rows"] as? [[String: String]])
+            let row = try XCTUnwrap(rows.first)
+            XCTAssertEqual(root?["path"] as? String, tier == .operatorMode ? "" : "<redacted>")
+            XCTAssertEqual(root?["label"] as? String, "")
+            XCTAssertEqual(row["cwd"], tier == .operatorMode ? ".../folder" : "<redacted>")
+            XCTAssertEqual(row["note"], tier == .operatorMode ? "https://example.test" : "<redacted>")
+            XCTAssertEqual(row["name"], "ok")
+        }
+    }
+
+    @MainActor
     func testRestrictedMetadataDoesNotExposeErrorTextOrPaths() {
         let keys = ["lastErrorMessage", "persistenceError", "persistedPath",
                     "historyLoadError", "sessionLogAnalysisError", "telemetryVerificationStatus"]
