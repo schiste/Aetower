@@ -8,7 +8,21 @@ REPORTS = Path(__file__).resolve().parents[2] / "rust/crates/aetower-mcp/src/rep
 UNMANAGED = re.compile(r"\.\s*(?:spawn|wait_with_output)\s*\(|\baetower-lsof-")
 
 
+def require_readiness(source):
+    if re.search(r"if\s+!progress\s*\{\s*thread::sleep", source):
+        raise AssertionError("fixed sleeps on live pipes consume the Git deadline")
+    if "libc::poll(" not in source or "libc::POLLOUT" not in source or "libc::POLLIN" not in source:
+        raise AssertionError("wait for a readable output or writable stdin")
+
+
 class ReportCommands(unittest.TestCase):
+    def test_tight_duplex_deadline(self):
+        require_readiness((REPORTS / "command.rs").read_text())
+
+    def test_sleep_regression(self):
+        with self.assertRaisesRegex(AssertionError, "fixed sleeps"):
+            require_readiness("if !progress { thread::sleep(delay) }")
+
     def test_no_unmanaged_children(self):
         for name in ("repository_scorecard.rs", "process/resources.rs"):
             source = (REPORTS / name).read_text()

@@ -2,7 +2,10 @@
 //! neither a blocked writer nor an inherited descriptor can strand a reader.
 use std::{
     io::{self, ErrorKind, Read, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -56,10 +59,62 @@ fn drain(stream: &mut Option<UnixStream>, bytes: &mut Vec<u8>) -> io::Result<boo
     Ok(true)
 }
 
+// A fixed sleep per stalled exchange can exhaust a short deadline when
+// the kernel buffers are small, even if the child is continuously working.
+fn wait_for_io(
+    writer: Option<&UnixStream>,
+    out: Option<&UnixStream>,
+    err: Option<&UnixStream>,
+    remaining: Duration,
+) -> io::Result<()> {
+    let mut fds = [libc::pollfd {
+        fd: -1,
+        events: 0,
+        revents: 0,
+    }; 3];
+    let mut count = 0;
+    for (stream, interest) in [
+        (out, libc::POLLIN),
+        (err, libc::POLLIN),
+        (writer, libc::POLLOUT),
+    ] {
+        if let Some(stream) = stream {
+            fds[count].fd = stream.as_raw_fd();
+            fds[count].events = interest;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        // Only child exit remains. No live stream can make progress.
+        thread::sleep(remaining.min(Duration::from_millis(2)));
+        return Ok(());
+    }
+    let millis = remaining.as_millis().min(i32::MAX as u128) as i32;
+    // SAFETY: All descriptors are borrowed until poll returns and the
+    // exclusive array holds exactly count initialized entries in its prefix.
+    let result = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, millis) };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn capture(
+    command: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<Output> {
+    capture_with_channels(command, input, timeout, channel)
+}
+
+fn capture_with_channels(
     mut command: Command,
     input: Option<&[u8]>,
     timeout: Duration,
+    channel: impl Fn() -> io::Result<(UnixStream, Stdio)>,
 ) -> io::Result<Output> {
     let started = Instant::now();
     let (writer, stdin) = channel()?;
@@ -101,7 +156,12 @@ pub(super) fn capture(
             });
         }
         if !progress {
-            thread::sleep(Duration::from_millis(2).min(timeout.saturating_sub(started.elapsed())));
+            wait_for_io(
+                writer.as_ref(),
+                out.as_ref(),
+                err.as_ref(),
+                timeout.saturating_sub(started.elapsed()),
+            )?;
         }
     }
 }
@@ -119,6 +179,46 @@ mod tests {
         assert_eq!(result.status.code(), Some(7));
         assert_eq!(result.stdout, bytes);
         assert_eq!(result.stderr.len(), bytes.len());
+    }
+
+    #[test]
+    fn short_buffers_still_allow_a_full_duplex_exchange() -> io::Result<()> {
+        let bytes = format!("{}\n", "x".repeat(140)).repeat(4096);
+        // Mimic check-ignore's per-record flush without a shell read loop
+        // making one syscall per byte on machines under load.
+        let mut echo = Command::new("/usr/bin/awk");
+        echo.arg("{ print; fflush() }");
+        let result = capture_with_channels(
+            echo,
+            Some(bytes.as_bytes()),
+            Duration::from_millis(650),
+            || {
+                let (parent, child) = UnixStream::pair()?;
+                for stream in [&parent, &child] {
+                    let size = 2048_i32;
+                    // SAFETY: Each socket is open. SO_SNDBUF reads a live,
+                    // aligned int of the indicated byte size during the call.
+                    let rc = unsafe {
+                        libc::setsockopt(
+                            stream.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            libc::SO_SNDBUF,
+                            std::ptr::from_ref(&size).cast(),
+                            std::mem::size_of_val(&size) as libc::socklen_t,
+                        )
+                    };
+                    if rc != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                parent.set_nonblocking(true)?;
+                Ok((parent, Stdio::from(OwnedFd::from(child))))
+            },
+        )?;
+        assert!(result.status.success());
+        assert_eq!(result.stdout.len(), bytes.len());
+        assert_eq!(result.stdout, bytes.as_bytes());
+        Ok(())
     }
 
     #[test]
