@@ -7059,7 +7059,7 @@ public struct StorageView: View {
                 systemImage: "folder.badge.questionmark"
             )
         }
-        .font(.caption)
+        .font(AetowerDesign.Typography.caption)
     }
 
     private func caveatsSection(_ report: StorageHygieneReportModel) -> some View {
@@ -7067,8 +7067,8 @@ public struct StorageView: View {
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
                 ForEach(report.caveats, id: \.self) { caveat in
                     Label(caveat, systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.caption)
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 }
             }
             .padding(.top, AetowerDesign.Spacing.sm)
