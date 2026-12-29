@@ -30,12 +30,15 @@ services, sometimes in the background.
 - **Updates.** Direct downloads configured with a Sparkle feed and public key
   enable automatic update checks. Checking for a new build contacts the
   release feed even when telemetry is off.
-- **Fleet.** Fleet is off by default. When you enable it, opening the Fleet
-  view advertises a service through Bonjour and starts a TCP listener. Any
-  client that can reach it can request the current host and process snapshot
-  without authentication or encryption. The file export privacy tier does
-  not filter this response. The app remembers your choice. Turn Fleet off
-  before moving to an untrusted network.
+- **Fleet v2.** Fleet is off by default. Opening Fleet while enabled advertises
+  this Mac over Bonjour. Its name and presence remain visible on the network.
+  The TCP listener shares the current host and process snapshot over TLS with
+  anyone who has the pairing code. File export privacy settings do not filter
+  it. The code is stored in this Mac’s Keychain. Turning Fleet off stops sharing
+  and retains the code. Forgetting it removes the local copy. The app remembers
+  your choice, so turn Fleet off before moving to an untrusted network.
+  Earlier builds shared snapshots in plaintext. Disable Fleet on all older
+  Macs before upgrading. See [pairing and rotation](SECURITY.md#fleet-pairing).
 - **Repository integrations.** GitHub and Cloudflare requests can include
   account, project, repository, branch or run identifiers and authentication
   tokens. OAuth sign-in also exchanges authorization details with the provider.

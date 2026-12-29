@@ -1383,3 +1383,9 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - FleetView.swift:19,89,144 and SettingsView.swift:643 lacked pairing, still described plaintext sharing and displayed unverified peers. Gate pairing before enabling. Let the user generate or import a group code while stopped. Clear transient material on dismissal or timeout. Remove stale pairing state across windows and surface failures.
 
 - Updated the disclosure gate first and saw three failures on the old UI. Script checks, Swift parser, strict lint and 14 isolated Swift tests passed, including injected Keychain failures. Reviewed hide, retry, forget and cross-window stop behavior. Native SwiftUI interaction remains a Mac check.
+
+### #11 Fleet v2 — privacy, security and migration
+
+- PRIVACY.md:33, SECURITY.md:38 and AUDIT_STATUS.md:24 described open access or a pending protocol decision. Document the approved break, shared authority, local removal and all-device rotation. Keep the legacy warning for older builds.
+
+- Two disclosure checks failed before editing. All eight passed after review against the service name, negotiated cipher, Keychain behavior, view lifetime and control labels.

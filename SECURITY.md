@@ -35,10 +35,9 @@ Report:
 
 ## Security boundaries
 
-- Monitoring runs locally. Fleet is off by default. On a trusted network
-  only, enabling Fleet allows reachable TCP clients to read the current host
-  and process snapshot without authentication or encryption. Bonjour
-  discovery does not restrict who can connect.
+- Monitoring runs locally. Fleet is off by default. Use it only on a trusted network.
+  Bonjour advertises the service publicly. Fleet v2 authenticates group membership
+  and encrypts snapshots over TLS. See [Fleet pairing](#fleet-pairing).
 - The local MCP socket must remain owner-only and local to the user account.
 - MCP process actions require a server-issued, one-time preview token.
   Both MCP and in-app process actions require stable process identity
@@ -58,3 +57,22 @@ Report:
 Public artifacts must pass the local pre-push gate, package smoke, release
 preflight, Gatekeeper verification, and Sparkle update verification from the
 previous build.
+
+## Fleet pairing
+
+1. Turn Fleet off on every older Mac. Older versions accept plaintext requests.
+   Upgrade all members before enabling Fleet v2. It uses `_aetower-v2._tcp`
+   and cannot communicate with legacy clients.
+2. Open Fleet on one Mac and choose **Create pairing code**. Transfer the
+   generated 256-bit secret over a private authenticated channel. Avoid shared
+   clipboards, screenshots and logs. The display closes after two minutes.
+3. Enter that code on each other Mac and choose **Join Fleet**. Enable local
+   Fleet separately on each Mac. Keep the view open for sharing.
+
+TLS 1.2 with PSK and AES-128-GCM authenticates membership. Any code holder can
+read snapshots and impersonate a peer. Bonjour names are unverified. This suite
+lacks forward secrecy, so later key disclosure puts recorded traffic at risk.
+
+To remove a member or replace a lost or exposed code, disable Fleet and select
+**Forget pairing code** on each remaining Mac. Create a fresh code on one and
+pair the others again. Local deletion cannot revoke other copies.

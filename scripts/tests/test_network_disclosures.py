@@ -27,7 +27,7 @@ class NetworkDisclosureTests(unittest.TestCase):
         privacy = read("PRIVACY.md")
         self.assertEqual(gaps(privacy, (
             "Sparkle", "automatic", "VirusTotal", "SHA-256", "API key", "OTLP",
-            "Fleet", "Bonjour", "TCP", "without authentication or encryption",
+            "Fleet", "Bonjour", "TCP", "TLS", "pairing code", "Keychain",
             "host and process snapshot", "GitHub", "Cloudflare", "OAuth",
             "api.scorecard.dev", "browser", "support bundle", "MCP",
         )), [])
@@ -36,7 +36,7 @@ class NetworkDisclosureTests(unittest.TestCase):
     def test_security_boundaries(self):
         self.assertEqual(gaps(read("SECURITY.md"), (
             "one-time preview token", "native macOS confirmation", "administrator",
-            "osascript", "Endpoint Security", "Fleet", "trusted network",
+            "osascript", "Endpoint Security", "Fleet", "trusted network", "pairing code", "forward secrecy",
         )), [])
 
     def test_install_conflict(self):
