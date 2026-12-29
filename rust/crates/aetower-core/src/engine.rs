@@ -2354,14 +2354,7 @@ fn boot_session_key(boot_session: &aetower_model::BootSessionSnapshot) -> Option
 }
 
 fn format_bytes(bytes: u64) -> String {
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    if bytes >= 1024 * 1024 * 1024 {
-        format!("{:.2} GiB", bytes as f64 / GIB)
-    } else if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{bytes} B")
-    }
+    aetower_byte_format::ByteStyle::Engine.render(bytes)
 }
 
 fn format_bps(bytes_per_second: u64) -> String {
