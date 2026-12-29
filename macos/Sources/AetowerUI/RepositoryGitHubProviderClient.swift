@@ -195,7 +195,10 @@ struct RepositoryGitHubProviderClient: Sendable {
         warnings: inout [String]
     ) async -> [RepositoryGitHubWorkflowRunModel] {
         do {
-            var queryItems = [URLQueryItem(name: "per_page", value: "5")]
+            var queryItems = [
+                URLQueryItem(name: "per_page", value: "2"),
+                URLQueryItem(name: "exclude_pull_requests", value: "true"),
+            ]
             if let branch, !branch.isEmpty {
                 queryItems.append(URLQueryItem(name: "branch", value: branch))
             }

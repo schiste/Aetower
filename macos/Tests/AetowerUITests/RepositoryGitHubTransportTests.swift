@@ -47,7 +47,10 @@ private actor GitHubTransportTrace {
         case metadata + "/pulls":
             body = "[]"
         case metadata + "/actions/runs":
-            XCTAssertTrue(url.query?.contains("branch=trunk") == true)
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertTrue(items.contains(URLQueryItem(name: "branch", value: "trunk")))
+            XCTAssertTrue(items.contains(URLQueryItem(name: "per_page", value: "2")))
+            XCTAssertTrue(items.contains(URLQueryItem(name: "exclude_pull_requests", value: "true")))
             body = #"{"workflow_runs":[]}"#
         case metadata + "/commits/trunk/check-runs":
             body = #"{"check_runs":[]}"#
