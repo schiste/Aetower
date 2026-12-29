@@ -51,6 +51,9 @@ package_cache_key() {
         hash_optional_file "${AETOWER_ENTITLEMENTS_PATH:-}"
         hash_optional_file "${AETOWER_HELPER_ENTITLEMENTS_PATH:-}"
         git ls-files -z -- \
+            LICENSE.md \
+            third-party/licenses \
+            macos/Package.resolved \
             macos/Package.swift \
             macos/Sources \
             macos/Aetower.entitlements \
@@ -62,6 +65,8 @@ package_cache_key() {
             scripts/build-rust.sh \
             scripts/build-settings.sh \
             scripts/prepare-swift-bindings.py \
+            scripts/generate-third-party-notices.sh \
+            scripts/render-license-texts.py \
             scripts/generate-app-icon.py \
             scripts/generate-app-icon.sh \
             scripts/import-app-icon.sh \
