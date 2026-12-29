@@ -56,3 +56,25 @@ class BuildCleanupTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, unsafe)
             self.assertIn("unsafe", result.stderr)
             self.assertEqual(result.stdout, "")
+
+    def test_smoke_checks_the_products_it_just_built(self):
+        with tempfile.TemporaryDirectory() as root:
+            scripts = Path(root) / "scripts"
+            scripts.mkdir()
+            for name in ("smoke-package.sh", "quality-package-smoke.sh", "build-settings.sh"):
+                (scripts / name).write_bytes((SCRIPTS / name).read_bytes())
+            (scripts / "package-macos.sh").write_text(
+                'printf "%s\\n" "$AETOWER_DIST_DIR" "$AETOWER_APP_DIR" "$AETOWER_ZIP_PATH" "$AETOWER_RELEASE_ARCHIVE"\nexit 76\n'
+            )
+            settings = dict(AETOWER_BUILD_JOBS="1", AETOWER_QUALITY_DISABLE_CACHE="1",
+                            AETOWER_DIST_DIR="old", AETOWER_APP_DIR="other.app",
+                            AETOWER_ZIP_PATH="wrong.zip", AETOWER_RELEASE_ARCHIVE="another.zip")
+            for name in ("smoke-package.sh", "quality-package-smoke.sh"):
+                run = subprocess.run(["sh", str(scripts / name)], env={**os.environ, **settings},
+                                     timeout=3, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 76, run.stderr)
+                dist = Path(root) / "dist"
+                self.assertEqual(run.stdout.splitlines()[-4:], [
+                    str(dist), str(dist / "Aetower.app"), str(dist / "Aetower.zip"),
+                    str(dist / "Aetower.zip"),
+                ])

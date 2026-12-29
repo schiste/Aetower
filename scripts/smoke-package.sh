@@ -32,7 +32,11 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$REBUILD" -eq 1 ] || [ ! -d "$APP_DIR" ]; then
-    sh "$ROOT/scripts/package-macos.sh"
+    # Smoke and its cache validate exactly ROOT/dist. Keep overrides intended
+    # for publishing out of the smoke build, including values from .env.
+    AETOWER_DIST_DIR="$ROOT/dist" AETOWER_APP_DIR="$APP_DIR" \
+        AETOWER_ZIP_PATH="$ROOT/dist/Aetower.zip" AETOWER_RELEASE_ARCHIVE="$ROOT/dist/Aetower.zip" \
+        sh "$ROOT/scripts/package-macos.sh"
 fi
 
 [ -x "$APP_BIN" ]
