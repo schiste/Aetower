@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 public enum LocalMcpClientRegistrationState: String, Sendable {
@@ -596,49 +595,22 @@ args = ["\(socketPath)"]
     }
 
     private static func runCommand(arguments: [String], timeout: TimeInterval) throws -> CommandResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = arguments
-
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-
-        try process.run()
-
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning && Date() < deadline {
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        }
-
-        if process.isRunning {
-            terminate(process)
+        let result: CommandCapture.Output
+        do {
+            result = try CommandCapture.run(
+                executable: "/usr/bin/env",
+                arguments: arguments,
+                timeout: timeout
+            )
+        } catch CommandCapture.Failure.timedOut {
             throw RegistrationError.commandTimedOut(arguments.joined(separator: " "))
         }
 
-        let stdoutData = stdout.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderr.fileHandleForReading.readDataToEndOfFile()
         return CommandResult(
-            exitCode: process.terminationStatus,
-            stdout: String(decoding: stdoutData, as: UTF8.self),
-            stderr: String(decoding: stderrData, as: UTF8.self)
+            exitCode: result.exitCode,
+            stdout: String(decoding: result.stdout, as: UTF8.self),
+            stderr: String(decoding: result.stderr, as: UTF8.self)
         )
-    }
-
-    private static func terminate(_ process: Process) {
-        guard process.isRunning else {
-            return
-        }
-        process.terminate()
-        let gracefulDeadline = Date().addingTimeInterval(0.25)
-        while process.isRunning && Date() < gracefulDeadline {
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        }
-        if process.isRunning {
-            _ = Darwin.kill(process.processIdentifier, SIGKILL)
-        }
-        process.waitUntilExit()
     }
 
     private static func homeRelativePath(_ suffix: String) -> String {

@@ -168,26 +168,19 @@ enum StorageRuntimeStorageService {
     }
 
     private static func run(arguments: [String]) -> CommandResult? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = arguments
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-        do { try process.run() } catch { return nil }
+        guard let result = try? CommandCapture.run(
+            executable: "/usr/bin/env",
+            arguments: arguments,
+            timeout: commandTimeout
+        ) else { return nil }
 
-        let deadline = Date().addingTimeInterval(commandTimeout)
-        while process.isRunning, Date() < deadline {
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        }
-        if process.isRunning {
-            process.terminate()
-            return nil
-        }
-        let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let err = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return CommandResult(exitCode: process.terminationStatus, stdout: out, output: [out, err].filter { !$0.isEmpty }.joined(separator: "\n"))
+        let out = String(decoding: result.stdout, as: UTF8.self)
+        let err = String(decoding: result.stderr, as: UTF8.self)
+        return CommandResult(
+            exitCode: result.exitCode,
+            stdout: out,
+            output: [out, err].filter { !$0.isEmpty }.joined(separator: "\n")
+        )
     }
 
     private static func nonEmptyLines(_ value: String) -> [String] {
