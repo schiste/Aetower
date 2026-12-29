@@ -66,10 +66,13 @@ For Developer Preview builds:
    Applications.
 3. Launch Aetower.
 4. Open **Settings -> Setup** and complete the readiness checklist.
-5. Confirm the CLI path with `aetower top`, `aetower storage`, and
-   `aetower repos`. PKG and Homebrew tap installs link the command
-   automatically; DMG/ZIP installs can use **Settings -> AI Clients ->
-   Install Command Line Tool**.
+5. Check `command -v aetower` before running `aetower top`. The PKG tries
+   to link `/usr/local/bin/aetower` and preserves any existing entry.
+   Homebrew links into its own bin directory. For DMG or ZIP installs,
+   use **Settings → AI Clients → Install Command Line Tool**. If the
+   name is occupied, check which installer owns it before moving anything.
+   You can run `/Applications/Aetower.app/Contents/Helpers/aetower top`
+   directly.
 
 Homebrew install:
 

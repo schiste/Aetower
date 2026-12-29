@@ -35,13 +35,20 @@ Report:
 
 ## Security boundaries
 
-- The default app runs locally and should not expose a network listener.
+- Monitoring runs locally. Fleet is off by default. On a trusted network
+  only, enabling Fleet allows reachable TCP clients to read the current host
+  and process snapshot without authentication or encryption. Bonjour
+  discovery does not restrict who can connect.
 - The local MCP socket must remain owner-only and local to the user account.
-- The MCP server is intended to be read-only for observation data. Operator
-  actions require a server-issued, one-time preview token, stable process
-  identity revalidation, and a native macOS confirmation immediately before
-  execution. Client-supplied approval flags and target identities are not
-  trusted as authorization.
+- MCP process actions require a server-issued, one-time preview token.
+  Both MCP and in-app process actions require stable process identity
+  revalidation and native macOS confirmation before execution. A client
+  cannot grant approval by supplying a flag or target identity.
+- If the user approves an elevated retry and the command encounters a
+  permissions error, Aetower rechecks the target before invoking a bundled
+  process helper when available. It can also request administrator access
+  through `/usr/bin/osascript` for the approved command. This path is
+  independent of Endpoint Security.
 - The optional Endpoint Security helper is excluded from default Developer
   Preview builds.
 - Sparkle updates must be Developer ID signed, notarized, and EdDSA-verified.
