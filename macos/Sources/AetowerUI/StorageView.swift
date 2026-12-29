@@ -11338,18 +11338,10 @@ public struct StorageView: View {
     }
 
     private func comparePaths(_ paths: [String]) {
-        guard paths.count >= 2 else { return }
-        let left = NSString(string: paths[0]).expandingTildeInPath
-        let right = NSString(string: paths[1]).expandingTildeInPath
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/opendiff")
-        process.arguments = [left, right]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try StorageFileActions().compare(paths) { copy(diffCommand(for: $0)) }
         } catch {
-            copy(diffCommand(for: [left, right]))
+            _ = NSApplication.shared.presentError(error)
         }
     }
 
@@ -11358,18 +11350,11 @@ public struct StorageView: View {
     }
 
     private func quickLook(path: String) {
-        let expanded = NSString(string: path).expandingTildeInPath
-        let url = URL(fileURLWithPath: expanded)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            reveal(path: expanded)
-            return
+        do {
+            try StorageFileActions().quickLook(path: path) { reveal(path: $0) }
+        } catch {
+            _ = NSApplication.shared.presentError(error)
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        process.arguments = ["-p", url.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try? process.run()
     }
 
     private func copy(_ text: String) {
