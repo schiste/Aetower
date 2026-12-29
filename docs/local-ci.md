@@ -2,16 +2,13 @@
 type: how-to
 status: active
 review_cycle: 180
-last_reviewed: 2026-05-28
+last_reviewed: 2026-12-29
 ---
 
 # Pre-commit and Pre-push Quality Gates
 
-Aetower uses Git's `core.hooksPath` as the hook entry point. The hooks are thin
-shell wrappers under `.githooks/`; the real quality system is the unified local
-runner at `scripts/ci-local.sh`.
-
-The contract is:
+Aetower's Git hooks in `.githooks/` call `scripts/ci-local.sh`. Pick the mode
+that matches the scope of your change.
 
 - `pre-commit` protects the staged file set before the commit is created.
 - `pre-push` protects the full local integration surface before work leaves the
@@ -19,35 +16,34 @@ The contract is:
 - `full` adds packaged-app operator/MCP smoke and optional `cargo-audit`
   cross-checking.
 
-Aetower also runs the same pre-push gate in GitHub Actions on a macOS 15 runner
-for pushes and pull requests. The local hook-driven runner remains the source
-of truth; the hosted workflow installs its tools and invokes that same
-`scripts/ci-local.sh --mode pre-push` entry point.
+The [hosted workflow](../.github/workflows/quality.yml) runs on macOS 15 for
+pull requests, pushes to `master`, tags, and manual dispatches. It refreshes
+the advisory database on every run, even when it restores the pinned
+`cargo-deny` executable from cache. It runs `sh scripts/check-dependencies.sh`
+before restoring compiled Rust and Swift artifacts, then invokes the same
+unfiltered pre-push runner as the hook.
 
-The hosted workflow additionally:
-
-- pins every action to a commit SHA (Dependabot opens the PRs that move them)
-- caches `rust/target` and the cargo registry, keyed on `rust/Cargo.lock` and
-  `rust-toolchain.toml`
-- caches the pinned `cargo-deny` executable by runner OS, Rust toolchain, and
-  version so CI does not rebuild this tool on every run
-- caches `macos/.build` and the SwiftPM cache, keyed on `macos/Package.resolved`
-- reads the Rust version from `rust-toolchain.toml` instead of repeating it
-- cancels superseded branch runs but never cancels `master`, because a
-  cancelled run skips its `Post Cache` steps and would leave the cache cold
+The workflow pins actions to commit SHAs and reads the Rust version from
+`rust-toolchain.toml`. It caches dependency sources separately from compiler
+outputs. The build cache keys include compiler and SDK versions, package
+inputs, and source fingerprints. Superseded pull request runs can be
+cancelled. Runs on `master` can finish saving their caches.
 
 ## Installation
 
+Follow [the contributor setup guide](../CONTRIBUTING.md) to install the
+toolchain. From the repository root, install the hooks and fetch the initial
+advisory database.
+
 ```sh
 sh scripts/install-hooks.sh
+(cd rust && cargo deny fetch db --config ../deny.toml)
 ```
 
-This runs:
-
-```sh
-git config core.hooksPath .githooks
-chmod +x .githooks/pre-commit .githooks/pre-push scripts/ci-local.sh scripts/install-hooks.sh scripts/smoke-package.sh
-```
+The installer checks prerequisites before enabling `.githooks` with
+`core.hooksPath`. Local dependency checks use `--disable-fetch`. Repeat the
+fetch command before a push to check the latest advisories, or whenever
+`cargo-deny` reports a missing or stale database.
 
 ## Entry Points
 
@@ -65,43 +61,41 @@ chmod +x .githooks/pre-commit .githooks/pre-push scripts/ci-local.sh scripts/ins
 The gate runner is the supported path, but the underlying suites can be run
 directly while iterating.
 
-Rust (all crates):
+### Rust
+
+Run the same two locked test passes as the default pre-push gate. The first
+pass includes the runtime crates, MCP and the helper. The second isolates
+`uniffi-bindgen-swift` so its generator features stay out of the runtime
+dependency graph. Both passes use one test thread per test binary.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml --workspace
+sh scripts/test-rust-workspace.sh
 ```
 
-Rust (single crate, fast loop):
+For a single crate, keep MCP and helper tests serial. MCP storage tests share
+a process-wide SQLite index and report cache.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p aetower-core
-```
-
-`aetower-mcp` and `aetower-helper` must run with one test thread. This is not
-stylistic: `aetower-mcp`'s storage tests share a single process-wide SQLite
-index (`state_store.rs::storage_index_directory`), so parallel threads
-contaminate the global report-sections memo and fail with *different* tests on
-each run.
-
-```sh
+cargo test --locked --manifest-path rust/Cargo.toml -p aetower-core -- --test-threads=1
 cargo test --locked --manifest-path rust/Cargo.toml -p aetower-mcp -- --test-threads=1
+cargo test --locked --manifest-path rust/Cargo.toml -p aetower-helper -- --test-threads=1
 ```
 
-Swift: the `AetowerUITests` suite needs the Rust bridge to exist first, because
-`AetowerBindings` links `libaetower_ffi.dylib` and the generated
-`aetower_ffiFFI/module.modulemap`. On a clean checkout the first `swift test`
-fails with `module map file ... not found` until you run:
+### Swift
+
+Build the Rust bridge before running `AetowerUITests`. This creates
+`libaetower_ffi.dylib` and prepares the Swift bindings and module map.
 
 ```sh
 sh scripts/build-rust.sh
-/usr/bin/swift test --package-path macos --scratch-path "$PWD/macos/.build"
+/usr/bin/swift test --package-path macos --scratch-path "${SWIFT_BUILD_DIR:-$PWD/macos/.build}"
 ```
 
-`--scratch-path` must be `macos/.build`. `macos/Package.swift` hardcodes that
-path in its linker `unsafeFlags`, so any other scratch path produces a link
-failure.
+SwiftPM builds the app and runs the tests in one invocation. The runner uses
+`macos/.build` by default and respects `SWIFT_BUILD_DIR`. The package links
+the matching debug or release library directly from `rust/target`.
 
-Compatibility aliases:
+### Runner aliases
 
 - `--mode prepush` maps to `pre-push`
 - `--mode prepush-full`, `--mode local`, and `--mode cloud-parity` map to
@@ -133,8 +127,8 @@ When push stdin is unavailable, the runner resolves a fallback base in this
 order:
 
 1. The current upstream branch.
-2. `origin/main`.
-3. `main`.
+2. `origin/HEAD`, `origin/master`, then `origin/main`.
+3. `master`, then `main`.
 4. `HEAD~1`.
 5. `HEAD`.
 
@@ -165,15 +159,15 @@ commit.
 | Gate | Runs when | What it checks |
 | --- | --- | --- |
 | `quality guard` | Always | Diff-level anti-slop and safety checks: secrets, placeholder markers, unsafe Swift patterns, hardcoded SwiftUI colors outside design tokens, production Rust panic shortcuts, risky dependency additions, suspicious dumping-ground filenames, and shell syntax for changed scripts/hooks. |
+| `build pipeline tests` | Selected build, packaging, CI or test scripts change | Python test discovery under `scripts/tests`, including compiler fixtures. |
 | `gitleaks (staged)` | Always | Staged secret scan with redacted output. |
 | `swiftlint (<file>)` | Swift source files are staged | Strict SwiftLint on changed Swift files, excluding generated bindings. |
 | `semgrep (changed files)` | Swift/Rust/script/hook files are staged and Semgrep is healthy | Local Semgrep quality rules against changed files. |
 | `cargo fmt --check` | Rust files or Rust formatting/toolchain files are staged | Workspace Rust formatting. |
 | `cargo clippy (<pkg>)` | A Rust crate is affected | Targeted crate clippy with warnings denied. |
-| `cargo test (<pkg>)` | A Rust crate is affected | Targeted crate tests. |
+| `cargo test (<pkg>)` | A Rust crate is affected | Targeted crate tests with one test thread. |
 | `cargo clippy (workspace)` | Rust manifests, lockfile, toolchain, or bridge scripts change | Full workspace clippy with warnings denied. |
-| `cargo test (workspace)` | High-impact Rust files change | Full Rust workspace tests excluding helper first. |
-| `cargo test (aetower-helper)` | High-impact Rust files change | Helper tests serialized because helper behavior can touch system-facing assumptions. |
+| `cargo test (workspace)` | High-impact Rust files change | Both serial passes in `scripts/test-rust-workspace.sh`. |
 | `build Rust bridge` | FFI, generated bindings, bridge code, or Rust build scripts change | Rebuilds Rust FFI and Swift bindings. |
 | `swift build` | Swift package files are staged | SwiftPM build against the macOS package. |
 | `benchmark smoke` | Hot-path runtime crates change | Short enforced performance budget smoke. |
@@ -186,22 +180,21 @@ Pre-push is intentionally full-surface. It is the local equivalent of CI.
 | Gate | What it checks |
 | --- | --- |
 | `quality guard` | Full-repo quality guard, including duplicate-block detection against changed files. |
+| `cargo deny` | Mandatory dependency preflight checks advisories, bans, sources and generator-only dependency isolation. |
+| `build pipeline tests` | Python test discovery under `scripts/tests`, including compiler fixtures. |
 | `gitleaks (commits)` | Commit-range secret scan from push base to `HEAD`. |
 | `swiftlint` | Full Swift source lint, excluding generated bindings. |
 | `shellcheck` | Full `shellcheck --severity=warning` over `scripts/` and `.githooks/`. Skipped when the binary is absent. |
 | `semgrep` | Full Semgrep scan across Swift UI/app/bridge code, Rust crates, and scripts when Semgrep is healthy. |
 | `cargo fmt --check` | Workspace Rust formatting. |
 | `cargo clippy` | Workspace Rust clippy with warnings denied. |
-| `cargo test (workspace)` | Workspace Rust tests excluding `aetower-helper` and `aetower-mcp`. |
-| `cargo test (aetower-mcp)` | MCP crate tests with one test thread. Serial by necessity: its storage tests share one process-wide SQLite index, so parallel threads cross-contaminate the global report-sections memo and fail non-deterministically. |
-| `cargo test (aetower-helper)` | Helper tests with one test thread. |
+| `cargo test (workspace)` | Runs `scripts/test-rust-workspace.sh` with MCP and helper tests serial and the Swift generator isolated. |
 | `build Rust bridge` | Rust bridge and generated Swift binding rebuild. |
-| `swift build` | SwiftPM debug build. |
-| `swift test` | The `AetowerUITests` suite (model decoding, storage reclaim policy, destructive `TrashService` paths). Requires the Rust bridge, so it runs after `build Rust bridge`. |
+| `FFI binding is up to date` | Checks the regenerated Swift file and C header against the committed bindings. |
+| `swift test` | Builds all products and runs `AetowerUITests` after the Rust bridge check. A separate `swift build` is skipped on unfiltered runs. |
 | `benchmark budget` | Enforced synthetic runtime budget. |
 | `telemetry smoke` | Real OTLP/HTTP loopback export verification. |
-| `package smoke` | Rebuilds and verifies packaged `dist/Aetower.app`. |
-| `cargo deny` | Rust dependency advisories, bans, and source policy. |
+| `package smoke` | Builds or restores `dist/Aetower.app`, then checks its signature, bundled notices and other required resources. |
 
 ## What Full Adds
 
@@ -210,7 +203,7 @@ Pre-push is intentionally full-surface. It is the local equivalent of CI.
 | Gate | What it checks |
 | --- | --- |
 | `local operator smoke` | Packaged-app MCP/operator smoke against the bundled helper. |
-| `cargo audit` | Advisory cross-check when `cargo-audit` is installed. |
+| `cargo audit` | Runs `sh scripts/check-dependencies.sh --audit` when `cargo-audit` is installed. A failed audit stops the run. |
 
 ## Techniques That Keep It Fast, Strong, and Predictable
 
@@ -312,13 +305,18 @@ AETOWER_PACKAGE_SMOKE_CACHE_KEEP=2 sh scripts/ci-local.sh --mode pre-push
 The runner supports narrow reproductions:
 
 ```sh
-sh scripts/ci-local.sh --mode pre-push --include="swift build"
-sh scripts/ci-local.sh --mode pre-push --skip="package smoke"
+sh scripts/ci-local.sh --mode pre-push --include "swift build"
+sh scripts/ci-local.sh --mode pre-push --include "cargo test (aetower-mcp)"
+sh scripts/ci-local.sh --mode pre-push --skip "package smoke"
 sh scripts/ci-local.sh --mode pre-push --iterations 4
 ```
 
-Filters match gate labels exactly and are for debugging. The default hook path
-should stay strict.
+Use exact labels separated by commas. A skip takes priority over an include.
+With filters, `swift build` and `swift test` are separate labels. Naming a
+Rust test label selects the split schedule, with separate
+`cargo test (aetower-mcp)` and `cargo test (aetower-helper)` steps. The
+`cargo test (workspace)` label in that schedule excludes those two crates.
+Use the unfiltered mode to reproduce the complete integration gate.
 
 ### Rerun hints
 
@@ -409,23 +407,25 @@ The script targets `tmp/`, `.aetower-cache/`, `dist/`, `rust/target/`, and
 
 ## Tooling Expectations
 
-The local gates assume these tools are installed:
+Use macOS 15 or later, Xcode with Swift 6 and the macOS 15 SDK or newer,
+the Rust toolchain in [rust-toolchain.toml](../rust-toolchain.toml) with
+Rustfmt and Clippy, Python 3.11 or later, and Node.js with Fetch and Web
+Streams. Use a current Node LTS release for the Worker tests.
 
-- `gitleaks`
-- `swiftlint`
-- `semgrep`
-- `cargo-deny`
-
-Install them with:
+Install the command-line tools and match the `CARGO_DENY_VERSION` pin in
+the hosted workflow.
 
 ```sh
-brew install gitleaks swiftlint semgrep
-cargo install cargo-deny --locked
+brew install gitleaks swiftlint semgrep shellcheck jq ripgrep
+cargo install cargo-deny --version 0.19.0 --locked
 ```
 
-`cargo-deny` is the blocking Rust dependency-policy gate. Its ignore list in
-[deny.toml](../deny.toml) is intentionally short and documents the migration
-reason for each allowed advisory.
+`cargo-deny` is required for pre-push and full runs. Both it and the
+optional `cargo-audit` cross-check use [deny.toml](../deny.toml) for reviewed
+exceptions. Each entry needs a RustSec ID and a reason. The preflight also
+rejects `basic-toml` in the runtime and build dependencies of any workspace
+crate outside the Swift generator. Install the optional cross-check with
+`cargo install cargo-audit --locked`.
 
 `semgrep` is wired into the hooks, but the script skips it explicitly if the
 local binary cannot start cleanly. That keeps the gate strict when the tool is
