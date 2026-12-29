@@ -385,101 +385,44 @@ static TOOL_DESCRIPTORS: LazyLock<Vec<ToolDescriptor>> = LazyLock::new(|| {
         ToolDescriptor::with_args(
             "aetower_storage_pipeline_debug",
             "Diagnose the cache-first storage pipeline by reporting filesystem ledger ingestion, dirty queue state, latest incremental measurement, and the persisted situation snapshot. Bounded metadata only; never walks the filesystem.",
-            vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations."),
-            ],
+            vec![storage_roots(STORAGE_DEFAULT_ROOTS)],
             AetowerMcpServer::tool_storage_pipeline_debug,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_situation",
             "Return the fastest cache-first storage situation: last known summary bytes, top offenders, dirty-path freshness, volume state, and cache status. Never waits on or launches a filesystem walk unless refresh/background_scan is explicitly requested.",
-            vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations."),
-                uint("limit", Some(1), Some(40), Some(12)).described("Number of top offenders to return."),
-                uint("max_depth", Some(1), Some(12), Some(5)).described("Depth for the optional background refresh only."),
-                string("mode").described("Read mode is always cache-first; non-instant values only affect the optional background refresh."),
-                boolean("refresh", Some(false)).described("Return cached facts immediately and start a background scan."),
-                boolean("background_scan", Some(false)).described("Alias for refresh; useful for clients that name side effects explicitly."),
-                string("refresh_mode").described("Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant."),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
-                string_array("dirty_paths", Some(64)).described("Optional paths to prioritize during the background refresh."),
-            ],
+            storage_read_properties(StorageRead::Situation),
             AetowerMcpServer::tool_storage_situation,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_hygiene",
             "Return cache-first local storage hygiene facts from Aetower's persistent index. Read-only: never launches or waits on a deep scan; set refresh=true to start an optional background scan.",
-            vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations."),
-                uint("max_depth", Some(1), Some(12), Some(5)),
-                uint("limit", Some(1), Some(200), Some(80)),
-                string("mode").described("Read mode is cache-first by default. If refresh=true and refresh_mode is omitted, non-instant modes are used for the background scan."),
-                boolean("refresh", Some(false)).described("Return cached facts immediately and start a background scan."),
-                boolean("background_scan", Some(false)).described("Alias for refresh; useful for clients that name side effects explicitly."),
-                string("refresh_mode").described("Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant."),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
-                string_array("dirty_paths", Some(64)).described("Optional paths to prioritize during the background refresh."),
-            ],
+            storage_read_properties(StorageRead::Hygiene),
             AetowerMcpServer::tool_storage_hygiene,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_hygiene_overview",
             "Return a compact cache-first storage overview: summary, top findings, guardrails, top repo footprints, cache status, and diagnostics. Never waits on a deep scan.",
-            vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths."),
-                uint("max_depth", Some(1), Some(12), Some(5)),
-                uint("limit", Some(1), Some(200), Some(80)),
-                string("mode").described("Read mode is cache-first by default; non-instant values only affect the optional background refresh."),
-                boolean("refresh", Some(false)).described("Return cached facts immediately and start a background scan."),
-                boolean("background_scan", Some(false)).described("Alias for refresh; useful for clients that name side effects explicitly."),
-                string("refresh_mode").described("Background scan mode: fast_changed_only, deep_native, or forensic_verified."),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
-                string_array("dirty_paths", Some(64)).described("Optional paths to prioritize during the background refresh."),
-            ],
+            storage_read_properties(StorageRead::Summary),
             AetowerMcpServer::tool_storage_hygiene_overview,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_hygiene_actions",
             "Return cache-first cleanup tiers, recipes, bundles, guardrails, and diagnostics without the raw artifact list. Never waits on a deep scan.",
-            vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths."),
-                uint("max_depth", Some(1), Some(12), Some(5)),
-                uint("limit", Some(1), Some(200), Some(80)),
-                string("mode").described("Read mode is cache-first by default; non-instant values only affect the optional background refresh."),
-                boolean("refresh", Some(false)).described("Return cached facts immediately and start a background scan."),
-                boolean("background_scan", Some(false)).described("Alias for refresh; useful for clients that name side effects explicitly."),
-                string("refresh_mode").described("Background scan mode: fast_changed_only, deep_native, or forensic_verified."),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
-                string_array("dirty_paths", Some(64)).described("Optional paths to prioritize during the background refresh."),
-            ],
+            storage_read_properties(StorageRead::Summary),
             AetowerMcpServer::tool_storage_hygiene_actions,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_hygiene_items_page",
             "Return one page of ranked storage items plus cache status and diagnostics. Default pages are served directly from the persistent index and never wait on a deep scan.",
-            vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths."),
-                uint("max_depth", Some(1), Some(12), Some(5)),
-                uint("offset", Some(0), Some(1_000_000), Some(0)),
-                uint("limit", Some(1), Some(10_000), Some(80)),
-                string("mode").described("Read mode is cache-first by default; non-instant values only affect the optional background refresh."),
-                string_enum("sort_key", &["size", "path", "modified", "accessed", "tier", "kind", "score"])
-                    .described("Server-side sort key for the returned page. Defaults to size; score orders by the composite reclaim-recommendation score."),
-                boolean("sort_descending", Some(true))
-                    .described("Sort descending when true. Defaults to true for largest-first pages."),
-                boolean("refresh", Some(false)).described("Return cached facts immediately and start a background scan."),
-                boolean("background_scan", Some(false)).described("Alias for refresh; useful for clients that name side effects explicitly."),
-                string("refresh_mode").described("Background scan mode: fast_changed_only, deep_native, or forensic_verified."),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
-                string_array("dirty_paths", Some(64)).described("Optional paths to prioritize during the background refresh."),
-            ],
+            storage_read_properties(StorageRead::ItemsPage),
             AetowerMcpServer::tool_storage_hygiene_items_page,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_growth_insights",
             "Return growth intelligence straight from the persistent storage index: per-repo and per-root daily growth rates with trend, days-to-disk-full forecasts, and a since-last-scan diff of appeared and tier-changed items. No filesystem walk.",
             vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths."),
+                storage_roots(STORAGE_ROOTS),
                 uint("window_days", Some(1), Some(365), Some(30)),
             ],
             AetowerMcpServer::tool_storage_growth_insights,
@@ -487,24 +430,17 @@ static TOOL_DESCRIPTORS: LazyLock<Vec<ToolDescriptor>> = LazyLock::new(|| {
         ToolDescriptor::with_args(
             "aetower_storage_hygiene_repo_detail",
             "Return cache-first storage detail for one repository root: repo intelligence, top artifacts, cleanup actions, cache status, and diagnostics.",
-            vec![
-                string("repo_root").required(),
-                string("mode").described("Read mode is cache-first by default; non-instant values only affect the optional background refresh."),
-                boolean("refresh", Some(false)).described("Return cached facts immediately and start a background scan."),
-                boolean("background_scan", Some(false)).described("Alias for refresh; useful for clients that name side effects explicitly."),
-                string("refresh_mode").described("Background scan mode: fast_changed_only, deep_native, or forensic_verified."),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
-            ],
+            storage_read_properties(StorageRead::RepoDetail),
             AetowerMcpServer::tool_storage_hygiene_repo_detail,
         ),
         ToolDescriptor::with_args(
             "aetower_storage_hygiene_deep_scan",
             "Start an explicit background deep storage scan using deep_native mode and return job status immediately. Does not wait for scan results.",
             vec![
-                string_array("roots", Some(24)).described("Optional absolute paths or ~/ paths."),
+                storage_roots(STORAGE_ROOTS),
                 uint("max_depth", Some(1), Some(12), Some(8)),
                 uint("limit", Some(1), Some(200), Some(120)),
-                string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud."),
+                storage_throttle_hint(),
             ],
             AetowerMcpServer::tool_storage_hygiene_deep_scan,
         ),
@@ -637,6 +573,86 @@ static TOOL_DESCRIPTORS: LazyLock<Vec<ToolDescriptor>> = LazyLock::new(|| {
     ]
 });
 
+const STORAGE_ROOTS: &str = "Optional absolute paths or ~/ paths.";
+const STORAGE_DEFAULT_ROOTS: &str =
+    "Optional absolute paths or ~/ paths. Defaults to common developer and Xcode cache locations.";
+
+fn storage_roots(description: &'static str) -> ToolProperty {
+    string_array("roots", Some(24)).described(description)
+}
+
+fn storage_throttle_hint() -> ToolProperty {
+    string("throttle_hint").described("Optional background throttle hint such as normal, battery, thermal-pressure, network, or cloud.")
+}
+
+enum StorageRead {
+    Situation,
+    Hygiene,
+    Summary,
+    ItemsPage,
+    RepoDetail,
+}
+
+fn storage_read_properties(read: StorageRead) -> Vec<ToolProperty> {
+    use StorageRead::*;
+
+    let depth = || uint("max_depth", Some(1), Some(12), Some(5));
+    let limit = || uint("limit", Some(1), Some(200), Some(80));
+    let cached_mode = || {
+        string("mode").described("Read mode is cache-first by default; non-instant values only affect the optional background refresh.")
+    };
+    let mut properties = match read {
+        Situation => vec![
+            storage_roots(STORAGE_DEFAULT_ROOTS),
+            uint("limit", Some(1), Some(40), Some(12)).described("Number of top offenders to return."),
+            depth().described("Depth for the optional background refresh only."),
+            string("mode").described("Read mode is always cache-first; non-instant values only affect the optional background refresh."),
+        ],
+        Hygiene => vec![
+            storage_roots(STORAGE_DEFAULT_ROOTS),
+            depth(),
+            limit(),
+            string("mode").described("Read mode is cache-first by default. If refresh=true and refresh_mode is omitted, non-instant modes are used for the background scan."),
+        ],
+        Summary => vec![storage_roots(STORAGE_ROOTS), depth(), limit(), cached_mode()],
+        ItemsPage => vec![
+            storage_roots(STORAGE_ROOTS),
+            depth(),
+            uint("offset", Some(0), Some(1_000_000), Some(0)),
+            uint("limit", Some(1), Some(10_000), Some(80)),
+            cached_mode(),
+            string_enum("sort_key", &["size", "path", "modified", "accessed", "tier", "kind", "score"])
+                .described("Server-side sort key for the returned page. Defaults to size; score orders by the composite reclaim-recommendation score."),
+            boolean("sort_descending", Some(true))
+                .described("Sort descending when true. Defaults to true for largest-first pages."),
+        ],
+        RepoDetail => vec![string("repo_root").required(), cached_mode()],
+    };
+    let refresh_description = match read {
+        Situation | Hygiene => {
+            "Background scan mode: fast_changed_only, deep_native, or forensic_verified. Defaults to fast_changed_only unless mode is non-instant."
+        }
+        Summary | ItemsPage | RepoDetail => {
+            "Background scan mode: fast_changed_only, deep_native, or forensic_verified."
+        }
+    };
+    properties.extend([
+        boolean("refresh", Some(false))
+            .described("Return cached facts immediately and start a background scan."),
+        boolean("background_scan", Some(false))
+            .described("Alias for refresh; useful for clients that name side effects explicitly."),
+        string("refresh_mode").described(refresh_description),
+        storage_throttle_hint(),
+    ]);
+    if !matches!(read, RepoDetail) {
+        properties.push(
+            string_array("dirty_paths", Some(64))
+                .described("Optional paths to prioritize during the background refresh."),
+        );
+    }
+    properties
+}
+
 fn diagnostics_properties(include_summary_limit: bool) -> Vec<ToolProperty> {
     let mut properties = Vec::new();
     if include_summary_limit {
@@ -725,19 +741,7 @@ fn uint(
     maximum: Option<u64>,
     default: Option<u64>,
 ) -> ToolProperty {
-    let mut schema = json!({ "type": "integer" });
-    if let Value::Object(map) = &mut schema {
-        if let Some(minimum) = minimum {
-            map.insert("minimum".to_owned(), json!(minimum));
-        }
-        if let Some(maximum) = maximum {
-            map.insert("maximum".to_owned(), json!(maximum));
-        }
-        if let Some(default) = default {
-            map.insert("default".to_owned(), json!(default));
-        }
-    }
-    raw(name, schema)
+    integer(name, minimum, maximum, default)
 }
 
 fn int(
@@ -746,16 +750,25 @@ fn int(
     maximum: Option<i64>,
     default: Option<i64>,
 ) -> ToolProperty {
+    integer(name, minimum, maximum, default)
+}
+
+fn integer<T: Into<Value>>(
+    name: &'static str,
+    minimum: Option<T>,
+    maximum: Option<T>,
+    default: Option<T>,
+) -> ToolProperty {
     let mut schema = json!({ "type": "integer" });
     if let Value::Object(map) = &mut schema {
-        if let Some(minimum) = minimum {
-            map.insert("minimum".to_owned(), json!(minimum));
-        }
-        if let Some(maximum) = maximum {
-            map.insert("maximum".to_owned(), json!(maximum));
-        }
-        if let Some(default) = default {
-            map.insert("default".to_owned(), json!(default));
+        for (key, bound) in [
+            ("minimum", minimum),
+            ("maximum", maximum),
+            ("default", default),
+        ] {
+            if let Some(bound) = bound {
+                map.insert(key.to_owned(), bound.into());
+            }
         }
     }
     raw(name, schema)
@@ -768,3 +781,6 @@ fn raw(name: &'static str, schema: Value) -> ToolProperty {
         required: false,
     }
 }
+
+#[cfg(test)]
+mod tests;
