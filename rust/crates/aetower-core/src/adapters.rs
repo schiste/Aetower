@@ -777,6 +777,7 @@ impl AdapterManager {
             endpoint_security_sample,
             chau7_snapshot,
             mut signing,
+            mut candidates,
             version_cache,
         ) = {
             let guard = self.state.lock();
@@ -809,10 +810,11 @@ impl AdapterManager {
                 endpoint_security_sample,
                 chau7_snapshot,
                 signing::SigningPass::new(Arc::clone(&guard.signing_cache)),
+                guard.reputation.candidates(),
                 guard.version_cache.clone(),
             )
         };
-        for entity in entities.iter_mut() {
+        for (index, entity) in entities.iter_mut().enumerate() {
             if matches!(
                 entity.entity_kind,
                 aetower_model::EntityKind::TerminalSession
@@ -990,7 +992,7 @@ impl AdapterManager {
             }
 
             // The helper may have just populated the entity's network connections.
-            signing.enrich(entity);
+            let signed_identity = signing.enrich(entity);
 
             // App version: for .app-bundled apps, resolve CFBundleShortVersion
             // String once per bundle (cached) so the regression detector can
@@ -1187,15 +1189,24 @@ impl AdapterManager {
             if let Some(sample) = endpoint_security_sample.as_ref() {
                 enrich_with_endpoint_security(entity, sample);
             }
+            candidates.observe(index, entity, signed_identity);
         }
 
+        // A path can change during enrichment. File metadata reads must not
+        // hold the shared adapter lock that protects consent and publication.
+        candidates.verify(entities);
         let mut guard = self.state.lock();
         let AdapterState {
             reputation,
             diagnostics,
             ..
         } = &mut *guard;
-        reputation.enrich(entities, diagnostics.as_ref(), time::now_millis());
+        reputation.enrich(
+            entities,
+            candidates,
+            diagnostics.as_ref(),
+            time::now_millis(),
+        );
     }
 }
 
