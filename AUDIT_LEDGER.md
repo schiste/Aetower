@@ -1114,3 +1114,8 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 ### Byte display · B · Controls
 
 - The formatter check enumerated all six adapters and the architecture test rejected an unregistered member in 0.095 s. Added a layer rule that also rejects external dependencies for this private formatter. Keep the final adapter check with the last caller migration so each intermediate revision can build. Compare against original functions compiled directly from the pre-change tree, including boundary values and deterministic samples.
+
+### Byte display · C–D · Shared policy
+
+- Compiled the original functions directly from `30a7ffa` alongside the new dependency-free, non-publishable crate. All 243,246 results matched across small integers, thresholds, multiples and deterministic 64-bit values. The shared policy tests cover the special handling of small engine values and the bridge rounding boundary. Existing binary KB labels remain a documented compatibility constraint.
+- The guard moved from six findings to four, two, one and zero. The final CLI violation failed in 0.074 s and all checks passed in 0.066 s. The workspace now has 23 members. No registry or generated SDK change. Two shared policy tests, 107 core tests, 383 MCP tests, 23 bridge tests, three CLI tests, both strict Clippy targets, rustfmt and 597 script cases including two Darwin skips passed. A delayed pre-fix macOS job reproduced the Git pipe stall already addressed by [#232](https://github.com/schiste/Aetower/pull/232). Its 4,096-path case passed on this branch.

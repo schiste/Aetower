@@ -9,6 +9,7 @@ name = "aetower"
 path = "src/main.rs"
 
 [dependencies]
+aetower-byte-format = { path = "../aetower-byte-format" }
 aetower-mcp = { path = "../aetower-mcp" }
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }

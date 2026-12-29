@@ -34,6 +34,7 @@ version = "0.1.0"
 name = "aetower-cli"
 version = "0.1.0"
 dependencies = [
+ "aetower-byte-format",
  "aetower-mcp",
  "clap",
  "clap_complete",
