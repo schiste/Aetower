@@ -391,10 +391,14 @@ struct CloudflareOAuthConnectorView: View {
     private func disconnect() {
         guard let attempt = phase.begin(.disconnect(provider: "Cloudflare")) else { return }
         cancelAuthorization()
-        let store = ProviderCredentialStore()
-        let accessToken = store.oauthCredential(for: .cloudflare)?.accessToken
         let clientID = normalizedClientID
-        store.clearOAuthCredential(for: .cloudflare)
+        let accessToken: String?
+        do {
+            accessToken = try ProviderCredentialStore().removeOAuthCredential(for: .cloudflare)
+        } catch {
+            fail("Could not remove Cloudflare OAuth credentials. Check Keychain access and retry.", for: attempt)
+            return
+        }
         reloadCredentialSource()
         onCredentialChanged()
 
@@ -410,7 +414,7 @@ struct CloudflareOAuthConnectorView: View {
                 }
                 try phase.receive(.success("Cloudflare OAuth disconnected."), for: attempt)
             } catch {
-                fail("Cloudflare OAuth cleared locally; revoke failed: \(error.localizedDescription)", for: attempt)
+                fail("Cloudflare OAuth was removed locally. Remote revocation failed.", for: attempt)
             }
         }
     }

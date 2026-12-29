@@ -9,6 +9,7 @@ public struct ProjectsView: View {
     @State private var githubCredentialSource: ProviderCredentialSource = .none
     @State private var cloudflareCredentialSource: ProviderCredentialSource = .none
     @State private var tokenStatusMessage: String?
+    @State private var tokenReadFailed = false
     @State private var showAdvancedTokenSetup = false
     @State private var cloudflareLinkRequest: ProjectCloudflareLinkRequest?
 
@@ -115,6 +116,16 @@ public struct ProjectsView: View {
                     cloudflareConnectorCard
                 }
 
+                if tokenReadFailed {
+                    Text("Could not read saved tokens. Check Keychain access and reload before saving.")
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Status.warning)
+                }
+                if let tokenStatusMessage {
+                    Text(tokenStatusMessage)
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Ink.secondary)
+                }
                 advancedTokenSetup
             }
         }
@@ -275,6 +286,7 @@ public struct ProjectsView: View {
                         Label("Save connectors", systemImage: "key")
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(tokenReadFailed)
 
                     Button {
                         loadTokens()
@@ -282,12 +294,6 @@ public struct ProjectsView: View {
                         Label("Reload", systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.bordered)
-
-                    if let tokenStatusMessage {
-                        Text(tokenStatusMessage)
-                            .font(AetowerDesign.Typography.metadata)
-                            .foregroundStyle(AetowerDesign.Ink.secondary)
-                    }
                 }
                 .controlSize(.small)
             }
@@ -657,13 +663,22 @@ public struct ProjectsView: View {
 
     private func loadTokens() {
         let credentialStore = ProviderCredentialStore()
-        githubToken = credentialStore.manualToken(for: .github) ?? ""
-        cloudflareToken = credentialStore.manualToken(for: .cloudflare) ?? ""
+        tokenStatusMessage = nil
+        do {
+            let github = try credentialStore.checkedManualToken(for: .github)
+            let cloudflare = try credentialStore.checkedManualToken(for: .cloudflare)
+            githubToken = github ?? ""
+            cloudflareToken = cloudflare ?? ""
+            tokenReadFailed = false
+        } catch {
+            tokenReadFailed = true
+        }
         githubCredentialSource = credentialStore.credentialSource(for: .github)
         cloudflareCredentialSource = credentialStore.credentialSource(for: .cloudflare)
     }
 
     private func saveTokens() {
+        guard !tokenReadFailed else { return }
         let credentialStore = ProviderCredentialStore()
         let githubSaved = credentialStore.storeManualToken(githubToken, for: .github)
         let cloudflareSaved = credentialStore.storeManualToken(cloudflareToken, for: .cloudflare)
@@ -690,7 +705,10 @@ public struct ProjectsView: View {
         case .oauth:
             disconnectOAuthProvider(provider, credentialStore: credentialStore)
         case .manualToken:
-            credentialStore.storeManualToken("", for: provider)
+            guard credentialStore.storeManualToken("", for: provider) else {
+                tokenStatusMessage = "Could not remove the \(providerDisplayName(provider)) token. Check Keychain access and retry."
+                return
+            }
             if provider == .github {
                 githubToken = ""
             } else {
@@ -707,27 +725,24 @@ public struct ProjectsView: View {
         _ provider: ProjectProvider,
         credentialStore: ProviderCredentialStore
     ) {
-        if provider == .cloudflare,
-           let accessToken = credentialStore.oauthCredential(for: .cloudflare)?.accessToken,
-           !settings.cloudflareOAuthClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            tokenStatusMessage = "Disconnecting Cloudflare."
-            let clientID = settings.cloudflareOAuthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
-            Task { @MainActor in
-                _ = try? await CloudflareOAuthPKCEClient.live.revoke(
-                    accessToken: accessToken,
-                    clientID: clientID
-                )
-                ProviderCredentialStore().clearOAuthCredential(for: .cloudflare)
-                loadTokens()
-                tokenStatusMessage = "Cloudflare disconnected."
-            }
+        let accessToken: String?
+        do {
+            accessToken = try credentialStore.removeOAuthCredential(for: provider)
+        } catch {
+            tokenStatusMessage = "Could not remove \(providerDisplayName(provider)) OAuth credentials. Check Keychain access and retry."
             return
         }
-
-        credentialStore.clearOAuthCredential(for: provider)
         loadTokens()
-        tokenStatusMessage = "\(providerDisplayName(provider)) disconnected."
+        tokenStatusMessage = "\(providerDisplayName(provider)) OAuth removed from this Mac."
+        let clientID = settings.cloudflareOAuthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider == .cloudflare, let accessToken, !clientID.isEmpty else { return }
+        Task { @MainActor in
+            do {
+                try await CloudflareOAuthPKCEClient.live.revoke(accessToken: accessToken, clientID: clientID)
+            } catch {
+                tokenStatusMessage = "Cloudflare OAuth was removed locally. Remote revocation failed."
+            }
+        }
     }
 
     private func refreshGitHubConnector() {
