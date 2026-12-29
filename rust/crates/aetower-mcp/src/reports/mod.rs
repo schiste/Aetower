@@ -6,6 +6,7 @@
 mod command;
 pub(crate) mod diagnostics;
 pub(crate) mod export;
+mod file_cache;
 pub(crate) mod filter;
 pub(crate) mod history;
 pub(crate) mod persistence;
