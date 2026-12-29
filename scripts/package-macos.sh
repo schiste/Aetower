@@ -2,7 +2,8 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${AETOWER_RELEASE_ENV_FILE:-$ROOT/.env.release.local}"
+# shellcheck source=scripts/release-environment.sh
+. "$ROOT/scripts/release-environment.sh"
 PACKAGE_ENV_KEYS="
 AETOWER_APP_ICON_BUILD_DIR
 AETOWER_APP_ICON_PATH
@@ -29,10 +30,7 @@ if [ -f "$ENV_FILE" ]; then
     for KEY in $PACKAGE_ENV_KEYS; do
         eval "if [ \${$KEY+x} ]; then AETOWER_ENV_OVERRIDE_$KEY=\"\${$KEY}\"; fi"
     done
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
+    load_release_environment "$@"
     for KEY in $PACKAGE_ENV_KEYS; do
         eval "if [ \${AETOWER_ENV_OVERRIDE_$KEY+x} ]; then $KEY=\"\${AETOWER_ENV_OVERRIDE_$KEY}\"; export $KEY; fi"
     done
