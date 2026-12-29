@@ -9,7 +9,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 ## Wave 1 · Subtract first
 
 - [x] #4 Dead code, zombie exports and orphan artifacts — green · PRs #70–77
-- [ ] #13 Bundle, dependency and supply-chain bloat — green
+- [x] #13 Bundle, dependency and supply-chain bloat — green · PRs #78–80 (local gates complete, macOS encoder check pending)
 
 ## Wave 2 · Harden trust and architectural boundaries
 
@@ -187,3 +187,34 @@ Preserve security, codec and accessibility dependencies. The CLI exposes manpage
 ### #13 web frontend · B–D
 
 `python3 -B -m unittest discover -s scripts/tests -p test_site_budget.py` rejected the original favicon in 0.160 s. An executable script on a generated page failed in 0.069 s. Four controls now pass in 0.283 s. The deployment checks all 36 pages, retains original fallback paths and generates a 96 px icon and 800 px screenshot candidates. Staged gzip sizes were 11,896 bytes for home and 40,752 bytes for the largest generated page. The offline integration test checked original bytes and thumbnail dimensions. In a Linux build with ImageMagick 7, the small icon was 12,268 bytes and five responsive candidates totaled 668,191 bytes. These are asset sizes. Actual network savings depend on browser choice. The primary macOS encoder is sips. Packaging requires one of these tools and fails on encoder or budget errors. The full portable test suite passed 109 cases with two Darwin skips. Review found no removed URLs, changes to fallback images, asynchronous work or suppressed conversion errors.
+
+## Wave 2 · #11 · A · Configuration and secret isolation
+
+Discovery based on the #13 candidate `cef430a`. Inspected `env::var(_os)`, `ProcessInfo.processInfo.environment`, logging sinks, telemetry diagnostics, exported JSON, HTML attributes, release flags and proxy forwarding. The entries below describe source paths only. No live credentials were used.
+
+| Location | Evidence, risk and proposed fix |
+| --- | --- |
+| `rust/crates/aetower-telemetry/src/lib.rs:155,185,207,211,709`, `aetower-core/src/engine.rs:2027,2555` | High. OTLP URLs and transport error text can carry user information, query strings or private paths. Validate runtime overrides like startup, preserve transport input, log only safe categories. |
+| `rust/crates/aetower-diagnostics/src/lib.rs:261,483,604`, `aetower-ffi/src/lib.rs:1595,1612` | High. Unfiltered diagnostic fields can enter memory, persisted logs and exports, including local MCP paths. Sanitize at intake and when reading old rows. Retain the schema and public local status reporting. |
+| `rust/crates/aetower-core/src/adapters.rs:2270–2282`, `aetower-mcp/src/reports/process/inspection.rs:325–351` | High. Chromium status echoes configuration, and environment summaries rely on key names. Avoid echoing raw endpoints and credential-bearing values. Preserve the established inspection schema. |
+| `rust/crates/aetower-mcp/src/transport.rs:189`, `src/reports/storage/attribution.rs:496,532`, `src/reports/persistence.rs:195`, `src/reports/process/inspection.rs:451` | Medium. Five runtime env reads outside config. Empty socket override differs across languages. Missing HOME can duplicate a system scan as user scope. Centralize configuration, skip unavailable user scope, retain per-invocation ledger overrides used by tests. |
+| `macos/Sources/AetowerUI/LocalMcpClientRegistration.swift:103` | Medium. Centralize Swift socket resolution, preserving nonempty overrides and falling back on absent or empty. |
+| `macos/Sources/AetowerUI/AppState.swift:1582–1603,6431–6492` | High. Automation commands and names enter diagnostics. OSLog exposes messages even for sensitive events. Mask action values and classify dynamic message and field text as private. |
+| `macos/Sources/AetowerUI/ExportController.swift:428–444`, `SettingsStore.swift:578–581,686–694` | High. Redaction failures can pass through raw input. Invalid stored tier and legacy opt-in can select full. Fail closed and use a single privacy default. Preserve explicit full mode and migration for absent tier. |
+| `scripts/check-site-config.py:7–9,19–23,34–46` | High. Synthetic metadata, encoded attributes, bracket access, CSS, maps and public-prefixed secret names escaped checks. Expand the deployed-output scan while preserving inert code examples. No actual browser credential confirmed. |
+| `infra/release-router/src/worker.js:37–47` | High. Incoming credentials can be relayed to the public download origin. Strip credential headers before forwarding and test bytes, cache semantics and errors. |
+| `scripts/store-notary-credentials.sh:4–22`, `docs/distribution.md:70` | High. Password in argv can enter shell history. Document existing interactive entry, hold removal of the optional positional parameter for CLI compatibility. |
+| `scripts/release-preflight.sh:6–13,75–88`, `scripts/package-macos.sh:96–101`, `scripts/package-macos-{dmg,pkg}.sh:9–10` | High. Misspelled boolean flags can disable required steps silently. Validate declared 0/1 flags before effects without changing defaults. |
+| `scripts/package-macos.sh:99,260–261`, `release-preflight.sh:118` | High. Embedded credentials in the feed URL could ship in the app. Check the URL before publishing. |
+| `scripts/publish-homebrew-tap.sh:124,138–139`, `release-candidate.sh:61`, `release.sh:68`, `release-public-preview.sh:176` | Medium. Output includes remote URLs and signing identity. Report presence or failure without values. |
+| `macos/Sources/AetowerUI/ExportController.swift:251,277,281,353,383` | High. Supplemental error metadata bypasses content redaction in support bundles. Replace raw diagnostic details in restricted modes. |
+
+Exclusions include release metadata, the public Sparkle key and service URLs, credentials already handled through Keychain, explicit full exports, compile-time Cargo metadata, build scripts and test-only overrides. Gitleaks is already wired at `scripts/ci-local.sh:475,597`. Existing core bool parsing at `config.rs:14–19` handles false. Preserve intentionally optional adapters and existing disabled-by-default telemetry.
+
+### #11 backend · B–D · Diagnostics
+
+The OTLP gate at `scripts/tests/test_diagnostics_privacy.py` rejected engine line 2027 in 0.084 s and passed in 0.085 s. Two new Rust tests failed before remediation. The exporter now requires an HTTP(S) destination with a host before sending, including forced verification. The disabled default and original blank-reset behavior stay intact. Endpoint values, Debug output and URL-bearing errors are masked. The store filters incoming fields before coalescing and persistence, and filters historical records on both read paths. Existing disk contents may still contain previously logged values until rotation. No retroactive file purge. All 100 scoped tests and strict Clippy passed. Review confirmed the original result path, HTTP status, metric counts and field names survive, with no new locks or tasks.
+
+### #11 backend · B–D · MCP
+
+`scripts/tests/test_mcp_config.py` rejected three path reads in 0.082 s and the two HOME reads in 0.180 s after expanding coverage. Final gate passed in 0.106 s. Three config tests, an isolated credential redaction test, formatting, reachability, Apple-target typechecking and strict Clippy passed. Cross-check used the external SQLite switch and did not verify native linkage. Nonempty path bytes, ledger precedence, optional defaults and scan ordering are preserved. Credential recognition in generic process environment values is heuristic. No change to process access rights, RPC shape or launchd writes.
