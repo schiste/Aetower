@@ -52,7 +52,7 @@ private struct EventRow: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(formatEventTimestamp(event.timestampMillis))
+                Text(EventTimeFormatter.label(event.timestampMillis, olderStyle: .weekdayAndClock))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -388,26 +388,4 @@ private func categoryLabel(_ category: TimelineCategory) -> String {
     case .network: return "Network"
     case .regression: return "Regression"
     }
-}
-
-/// Formats event timestamps with both date context and time.
-/// Shows relative time for recent events ("3m ago"), date+time for
-/// older ones ("Mon 3:42 PM"). The built-in `.time` style only showed
-/// time-of-day which was ambiguous for events hours or days apart.
-/// Cached formatter for event timestamps older than 24 hours.
-/// DateFormatter is expensive to allocate — creating one per event
-/// per render would mean 120 allocations per pass for an old timeline.
-private let eventDateFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "EEE h:mm a"
-    return formatter
-}()
-
-private func formatEventTimestamp(_ millis: UInt64) -> String {
-    let date = Date(timeIntervalSince1970: Double(millis) / 1000)
-    let elapsed = Date.now.timeIntervalSince(date)
-    if elapsed < 60 { return "just now" }
-    if elapsed < 3600 { return "\(Int(elapsed / 60))m ago" }
-    if elapsed < 86400 { return "\(Int(elapsed / 3600))h ago" }
-    return eventDateFormatter.string(from: date)
 }

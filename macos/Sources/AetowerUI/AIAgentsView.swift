@@ -113,12 +113,6 @@ package struct AIAgentsView: View {
         let gpuMemoryUnifiedPercent: Double
     }
 
-    private static let fallbackTimeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        return formatter
-    }()
-
     private var host: HostSnapshot { state.hostState }
 
     private var hostGpuMemoryUnifiedPercent: Double {
@@ -721,7 +715,7 @@ package struct AIAgentsView: View {
                     Text(latest.label)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text(formatTimestamp(latest.timestampMillis))
+                    Text(EventTimeFormatter.label(latest.timestampMillis, olderStyle: .clock))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -789,7 +783,7 @@ package struct AIAgentsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text(formatTimestamp(narrative.timestampMillis))
+                    Text(EventTimeFormatter.label(narrative.timestampMillis, olderStyle: .clock))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -820,7 +814,7 @@ package struct AIAgentsView: View {
                         }
                     }
                     Spacer()
-                    Text(formatTimestamp(event.timestampMillis))
+                    Text(EventTimeFormatter.label(event.timestampMillis, olderStyle: .clock))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -1412,16 +1406,6 @@ package struct AIAgentsView: View {
 
     private func formatTokens(_ tokens: UInt64) -> String {
         formatTokenCount(tokens)
-    }
-
-    private func formatTimestamp(_ millis: UInt64) -> String {
-        let date = Date(timeIntervalSince1970: Double(millis) / 1000)
-        let now = Date()
-        let delta = now.timeIntervalSince(date)
-        if delta < 60 { return "just now" }
-        if delta < 3600 { return "\(Int(delta / 60))m ago" }
-        if delta < 86400 { return "\(Int(delta / 3600))h ago" }
-        return Self.fallbackTimeFormatter.string(from: date)
     }
 }
 
