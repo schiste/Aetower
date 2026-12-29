@@ -64,10 +64,10 @@ If you want Endpoint Security-backed lineage in enterprise builds, you must:
 
 ## Notarization
 
-First store credentials in the local keychain:
+First store credentials in the local keychain. Enter the app-specific password at the prompt so it stays out of shell history and the process list.
 
 ```sh
-xcrun notarytool store-credentials aetower-notary --apple-id "<apple-id>" --team-id "<team-id>" --password "<app-specific-password>"
+sh scripts/store-notary-credentials.sh aetower-notary "<apple-id>" "<team-id>"
 ```
 
 Then package with notarization enabled:
