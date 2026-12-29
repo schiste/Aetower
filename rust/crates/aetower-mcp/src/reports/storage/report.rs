@@ -4918,6 +4918,8 @@ fn attr_volume_space_used(path: &str) -> Option<u64> {
     // Attribute buffers begin with a u32 length. Scalar volume attributes are
     // packed on a four-byte boundary, so read the following off_t unaligned.
     let mut buffer = [0u8; 16];
+    // SAFETY: The NUL-terminated path, initialized attrlist and exclusive
+    // output buffer live through getattrlist. Pass the buffer's byte length.
     let rc = unsafe {
         libc::getattrlist(
             c_path.as_ptr(),
@@ -4941,10 +4943,12 @@ fn volume_state_for_path(path: &Path) -> Option<StorageVolumeState> {
     let c_path = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
     let metadata = fs::symlink_metadata(path).ok()?;
     let mut stat = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: The CString is live and stat is writable, aligned statfs storage.
     let rc = unsafe { libc::statfs(c_path.as_ptr(), stat.as_mut_ptr()) };
     if rc != 0 {
         return None;
     }
+    // SAFETY: A zero statfs return initialized this structure.
     let stat = unsafe { stat.assume_init() };
     #[cfg(target_os = "macos")]
     let block_size = u64::from(stat.f_bsize);
