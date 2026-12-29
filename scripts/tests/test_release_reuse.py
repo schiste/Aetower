@@ -76,6 +76,7 @@ class ReleaseReuseTests(unittest.TestCase):
             )
         self.dist = self.root / "dist"
         self.files = [
+            "Aetower.app/Contents/Resources/THIRD-PARTY-NOTICES.md",
             "Aetower.app/Contents/Info.plist", "Aetower.zip", "appcast/appcast.xml",
             "appcast/Aetower-1.0-42.zip", "homebrew/Casks/aetower.rb",
             "source/Aetower-source.tar.gz", "source/Aetower-1.0-42-source.tar.gz",
@@ -151,7 +152,7 @@ class ReleaseReuseTests(unittest.TestCase):
         self.assertEqual(self.invoke("--skip-matrix", success=False), list(BUILD))
 
     def test_reuse_rejects_mixed_versions_and_modified_archives(self):
-        for name in ("source/Aetower-source.tar.gz.sha256", "source/Aetower-1.0-42-source.tar.gz",
+        for name in ("THIRD-PARTY-NOTICES.md", "source/Aetower-source.tar.gz.sha256", "source/Aetower-1.0-42-source.tar.gz",
                      "source/Aetower-source.tar.gz", "Aetower.zip"):
             with self.subTest(name=name):
                 artifact = self.dist / name
