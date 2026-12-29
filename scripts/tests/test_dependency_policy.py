@@ -45,6 +45,10 @@ def check_workflow(workflow):
 
 
 class DependencyGate(unittest.TestCase):
+    def test_registry_withdrawals_are_blocking(self):
+        policy = tomllib.loads((ROOT / "deny.toml").read_text())
+        self.assertEqual(policy["advisories"]["yanked"], "deny")
+
     def test_policy(self):
         check_runner(RUNNER)
         check_workflow(WORKFLOW)
