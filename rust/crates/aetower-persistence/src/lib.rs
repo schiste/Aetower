@@ -1790,7 +1790,11 @@ impl HistoryStore {
 
 impl Drop for HistoryStore {
     fn drop(&mut self) {
-        let _ = self.writer.flush();
+        if self.writer.flush().is_err() {
+            use std::io::Write;
+            // Drop cannot report an error to its caller. Do not panic on a closed stderr.
+            let _ = writeln!(std::io::stderr(), "history_writer_final_flush_failed");
+        }
         self.writer.shutdown();
     }
 }
@@ -2163,11 +2167,27 @@ fn configure_connection(
             ON history_rollups(bucket_millis, bucket_start_millis);",
     )
     .map_err(|e| format!("schema: {e}"))?;
-    let _ = conn.execute(
-        "ALTER TABLE snapshots ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1",
-        [],
-    );
+    ensure_snapshot_version(conn)
+        .map_err(|error| format!("snapshot version migration: {error}"))?;
     Ok(migration)
+}
+
+fn ensure_snapshot_version(conn: &Connection) -> rusqlite::Result<()> {
+    let present = || conn.column_exists(None, "snapshots", "format_version");
+    if present()? {
+        return Ok(());
+    }
+    // A second process can upgrade the same legacy store between the probe
+    // and lock acquisition. Inspect again under the write lock.
+    let transaction =
+        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if !present()? {
+        transaction.execute(
+            "ALTER TABLE snapshots ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    transaction.commit()
 }
 
 fn decode_snapshot_blob(blob: &[u8], format_version: i64) -> Result<SystemSnapshot, String> {
@@ -2291,6 +2311,24 @@ mod tests {
 
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn legacy_snapshot_migration_checks_writes_and_allows_reopen() -> rusqlite::Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE snapshots (id INTEGER); INSERT INTO snapshots VALUES (1)",
+        )?;
+        conn.pragma_update(None, "query_only", true)?;
+        assert!(ensure_snapshot_version(&conn).is_err());
+        assert!(!conn.column_exists(None, "snapshots", "format_version")?);
+        conn.pragma_update(None, "query_only", false)?;
+        ensure_snapshot_version(&conn)?;
+        let version: i64 =
+            conn.query_row("SELECT format_version FROM snapshots", [], |row| row.get(0))?;
+        assert_eq!(version, 1);
+        conn.pragma_update(None, "query_only", true)?;
+        ensure_snapshot_version(&conn)
+    }
 
     fn temp_db() -> PathBuf {
         let dir = std::env::temp_dir().join("aetower-test");
