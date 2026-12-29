@@ -147,13 +147,14 @@ PAGE_FAQS: dict[str, list[tuple[str, str]]] = {
         (
             "What data does Aetower observe?",
             "Local system and process metadata needed to explain runtime pressure — friction, "
-            "CPU, memory, disk, network, wakeups, and energy per entity. It stays on your Mac.",
+            "CPU, memory, disk, network, wakeups, and energy per entity. Aetower processes these signals locally.",
         ),
         (
             "Does anything leave my Mac?",
-            "Not unless you opt in. Telemetry, Fleet advertising, VirusTotal hash lookups, and "
-            "provider API calls are all off by default, and Privacy → Outbound Data shows each "
-            "channel's live state.",
+            "Direct downloads configured with Sparkle enable automatic update checks. "
+            "Fleet can share a host and process snapshot with reachable clients. "
+            "Telemetry, repository integrations, VirusTotal lookups and connected agents "
+            "can also send data. Review the privacy notice before enabling them.",
         ),
         (
             "How do I share diagnostics safely?",
@@ -515,7 +516,7 @@ def iter_pages():
         (
             "/privacy/",
             "Privacy · Aetower",
-            "What Aetower observes, what stays on your Mac, and every channel that is off until you opt in.",
+            "What Aetower observes, how updates work and which features can share data.",
             "Trust",
             markdown_to_html(ROOT / "PRIVACY.md"),
         )

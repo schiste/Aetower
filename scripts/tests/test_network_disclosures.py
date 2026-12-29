@@ -1,5 +1,6 @@
 """Check public boundary descriptions alongside the features they describe."""
 from pathlib import Path
+import re
 import unittest
 
 
@@ -12,6 +13,13 @@ def read(path):
 
 def gaps(text, terms):
     return [word for word in terms if word.casefold() not in text.casefold()]
+
+
+UNQUALIFIED = re.compile(
+    r"never leaves (?:the|your) Mac|every (?:outbound )?channel.{0,50}(?:opt in|opt-in)"
+    r"|not unless you opt in|nothing leaves (?:the|your) Mac",
+    re.I,
+)
 
 
 class NetworkDisclosureTests(unittest.TestCase):
@@ -38,3 +46,20 @@ class NetworkDisclosureTests(unittest.TestCase):
 
     def test_guard_detects_missing_destination(self):
         self.assertEqual(gaps("Automatic updates", ["automatic", "VirusTotal"]), ["VirusTotal"])
+
+    def test_published_site(self):
+        for name in ("site/index.html", "site/pages/ai-agent-monitoring.html",
+                     "site/pages/vs-activity-monitor.html", "scripts/build-site-pages.py"):
+            page = read(name)
+            with self.subTest(path=name):
+                self.assertIsNone(UNQUALIFIED.search(page))
+                self.assertIn("Fleet", page)
+                self.assertIn("Sparkle", page)
+        self.assertIn("host and process snapshot", read("site/index.html"))
+        faq = read("scripts/build-site-pages.py").split('"/privacy/": [', 1)[1].split('"/security/": [', 1)[0]
+        self.assertIn("automatic update checks", faq)
+
+    def test_absolute_promises(self):
+        for claim in ("It never leaves the Mac.", "Every outbound channel is opt-in.",
+                      "Every channel that could leave the machine is opt-in.", "Not unless you opt in."):
+            self.assertRegex(claim, UNQUALIFIED)

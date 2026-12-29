@@ -1038,9 +1038,9 @@
             <span class="num brand-text">03</span>
             <h3>The watcher must be local</h3>
             <p>
-              You can't observe your own machine through someone else's cloud. One local engine
-              serves the app, the CLI, and an <span class="mono">MCP</span> server — so you and
-              your agents read the same live truth, and it never leaves the Mac.
+              The app, CLI, and <span class="mono">MCP</span> server read the same local
+              engine. Monitoring works offline. Review which agents and integrations can
+              share data before you give them access.
             </p>
           </div>
         </div>
@@ -1153,7 +1153,7 @@
               <ul>
                 <li>Check <span class="mono">AGENTS.md</span> readiness before pointing an agent at a repo.</li>
                 <li>Provider actions: re-run failed GitHub workflows, redeploy Cloudflare Pages.</li>
-                <li>Opt-in Bonjour fleet summaries: CPU, memory pressure, thermal state per machine.</li>
+                <li>Fleet shares a host and process snapshot with reachable peers. Enable it only on a trusted network.</li>
               </ul>
             </div>
             <!-- Real capture of the Repos tab (Overview). -->
@@ -1373,7 +1373,7 @@ Claude Code · repo x          14     0   340 MB</pre>
               </svg>
               Conservative
             </h3>
-            <p>Use Privacy → Outbound Data to review telemetry, Fleet advertising, hash-only VirusTotal lookups, provider credentials, and registered MCP clients.</p>
+            <p>Review telemetry, Fleet, VirusTotal and provider settings in Privacy → Outbound Data. Direct downloads can check for updates automatically through Sparkle.</p>
           </div>
           <div>
             <h3>
