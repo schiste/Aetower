@@ -2,12 +2,13 @@ name: Aetower quality
 
 on:
   push:
-    # PR updates already run the full gate. Avoid a second identical build
-    # for every feature-branch push; retain trunk and release-tag checks.
-    branches: [master]
     tags: ["**"]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      diff_base:
+        description: Full commit SHA before the integration batch
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,13 +17,9 @@ env:
   CARGO_DENY_VERSION: "0.19.0"
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
-  # Cancel superseded branch and pull-request runs so contributors get fast
-  # feedback, but never cancel a master run. Cancelling skips the final cache
-  # steps, so a cancelled run saves nothing: with `true` here, pushing twice
-  # in quick succession would leave the master cache permanently cold and the
-  # gate would rebuild from scratch on every run.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  # Serialize validation of integrated revisions. Each tag keeps its own gate.
+  group: quality-${{ github.event_name == 'push' && github.ref || 'integration' }}
+  cancel-in-progress: false
 
 jobs:
   quality:
@@ -42,6 +39,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Check the complete integration range
+        env:
+          BASE: ${{ inputs.diff_base }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if tag=$(git describe --tags --abbrev=0 --first-parent HEAD^ 2>/dev/null); then
+              BASE=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+            else
+              BASE=$(git rev-list --max-parents=0 --first-parent HEAD)
+            fi
+          fi
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || "$BASE" == "$GITHUB_SHA" ]] ||
+              ! git merge-base --is-ancestor "$BASE" HEAD; then
+            echo "Expected a full SHA preceding this revision" >&2
+            exit 1
+          fi
+          # Reuse the pre-push hook input format for the Gitleaks commit range.
+          printf 'HEAD %s BASE %s\n' "$GITHUB_SHA" "$BASE" > "$RUNNER_TEMP/batch.refs"
+          python3 -B scripts/quality-guard.py --mode pre-push --diff-base "$BASE"
 
       - name: Check Python build tool reachability
         run: python3 -B -m unittest scripts/tests/test_script_reachability.py
@@ -154,7 +172,7 @@ jobs:
       - name: Run the full local pre-push gate
         env:
           AETOWER_SKIP_DIRTY_WORKTREE_CONFIRM: "1"
-        run: sh scripts/ci-local.sh --mode pre-push
+        run: sh scripts/ci-local.sh --mode pre-push --push-stdin-file "$RUNNER_TEMP/batch.refs"
 
       # Preserve compiler work even when a test or the dependency audit fails.
       # Cached artifacts are inputs to the next gate, never evidence of a pass.

@@ -2,6 +2,9 @@ name: Source duplication
 on: pull_request
 permissions:
   contents: read
+concurrency:
+  group: source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   clones:
     runs-on: ubuntu-24.04
@@ -9,12 +12,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Check source and integration policy
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -B -m unittest scripts.tests.test_dependency_policy scripts.tests.test_source_duplication scripts.tests.test_script_reachability
+          python3 -B scripts/quality-guard.py --mode pre-push --diff-base "$BASE"
+          python3 -B scripts/check-crate-layers.py
+          python3 -B scripts/check-swift-targets.py
+          python3 -B scripts/check-rust-reachability.py
+          python3 -B scripts/check-swift-usage.py
+          python3 -B scripts/check-ui-reachability.py
       - name: Install locked comparison tool
         working-directory: tools/duplication
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: python3 -B -m unittest scripts.tests.test_source_duplication
       - run: python3 -B scripts/check-source-duplication.py
       - run: bash scripts/check-clones.sh "$BASE"
         env:
