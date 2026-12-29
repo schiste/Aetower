@@ -3,6 +3,22 @@ import XCTest
 
 @MainActor
 final class ProviderAuthModelsTests: XCTestCase {
+    func testBinaryReputationKeyUsesItsOwnSecretAccount() {
+        let secrets = InMemoryProviderSecretStore()
+        let store = ProviderCredentialStore(defaults: makeDefaults(), secrets: secrets)
+        XCTAssertTrue(store.storeManualToken("provider", for: .github))
+        let metadata = store.metadataJSONData()
+
+        XCTAssertNil(store.binaryReputationKey)
+        XCTAssertTrue(store.storeBinaryReputationKey("  sample  "))
+        XCTAssertEqual(store.binaryReputationKey, "sample")
+        XCTAssertEqual(secrets.retrieve(account: KeychainHelper.binaryReputationAccount), "sample")
+        XCTAssertTrue(store.storeBinaryReputationKey(""))
+        XCTAssertNil(store.binaryReputationKey)
+        XCTAssertEqual(store.manualToken(for: .github), "provider")
+        XCTAssertEqual(store.metadataJSONData(), metadata)
+    }
+
     func testManualTokenSetsSourceAndKeepsSecretOutOfMetadataJSON() throws {
         let defaults = makeDefaults()
         let secrets = InMemoryProviderSecretStore()
