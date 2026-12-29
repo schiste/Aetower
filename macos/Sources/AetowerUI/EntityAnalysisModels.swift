@@ -329,6 +329,8 @@ struct SampledStackReportModel: Codable, Identifiable {
 }
 
 struct EntityProfileReportModel: Codable {
+    static let visibleStackLimit: UInt32 = 4
+
     let capturedAtMillis: UInt64
     let entityId: String
     let displayName: String
@@ -337,6 +339,10 @@ struct EntityProfileReportModel: Codable {
     let threadCount: Int
     let topStacks: [SampledStackReportModel]
     let summary: String
+
+    var visibleStacks: ArraySlice<SampledStackReportModel> {
+        topStacks.prefix(Int(Self.visibleStackLimit))
+    }
 }
 
 struct WakeupDataSourceStatusModel: Codable, Identifiable {

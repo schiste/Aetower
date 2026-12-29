@@ -1180,7 +1180,7 @@ public struct EntityDetailView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            ForEach(profile.topStacks.prefix(4)) { stack in
+                            ForEach(profile.visibleStacks) { stack in
                                 SampledStackCard(stack: stack)
                             }
                         }
