@@ -15,12 +15,10 @@ use aetower_diagnostics::{
     DiagnosticsEvent, DiagnosticsLevel, DiagnosticsStore, DiagnosticsSubsystem,
 };
 use aetower_model::{
-    AdapterContextKind, AdapterContextSnapshot, AttributionConfidence, BinaryReputation,
-    BrowserTabContextSnapshot, CapabilityHealth, CapabilityKind, CapabilitySnapshot,
-    CapabilityState, ComponentKind, ComponentSnapshot, EntitySnapshot, NetworkConnection,
-    ProvenanceKind, ProvenanceSnapshot,
+    AdapterContextKind, AdapterContextSnapshot, AttributionConfidence, BrowserTabContextSnapshot,
+    CapabilityHealth, CapabilityKind, CapabilitySnapshot, CapabilityState, ComponentKind,
+    ComponentSnapshot, EntitySnapshot, NetworkConnection, ProvenanceKind, ProvenanceSnapshot,
 };
-use aetower_reputation::{RateLimiter, ReputationOutcome, VtClient, hash_file};
 use aetower_time as time;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -30,6 +28,7 @@ use url::Url;
 
 mod cdp;
 mod registry;
+mod reputation;
 #[cfg(target_os = "macos")]
 mod version;
 mod version_cache;
@@ -88,7 +87,7 @@ pub struct AdapterManager {
     registry: Arc<AdapterRegistry>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct AdapterState {
     diagnostics: Option<DiagnosticsStore>,
     chromium_endpoint: Option<String>,
@@ -130,18 +129,7 @@ struct AdapterState {
     /// resolve for entities that currently hold network connections — keeping
     /// the cost off the hot snapshot path and within the bench budget.
     signing_cache: HashMap<String, (String, bool)>,
-    /// Consent gate for VirusTotal binary-reputation lookups (default off).
-    binary_reputation_enabled: bool,
-    /// VirusTotal API key, pushed from the app's Keychain. Session-only — never
-    /// serialized, logged, or written to a snapshot.
-    virustotal_api_key: Option<String>,
-    /// VirusTotal verdicts keyed by executable path → (resolved_at_millis,
-    /// reputation). Populated by a detached background lookup; attached to
-    /// entities on a later enrich pass.
-    reputation_cache: HashMap<String, (u64, BinaryReputation)>,
-    /// Throttle for VirusTotal requests (free tier = 4/min). One lookup is
-    /// issued per `>= DEFAULT_MIN_REQUEST_INTERVAL_MILLIS`.
-    last_reputation_request_millis: u64,
+    reputation: reputation::Reputation,
     /// App version (`CFBundleShortVersionString`) keyed by `.app` bundle path.
     version_cache: Arc<version_cache::VersionCache>,
 }
@@ -352,10 +340,7 @@ impl Default for AdapterManager {
             chau7_last_error: None,
             cached_chau7_snapshot: None,
             signing_cache: HashMap::new(),
-            binary_reputation_enabled: false,
-            virustotal_api_key: None,
-            reputation_cache: HashMap::new(),
-            last_reputation_request_millis: 0,
+            reputation: reputation::Reputation::default(),
             version_cache: Arc::default(),
         }));
         Self {
@@ -374,14 +359,23 @@ impl AdapterManager {
     /// the app whenever the toggle or the Keychain key changes. The key is held
     /// in memory for the session only; it is never persisted by the engine.
     pub fn set_binary_reputation_config(&self, enabled: bool, api_key: String) {
-        let mut guard = self.state.lock();
-        guard.binary_reputation_enabled = enabled;
-        let trimmed = api_key.trim();
-        guard.virustotal_api_key = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
+        self.state.lock().reputation.configure(enabled, &api_key);
+    }
+
+    pub(crate) fn start_reputation_lookups(&self) {
+        self.state.lock().reputation.start();
+    }
+
+    pub(crate) fn stop_reputation_lookups(&self) {
+        let (pending, diagnostics) = {
+            let mut state = self.state.lock();
+            (state.reputation.stop(), state.diagnostics.clone())
         };
+        // An already-sent request may still be under its HTTP deadline.
+        // Release the adapter lock before waiting for it.
+        if let Some(lookup) = pending {
+            lookup.discard(diagnostics.as_ref());
+        }
     }
 
     pub fn initial_capabilities(&self) -> BTreeMap<CapabilityKind, CapabilitySnapshot> {
@@ -785,10 +779,6 @@ impl AdapterManager {
             endpoint_security_sample,
             chau7_snapshot,
             mut signing_cache,
-            reputation_enabled,
-            reputation_key,
-            reputation_cache,
-            last_reputation_request_millis,
             version_cache,
         ) = {
             let guard = self.state.lock();
@@ -821,10 +811,6 @@ impl AdapterManager {
                 endpoint_security_sample,
                 chau7_snapshot,
                 guard.signing_cache.clone(),
-                guard.binary_reputation_enabled,
-                guard.virustotal_api_key.clone(),
-                guard.reputation_cache.clone(),
-                guard.last_reputation_request_millis,
                 guard.version_cache.clone(),
             )
         };
@@ -834,11 +820,8 @@ impl AdapterManager {
         // Remaining budget for background (non-connected) codesign resolutions
         // this pass — bounds the amortized coverage fill so no single tick spikes.
         let mut signing_budget = MAX_BACKGROUND_SIGNING_PER_TICK;
-        // Executable paths of risky entities (unsigned/ad-hoc + connected) that
-        // have no cached reputation yet — candidates for a background lookup.
-        let mut reputation_candidates: Vec<String> = Vec::new();
 
-        for entity in entities {
+        for entity in entities.iter_mut() {
             if matches!(
                 entity.entity_kind,
                 aetower_model::EntityKind::TerminalSession
@@ -1060,20 +1043,6 @@ impl AdapterManager {
                 }
             }
 
-            // Binary reputation (opt-in): only for "risky" binaries — unsigned
-            // or ad-hoc AND currently connected. Signed binaries are never
-            // hashed or sent. Attach from cache; otherwise queue a candidate for
-            // the rate-limited background lookup below.
-            if reputation_enabled && entity_is_reputation_candidate(entity) {
-                if let Some(path) = entity.executable_path.clone() {
-                    if let Some((_, reputation)) = reputation_cache.get(&path) {
-                        entity.binary_reputation = Some(reputation.clone());
-                    } else if !reputation_candidates.contains(&path) {
-                        reputation_candidates.push(path);
-                    }
-                }
-            }
-
             // Chau7 enrichment: match tabs to entities, promote AI agents.
             //
             // Matching strategy (in priority order):
@@ -1262,78 +1231,16 @@ impl AdapterManager {
         // Persist any signatures resolved this pass so future snapshots are a
         // pure cache hit. A concurrent writer is fine — verdicts are stable per
         // binary, so last-writer-wins is correct.
-        if !newly_signed.is_empty() {
-            let mut guard = self.state.lock();
-            for (path, verdict) in newly_signed {
-                guard.signing_cache.insert(path, verdict);
-            }
+        let mut guard = self.state.lock();
+        for (path, verdict) in newly_signed {
+            guard.signing_cache.insert(path, verdict);
         }
-        // Fire at most one VirusTotal lookup per refresh, gated by the rate
-        // limiter (free tier = 4/min). The lookup runs on a detached thread so
-        // the slow external call never blocks the snapshot; its result lands in
-        // the cache and is attached on a later enrich pass.
-        let now = time::now_millis();
-        if reputation_enabled && RateLimiter::default().ready(last_reputation_request_millis, now) {
-            if let (Some(key), Some(path)) =
-                (reputation_key, reputation_candidates.into_iter().next())
-            {
-                // Reserve the slot immediately so concurrent ticks don't pile on.
-                self.state.lock().last_reputation_request_millis = now;
-                self.spawn_reputation_lookup(key, path, now);
-            }
-        }
-    }
-
-    /// Detached background lookup: hash the binary, query VirusTotal (hash
-    /// only), and store the verdict in the cache. Never blocks the caller.
-    fn spawn_reputation_lookup(&self, api_key: String, path: String, now: u64) {
-        let state = Arc::clone(&self.state);
-        std::thread::spawn(move || {
-            let Some(sha256) = hash_file(&path) else {
-                return;
-            };
-            let outcome = VtClient::new(api_key).lookup(&sha256, now);
-            match outcome {
-                ReputationOutcome::Found(reputation) => {
-                    let detections = reputation.malicious + reputation.suspicious;
-                    let total = reputation.total_engines;
-                    state
-                        .lock()
-                        .reputation_cache
-                        .insert(path, (now, reputation));
-                    emit_adapter_refresh_event(
-                        &state,
-                        DiagnosticsLevel::Info,
-                        DiagnosticsSubsystem::Engine,
-                        "binary-reputation",
-                        "VirusTotal reputation resolved for a risky binary.",
-                        now,
-                        |builder| {
-                            builder
-                                .field("sha256", sha256)
-                                .field("detections", format!("{detections}/{total}"))
-                        },
-                    );
-                }
-                ReputationOutcome::Unknown => {
-                    // Cache an empty/unknown verdict so we don't re-hash and
-                    // re-query a binary VirusTotal has never seen.
-                    let reputation = BinaryReputation {
-                        sha256: sha256.clone(),
-                        permalink: aetower_reputation::permalink_for(&sha256),
-                        checked_at_millis: now,
-                        ..Default::default()
-                    };
-                    state
-                        .lock()
-                        .reputation_cache
-                        .insert(path, (now, reputation));
-                }
-                ReputationOutcome::RateLimited | ReputationOutcome::Error(_) => {
-                    // Leave the path uncached so it is retried on a later pass.
-                }
-            }
-        });
+        let AdapterState {
+            reputation,
+            diagnostics,
+            ..
+        } = &mut *guard;
+        reputation.enrich(entities, diagnostics.as_ref(), time::now_millis());
     }
 }
 
