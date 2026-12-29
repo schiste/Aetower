@@ -44,40 +44,44 @@ enum StorageRuntimeCleanupScope: Sendable {
 enum StorageRuntimeStorageService {
     private static let limaHome = NSHomeDirectory() + "/.colima/_lima"
     private static let commandTimeout: TimeInterval = 8
+    private static let live = Runner(
+        isInstalled: { FileManager.default.fileExists(atPath: limaHome) },
+        execute: runColima
+    )
 
     static func probe() async -> StorageRuntimeInventory {
-        await Task.detached(priority: .utility) {
-            probeSynchronously()
-        }.value
+        await probe(using: live)
     }
 
     static func clean(scope: StorageRuntimeCleanupScope) async -> StorageRuntimeCleanupResult {
-        await Task.detached(priority: .utility) {
-            cleanSynchronously(scope: scope)
-        }.value
+        await clean(scope: scope, using: live)
     }
 
-    private static func probeSynchronously() -> StorageRuntimeInventory {
+    static func probe(using runner: Runner) async -> StorageRuntimeInventory {
         let capturedAt = Date()
-        guard FileManager.default.fileExists(atPath: limaHome) else {
+        guard runner.isInstalled() else {
             return unavailable(capturedAt, "Colima is not installed or has no Lima data directory.")
         }
 
-        guard let counts = runDocker(arguments: ["volume", "ls", "-q", "--filter", "dangling=true"]),
-              let containers = runDocker(arguments: ["ps", "-q"]),
-              let images = runDocker(arguments: ["image", "ls", "-q"])
+        // Join the three required reads before spending time on optional details.
+        async let volumeRead = runner.docker(["volume", "ls", "-q", "--filter", "dangling=true"])
+        async let containerRead = runner.docker(["ps", "-q"])
+        async let imageRead = runner.docker(["image", "ls", "-q"])
+        guard case let (counts?, containers?, images?) = await (volumeRead, containerRead, imageRead)
         else {
             return unavailable(capturedAt, "Docker/Colima did not answer within the storage probe timeout.")
         }
 
         let danglingNames = nonEmptyLines(counts.stdout)
-        let anonymous = runDocker(arguments: [
+        async let anonymousRead = runner.docker([
             "volume", "ls", "-q", "--filter", "dangling=true",
             "--filter", "label=com.docker.volume.anonymous",
-        ]).map { nonEmptyLines($0.stdout).count } ?? 0
-        let df = runDocker(arguments: ["system", "df"])?.stdout
-        let estimates = parseReclaimableBytes(df)
-        let aging = inspectDanglingVolumes(names: danglingNames)
+        ])
+        async let usageRead = runner.docker(["system", "df"])
+        let (anonymousResult, usage) = await (anonymousRead, usageRead)
+        let anonymous = anonymousResult.map { nonEmptyLines($0.stdout).count } ?? 0
+        let estimates = parseReclaimableBytes(usage?.stdout)
+        let aging = await inspectDanglingVolumes(names: danglingNames, using: runner)
         return StorageRuntimeInventory(
             capturedAt: capturedAt,
             availability: .available,
@@ -93,13 +97,13 @@ enum StorageRuntimeStorageService {
         )
     }
 
-    private static func cleanSynchronously(scope: StorageRuntimeCleanupScope) -> StorageRuntimeCleanupResult {
+    static func clean(scope: StorageRuntimeCleanupScope, using runner: Runner) async -> StorageRuntimeCleanupResult {
         let started = Date()
         var outputs: [String] = []
         var succeeded = true
         var estimated: UInt64?
 
-        if let before = runDocker(arguments: ["system", "df"])?.stdout {
+        if let before = await runner.docker(["system", "df"])?.stdout {
             let parsed = parseReclaimableBytes(before)
             estimated = switch scope {
             case .safe: parsed.safe
@@ -108,14 +112,14 @@ enum StorageRuntimeStorageService {
         }
 
         if case .aggressive = scope {
-            guard let result = runDocker(arguments: ["volume", "prune", "--force"]) else {
+            guard let result = await runner.docker(["volume", "prune", "--force"]) else {
                 return StorageRuntimeCleanupResult(succeeded: false, output: "Docker volume prune timed out.", estimatedBytes: estimated, duration: Date().timeIntervalSince(started), postCleanupInventory: nil)
             }
             outputs.append(result.output)
             succeeded = succeeded && result.exitCode == 0
         }
 
-        guard let result = runDocker(arguments: ["system", "prune", "--all", "--force"]) else {
+        guard let result = await runner.docker(["system", "prune", "--all", "--force"]) else {
             return StorageRuntimeCleanupResult(succeeded: false, output: outputs.joined(separator: "\n"), estimatedBytes: estimated, duration: Date().timeIntervalSince(started), postCleanupInventory: nil)
         }
         outputs.append(result.output)
@@ -123,10 +127,10 @@ enum StorageRuntimeStorageService {
 
         // TRIM is best-effort: Docker deletion is still a valid success, but
         // the UI must distinguish logical deletion from host free-space gain.
-        if let trim = runColima(arguments: ["sudo", "-n", "fstrim", "--all", "--verbose"]) {
+        if let trim = await runner.colima(["sudo", "-n", "fstrim", "--all", "--verbose"]) {
             outputs.append(trim.output)
         }
-        let postCleanupInventory = probeSynchronously()
+        let postCleanupInventory = await probe(using: runner)
         outputs.append("Verified remaining dangling volumes: \(postCleanupInventory.danglingVolumeCount).")
         return StorageRuntimeCleanupResult(
             succeeded: succeeded,
@@ -153,24 +157,34 @@ enum StorageRuntimeStorageService {
         )
     }
 
-    private struct CommandResult {
+    struct CommandResult: Sendable {
         let exitCode: Int32
         let stdout: String
         let output: String
     }
 
-    private static func runDocker(arguments: [String]) -> CommandResult? {
-        run(arguments: ["LIMA_HOME=\(limaHome)", "limactl", "shell", "colima", "docker"] + arguments)
+    struct Runner: Sendable {
+        let isInstalled: @Sendable () -> Bool
+        let execute: @Sendable ([String]) -> CommandResult?
+
+        func docker(_ arguments: [String]) async -> CommandResult? {
+            await colima(["docker"] + arguments)
+        }
+
+        func colima(_ arguments: [String]) async -> CommandResult? {
+            // CommandCapture polls synchronously. Keep it off Swift's cooperative executor.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: execute(arguments))
+                }
+            }
+        }
     }
 
     private static func runColima(arguments: [String]) -> CommandResult? {
-        run(arguments: ["LIMA_HOME=\(limaHome)", "limactl", "shell", "colima"] + arguments)
-    }
-
-    private static func run(arguments: [String]) -> CommandResult? {
         guard let result = try? CommandCapture.run(
             executable: "/usr/bin/env",
-            arguments: arguments,
+            arguments: ["LIMA_HOME=\(limaHome)", "limactl", "shell", "colima"] + arguments,
             timeout: commandTimeout
         ) else { return nil }
 
@@ -187,9 +201,11 @@ enum StorageRuntimeStorageService {
         value.split(whereSeparator: { $0.isNewline }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    private static func inspectDanglingVolumes(names: [String]) -> (staleCount: Int, oldestAgeDays: Int?) {
+    private static func inspectDanglingVolumes(
+        names: [String], using runner: Runner
+    ) async -> (staleCount: Int, oldestAgeDays: Int?) {
         guard !names.isEmpty,
-              let result = runDocker(arguments: ["volume", "inspect", "--format", "{{.Name}}\t{{.CreatedAt}}"] + names),
+              let result = await runner.docker(["volume", "inspect", "--format", "{{.Name}}\t{{.CreatedAt}}"] + names),
               result.exitCode == 0
         else { return (0, nil) }
         let now = Date()
