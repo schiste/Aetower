@@ -4921,7 +4921,10 @@ fn volume_state_for_path(path: &Path) -> Option<StorageVolumeState> {
         return None;
     }
     let stat = unsafe { stat.assume_init() };
+    #[cfg(target_os = "macos")]
     let block_size = u64::from(stat.f_bsize);
+    #[cfg(not(target_os = "macos"))]
+    let block_size = u64::try_from(stat.f_bsize).ok()?;
     let blocks = stat.f_blocks;
     let free_blocks = stat.f_bfree;
     let available_blocks = stat.f_bavail;

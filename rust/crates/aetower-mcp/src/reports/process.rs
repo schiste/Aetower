@@ -239,13 +239,13 @@ fn merge_lineage_into_component(component: &mut ComponentSnapshot, lineage: &Pro
     }
 }
 
-pub(crate) fn validate_pid(pid: u32) -> Result<(), String> {
+pub(crate) fn validate_pid(pid: u32) -> Result<libc::pid_t, String> {
     if pid <= 1 {
         Err(format!(
             "Refusing to inspect or signal protected pid {pid}."
         ))
     } else {
-        Ok(())
+        libc::pid_t::try_from(pid).map_err(|_| format!("PID outside native range: {pid}."))
     }
 }
 
@@ -341,6 +341,15 @@ pub(crate) fn format_metric_value(metric: &str, value: f64) -> String {
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
+
+    #[test]
+    fn rejects_protected_and_unrepresentable_pids() {
+        for pid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            assert!(validate_pid(pid).is_err());
+        }
+        assert!(validate_pid(2).is_ok());
+        assert!(validate_pid(i32::MAX as u32).is_ok());
+    }
 
     #[test]
     fn parse_procargs2_extracts_env_after_argv() {

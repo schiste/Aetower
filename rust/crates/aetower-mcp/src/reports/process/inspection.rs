@@ -26,7 +26,7 @@ pub(crate) fn build_process_inspection(
     data_source: &dyn AetowerMcpDataSource,
     pid: u32,
 ) -> Result<ProcessInspectionReport, String> {
-    validate_pid(pid)?;
+    let native_pid = validate_pid(pid)?;
     let snapshot = data_source.latest_snapshot()?;
     let context = process_component_context(&snapshot, pid);
     let ps = process_ps_summary(pid).ok();
@@ -63,7 +63,7 @@ pub(crate) fn build_process_inspection(
         .as_deref()
         .map(read_process_entitlements)
         .unwrap_or_default();
-    let (environment, environment_note) = read_process_environment(pid);
+    let (environment, environment_note) = read_process_environment(native_pid);
     let startup_entry = executable_path.as_deref().and_then(lookup_startup_entry);
     let dyld_insert = environment
         .iter()
@@ -277,7 +277,7 @@ pub(crate) fn read_process_entitlements(executable_path: &str) -> Vec<String> {
 /// Read a same-user process's environment via `KERN_PROCARGS2`, redacting
 /// values whose key or shape looks like a secret. Other-user/system processes
 /// return empty with a friendly note (no elevation in this build).
-pub(crate) fn read_process_environment(pid: u32) -> (Vec<EnvVarEntry>, Option<String>) {
+fn read_process_environment(pid: libc::pid_t) -> (Vec<EnvVarEntry>, Option<String>) {
     const MAX_ENV: usize = 512;
     match procargs_environment(pid) {
         Ok(pairs) => {
@@ -369,21 +369,26 @@ pub(crate) fn value_is_secret(key: &str, value: &str) -> bool {
         .any(|prefix| trimmed.starts_with(prefix))
 }
 
-const CTL_KERN: libc::c_int = 1;
-const KERN_ARGMAX: libc::c_int = 8;
-const KERN_PROCARGS2: libc::c_int = 49;
-
 /// Pull another process's argv+environment buffer from `KERN_PROCARGS2`. Works
 /// for same-user processes without elevation; otherwise the kernel returns an
 /// error we translate into a friendly message.
-fn procargs_environment(pid: u32) -> Result<Vec<(String, String)>, String> {
+#[cfg(target_os = "macos")]
+fn procargs_environment(pid: libc::pid_t) -> Result<Vec<(String, String)>, String> {
+    const CTL_KERN: libc::c_int = 1;
+    const KERN_ARGMAX: libc::c_int = 8;
+    const KERN_PROCARGS2: libc::c_int = 49;
+
     let mut argmax: libc::c_int = 0;
     let mut argmax_size = std::mem::size_of::<libc::c_int>();
     let mut argmax_mib = [CTL_KERN, KERN_ARGMAX];
+    let argmax_len = argmax_mib
+        .len()
+        .try_into()
+        .map_err(|_| "Invalid ARGMAX MIB length")?;
     let argmax_rc = unsafe {
         libc::sysctl(
             argmax_mib.as_mut_ptr(),
-            argmax_mib.len() as libc::c_uint,
+            argmax_len,
             &mut argmax as *mut _ as *mut libc::c_void,
             &mut argmax_size,
             std::ptr::null_mut(),
@@ -396,11 +401,15 @@ fn procargs_environment(pid: u32) -> Result<Vec<(String, String)>, String> {
 
     let mut buffer = vec![0u8; argmax as usize];
     let mut buffer_size = buffer.len();
-    let mut mib = [CTL_KERN, KERN_PROCARGS2, pid as libc::c_int];
+    let mut mib = [CTL_KERN, KERN_PROCARGS2, pid];
+    let mib_len = mib
+        .len()
+        .try_into()
+        .map_err(|_| "Invalid PROCARGS2 MIB length")?;
     let rc = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
+            mib_len,
             buffer.as_mut_ptr() as *mut libc::c_void,
             &mut buffer_size,
             std::ptr::null_mut(),
@@ -417,7 +426,13 @@ fn procargs_environment(pid: u32) -> Result<Vec<(String, String)>, String> {
     Ok(parse_procargs2(&buffer))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn procargs_environment(_pid: libc::pid_t) -> Result<Vec<(String, String)>, String> {
+    Err("Process environment inspection requires macOS.".to_owned())
+}
+
 /// Parse a `KERN_PROCARGS2` buffer: `[argc:i32][exec_path\0][\0..][argv\0..][env\0..]`.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn parse_procargs2(buffer: &[u8]) -> Vec<(String, String)> {
     if buffer.len() < 4 {
         return Vec::new();
