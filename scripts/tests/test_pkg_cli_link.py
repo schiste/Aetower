@@ -20,7 +20,9 @@ def check(body):
     commands = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
     if re.search(r"\b(?:rm|unlink|mv|sudo)\b|(?:^|[\s/])ln\s+-(?!s\s)", commands):
         raise AssertionError("postinstall cannot replace entries or elevate")
-    if commands.count('/bin/ln -s "$CLI" "$BIN/"') != 1:
+    if 'cd -P "$BIN"' not in commands or '$(pwd -P)' not in commands:
+        raise AssertionError("verify the pinned destination directory")
+    if commands.count('/bin/ln -s "$CLI" ./') != 1:
         raise AssertionError("link into the parent directory without force")
     if re.search(r'^\s*"?\$CLI\b', commands, re.M):
         raise AssertionError("do not run a bundled helper as root")
@@ -30,7 +32,7 @@ class PkgLinkTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory(prefix="pkg cli ")
         self.addCleanup(root.cleanup)
-        self.root = Path(root.name)
+        self.root = Path(root.name).resolve()
         self.bin = self.root / "bin"
         self.path = self.bin / "aetower"
         self.helper = self.root / "app" / "aetower"
@@ -55,7 +57,7 @@ class PkgLinkTests(unittest.TestCase):
         check(postinstall())
         for unsafe in ("ln -sf", "/bin/ln -fs", "sudo ln -s", 'rm "$LINK"', '"$CLI" install'):
             with self.subTest(unsafe=unsafe), self.assertRaises(AssertionError):
-                check('/bin/ln -s "$CLI" "$BIN/"\n' + unsafe)
+                check(postinstall() + "\n" + unsafe)
 
     def test_missing_helper(self):
         self.helper.unlink()
@@ -97,6 +99,13 @@ class PkgLinkTests(unittest.TestCase):
     def test_competing_writer_wins(self):
         self.invoke('printf concurrent > "$BIN/aetower"')
         self.assertEqual(self.path.read_text(), "concurrent")
+
+    def test_parent_swap_cannot_redirect_link(self):
+        other = self.root / "other"
+        other.mkdir()
+        self.invoke('mv "$BIN" "$FIXTURE/old" && ln -s "$FIXTURE/other" "$BIN"')
+        self.assertTrue(self.bin.is_symlink())
+        self.assertEqual(list(other.iterdir()), [])
 
     def test_no_indirect_destination(self):
         self.bin.symlink_to(self.root)

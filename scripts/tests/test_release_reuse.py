@@ -232,3 +232,14 @@ esac
         self.env["AETOWER_CLOUDFLARE_RELEASES_DIR"] = str(self.dist)
         self.invoke(script="prepare-release-payload", success=False)
         self.assertEqual((self.dist / "Aetower.zip").read_text(), "existing fixture")
+
+    def test_staging_rejects_case_and_unicode_aliases(self):
+        self.stage_offline()
+        appcast = self.dist / "Café"
+        (self.dist / "appcast").rename(appcast)
+        self.env["AETOWER_APPCAST_DIR"] = str(appcast)
+        for alias in ("CAFÉ", "Cafe\u0301", "café/nested"):
+            with self.subTest(alias=alias):
+                self.env["AETOWER_CLOUDFLARE_RELEASES_DIR"] = str(self.dist / alias)
+                self.invoke(script="prepare-release-payload", success=False)
+                self.assertEqual((appcast / "appcast.xml").read_text(), "existing fixture")

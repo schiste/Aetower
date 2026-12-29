@@ -58,9 +58,13 @@ CLI="/Applications/Aetower.app/Contents/Helpers/aetower"
 BIN="/usr/local/bin"
 if [ -x "$CLI" ] && [ ! -L "$BIN" ]; then
     /bin/mkdir -p "$BIN" 2>/dev/null || exit 0
+    # Pin the directory before linking. Reject indirect parents even if
+    # a symlink appeared between the first check and the directory change.
+    cd -P "$BIN" 2>/dev/null || exit 0
+    [ "$(pwd -P)" = "$BIN" ] || exit 0
     # Link by basename. An occupied name must fail, even if a directory
     # or a symlink to one appears just before ln runs.
-    /bin/ln -s "$CLI" "$BIN/" 2>/dev/null || exit 0
+    /bin/ln -s "$CLI" ./ 2>/dev/null || exit 0
 fi
 exit 0
 POSTINSTALL
