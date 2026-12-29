@@ -3,6 +3,8 @@ use miniz_oxide::inflate;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
+mod sections;
+
 #[derive(Clone, Debug)]
 struct RankedStorageItem {
     size_bytes: u64,
@@ -852,14 +854,8 @@ pub(super) fn per_root_walk_slice(
     share.max(floor)
 }
 
-/// Limit-independent, expensive-to-derive report sections that only change
-/// when the persistent index changes: the per-repository inventory
-/// intelligence (git reads for every cached repository root) and the
-/// growth/cold SQL aggregations. Both are recomputed on every
-/// `build_storage_hygiene_report_from_index` call, so once a deep scan grows
-/// the index to hundreds of thousands of rows the launch repaint's concurrent
-/// overview + indexed builds each burned the same multi-second cost. The memo
-/// below caches them per index generation instead.
+/// Shared by the overview and indexed builds. Keep live cleanup decisions
+/// out of the SQL and repository snapshot.
 #[derive(Clone)]
 struct IndexReportSections {
     discovered_repository_count: u64,
@@ -867,30 +863,14 @@ struct IndexReportSections {
     repository_inventory_coverage: Vec<RepositoryInventoryRootCoverage>,
     repository_inventory_completeness: RepositoryInventoryCompleteness,
     growth_insights: Option<StorageGrowthInsights>,
-    cold_data: Option<StorageColdData>,
+    cold_bands: Option<Vec<ColdBandRows>>,
 }
 
-struct IndexReportSectionsMemo {
-    dirty_stamp: u64,
-    generation: (u64, u64),
-    repository_fingerprint_key: Vec<(String, String)>,
-    roots_key: Vec<String>,
-    sections: IndexReportSections,
-}
+static INDEX_REPORT_SECTIONS_MEMO: std::sync::LazyLock<sections::Memo> =
+    std::sync::LazyLock::new(sections::Memo::default);
 
-/// Single-entry memo guarded by one mutex that is intentionally held across
-/// the compute on a miss: when the overview and indexed snapshots are
-/// requested concurrently (the Storage tab launch repaint does exactly this),
-/// the second caller blocks until the first finishes and then serves the
-/// memoized sections instead of duplicating the work.
-static INDEX_REPORT_SECTIONS_MEMO: Mutex<Option<IndexReportSectionsMemo>> = Mutex::new(None);
-
-/// Bumped by the state store whenever index content changes in-process
-/// (flushes, row deletion, repository-cache refreshes); entries memoized under
-/// an older stamp stop matching. A lock-free counter (instead of clearing the
-/// memo under its mutex) so state-store write paths can never deadlock
-/// against a section compute that is holding the memo lock. Cross-process
-/// writers are caught by the generation key instead.
+/// In-process writes invalidate the memo without taking a lock. Generation
+/// changes cover writes from other processes.
 static INDEX_REPORT_SECTIONS_DIRTY: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn invalidate_index_report_sections_memo() {
@@ -943,20 +923,20 @@ fn compute_index_report_sections(
     );
     let growth_insights =
         build_storage_growth_insights(storage_index, requested_roots, volume_states, now_millis);
-    let cold_data = build_storage_cold_data(storage_index, requested_roots, now_millis);
+    let cold_bands = load_cold_bands(storage_index, requested_roots, now_millis);
     IndexReportSections {
         discovered_repository_count,
         repository_inventory,
         repository_inventory_coverage,
         repository_inventory_completeness: completeness,
         growth_insights,
-        cold_data,
+        cold_bands,
     }
 }
 
-/// Serve the limit-independent sections from the per-generation memo, or
-/// compute-and-store them while holding the memo lock. Returns the sections
-/// plus whether they came from the memo (for diagnostics).
+/// A failed repository or generation probe must not populate a legitimate
+/// empty key. A dirty stamp captured before the probes invalidates a read
+/// that races an in-process writer.
 fn index_report_sections(
     storage_index: &StorageSizeIndex,
     requested_roots: &[PathBuf],
@@ -965,51 +945,37 @@ fn index_report_sections(
     now_millis: u64,
     metrics: &mut StorageScanMetrics,
 ) -> (IndexReportSections, bool) {
+    let dirty_stamp = INDEX_REPORT_SECTIONS_DIRTY.load(AtomicOrdering::Acquire);
     let generation = storage_index.index_report_generation();
-    let roots_key = requested_roots
-        .iter()
-        .map(|root| root.display().to_string())
-        .collect::<Vec<_>>();
-    // A failed probe must never match or populate a valid empty inventory.
-    let repository_fingerprint_key =
+    let fingerprints =
         repository_fingerprint_memo_key(storage_index, requested_roots).inspect_err(|_| {
             metrics
                 .storage_index_status
                 .push_str(":repository_inventory_probe_failed")
         });
-    let mut memo = lock_or_recover(&INDEX_REPORT_SECTIONS_MEMO);
-    let dirty_stamp = INDEX_REPORT_SECTIONS_DIRTY.load(AtomicOrdering::Acquire);
-    if let (Some(entry), Ok(key)) = (memo.as_ref(), &repository_fingerprint_key)
-        && entry.dirty_stamp == dirty_stamp
-        && generation.is_some_and(|generation| generation == entry.generation)
-        && entry.roots_key == roots_key
-        && &entry.repository_fingerprint_key == key
-    {
-        metrics.discovered_repository_count = entry.sections.discovered_repository_count;
-        return (entry.sections.clone(), true);
-    }
-    let sections = compute_index_report_sections(
-        storage_index,
+    let mut compute = || {
+        compute_index_report_sections(
+            storage_index,
+            requested_roots,
+            volume_states,
+            started,
+            now_millis,
+            metrics,
+        )
+    };
+    let (Some(generation), Ok(fingerprints)) = (generation, fingerprints) else {
+        return (compute(), false);
+    };
+    let key = sections::Key::new(
+        dirty_stamp,
+        generation,
         requested_roots,
+        fingerprints,
         volume_states,
-        started,
-        now_millis,
-        metrics,
     );
-    if let (Some(generation), Ok(repository_fingerprint_key)) =
-        (generation, repository_fingerprint_key)
-    {
-        // Stored under the stamp read before the compute: if a writer bumped
-        // the counter mid-compute, the entry stops matching on its next probe.
-        *memo = Some(IndexReportSectionsMemo {
-            dirty_stamp,
-            generation,
-            repository_fingerprint_key,
-            roots_key,
-            sections: sections.clone(),
-        });
-    }
-    (sections, false)
+    let (sections, hit) = INDEX_REPORT_SECTIONS_MEMO.resolve(key, started, now_millis, compute);
+    metrics.discovered_repository_count = sections.discovered_repository_count;
+    (sections, hit)
 }
 
 pub(super) fn build_storage_hygiene_report_from_index(
@@ -1076,8 +1042,10 @@ pub(super) fn build_storage_hygiene_report_from_index(
         repository_inventory_coverage,
         repository_inventory_completeness,
         growth_insights,
-        cold_data,
+        cold_bands,
     } = sections;
+    let cold_data = cold_bands
+        .map(|bands| hydrate_cold_data(bands, now_millis, annotate_cleanup_items_active_holders));
 
     let scanned_roots = roots
         .iter()
@@ -1354,6 +1322,30 @@ pub(super) fn build_storage_cold_data(
     roots: &[PathBuf],
     now_millis: u64,
 ) -> Option<StorageColdData> {
+    let bands = load_cold_bands(storage_index, roots, now_millis)?;
+    Some(hydrate_cold_data(
+        bands,
+        now_millis,
+        annotate_cleanup_items_active_holders,
+    ))
+}
+
+#[derive(Clone)]
+struct ColdBandRows {
+    id: &'static str,
+    label: String,
+    min_age_days: u64,
+    max_age_days: Option<u64>,
+    item_count: u64,
+    total_bytes: u64,
+    rows: Vec<StorageIndexedFileRow>,
+}
+
+fn load_cold_bands(
+    storage_index: &StorageSizeIndex,
+    roots: &[PathBuf],
+    now_millis: u64,
+) -> Option<Vec<ColdBandRows>> {
     let band_definitions = [
         (
             "cold-1y",
@@ -1377,33 +1369,54 @@ pub(super) fn build_storage_cold_data(
             now_millis,
             STORAGE_COLD_BAND_TOP_ITEMS,
         )?;
-        let mut top_items = rows
-            .into_iter()
-            .map(|row| storage_item_for_indexed_row(row, now_millis))
-            .collect::<Vec<_>>();
-        apply_cleanup_guardrails(&mut top_items, now_millis);
-        annotate_cleanup_items_active_holders(&mut top_items);
-        for item in &mut top_items {
-            item.evidence = storage_item_evidence(item);
-            item.next_step = storage_item_next_step(item);
-        }
-        bands.push(StorageColdDataBand {
-            id: id.to_owned(),
+        bands.push(ColdBandRows {
+            id,
             label,
             min_age_days,
             max_age_days,
             item_count,
             total_bytes,
+            rows,
+        });
+    }
+    Some(bands)
+}
+
+fn hydrate_cold_data(
+    raw: Vec<ColdBandRows>,
+    now_millis: u64,
+    mut annotate: impl FnMut(&mut [StorageHygieneItem]),
+) -> StorageColdData {
+    let mut bands = Vec::with_capacity(raw.len());
+    for band in raw {
+        let mut top_items = band
+            .rows
+            .into_iter()
+            .map(|row| storage_item_for_indexed_row(row, now_millis))
+            .collect::<Vec<_>>();
+        apply_cleanup_guardrails(&mut top_items, now_millis);
+        annotate(&mut top_items);
+        for item in &mut top_items {
+            item.evidence = storage_item_evidence(item);
+            item.next_step = storage_item_next_step(item);
+        }
+        bands.push(StorageColdDataBand {
+            id: band.id.to_owned(),
+            label: band.label,
+            min_age_days: band.min_age_days,
+            max_age_days: band.max_age_days,
+            item_count: band.item_count,
+            total_bytes: band.total_bytes,
             top_items,
         });
     }
-    Some(StorageColdData {
+    StorageColdData {
         bands,
         caveat: "Age uses max(accessed, modified); macOS last-access timestamps can be coarse or \
                  lazily updated. Top cold candidates are checked for visible active file holders \
                  before cleanup, but permissions can still hide processes."
             .to_owned(),
-    })
+    }
 }
 
 fn annotate_cleanup_items_active_holders(items: &mut [StorageHygieneItem]) {
