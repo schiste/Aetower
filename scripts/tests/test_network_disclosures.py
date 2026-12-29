@@ -70,3 +70,13 @@ class NetworkDisclosureTests(unittest.TestCase):
                 page = read(path)
                 self.assertNotIn("data stays local unless", page.lower())
                 self.assertEqual(gaps(page, ("Fleet", "Sparkle", "PRIVACY.md")), [])
+
+    def test_in_app_disclosures(self):
+        for name in ("FleetView", "SettingsView"):
+            with self.subTest(view=name):
+                view = read(f"macos/Sources/AetowerUI/{name}.swift")
+                self.assertEqual(gaps(view, ("host and process snapshot",
+                                             "without authentication or encryption")), [])
+        settings = read("macos/Sources/AetowerUI/SettingsView.swift")
+        self.assertIn("SHA-256 hash and your API key", settings)
+        self.assertNotIn("Only the file's SHA-256", settings)

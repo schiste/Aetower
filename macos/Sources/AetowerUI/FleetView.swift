@@ -86,12 +86,12 @@ public struct FleetView: View {
 
     private var statusCopy: String {
         if fleet.isEnabled {
-            return "This Mac is advertising current Aetower snapshots on the local network."
+            return "Reachable clients can read this Mac’s host and process snapshot without authentication or encryption."
         }
         if settings.fleetEnabled {
             return "Fleet is enabled in settings and waiting for local advertising to start."
         }
-        return "Off by default. Enable only on a trusted local network."
+        return "Off by default. Enabling Fleet shares this Mac’s host and process snapshot. Use only on a trusted network."
     }
 
     private var setupFirstView: some View {
@@ -100,7 +100,7 @@ public struct FleetView: View {
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xxs) {
                     Text("Set up local fleet visibility")
                         .font(.system(size: 26, weight: .semibold, design: .rounded))
-                    Text("Fleet is off by default. Enable it only when you want nearby Macs running Aetower to discover this instance and exchange current system snapshots.")
+                    Text("Fleet is off by default. When you open this view with Fleet enabled, your Mac advertises its service and exchanges current snapshots.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -111,14 +111,14 @@ public struct FleetView: View {
                     spacing: AetowerDesign.Spacing.md
                 ) {
                     setupCard(
-                        "Local network only",
-                        detail: "Uses Bonjour/mDNS and TCP on the local network. This is not an internet telemetry feature.",
+                        "Network discovery",
+                        detail: "Bonjour advertises this Mac. Any client that can reach the TCP listener can request a snapshot.",
                         systemImage: "network",
                         tone: AetowerDesign.Tone.network
                     )
                     setupCard(
                         "Shares current snapshot",
-                        detail: "Peers can request the current Aetower snapshot while Fleet is enabled, including host metrics and entity summaries.",
+                        detail: "Sharing includes the current host and process snapshot. Export privacy settings do not filter it.",
                         systemImage: "rectangle.stack",
                         tone: AetowerDesign.Status.warning
                     )
@@ -132,10 +132,10 @@ public struct FleetView: View {
 
                 GroupBox("Before enabling") {
                     VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
-                        warningLine("Trusted network required: peers on this LAN can discover Aetower when Fleet is on.")
-                        privacyLine("Only enable this on trusted networks.")
-                        privacyLine("Other Aetower instances can see this Mac's current host and process snapshot while Fleet is on.")
-                        privacyLine("Fleet is useful for labs and multi-Mac debugging; it is intentionally opt-in for personal machines.")
+                        warningLine("Use only on a trusted network. Fleet shares data without authentication or encryption.")
+                        privacyLine("Clients can read a snapshot without installing Aetower.")
+                        privacyLine("This choice is saved. Turn Fleet off before switching networks.")
+                        privacyLine("Opening this view again resumes sharing if Fleet is enabled.")
                     }
                     .padding(.top, AetowerDesign.Spacing.xs)
                 }

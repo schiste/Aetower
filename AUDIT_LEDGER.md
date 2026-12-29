@@ -1185,3 +1185,8 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - The site gate caught each of the four existing pages or generator inputs in 0.008 s. The onboarding check caught both introductory documents in 0.011 s. The home page describes the shared snapshot, the FAQ mentions automatic update checks and the comparison pages distinguish local monitoring from external access. The initial setup documents link to the current privacy notice and explain CLI path conflicts.
 - Twenty-two focused checks passed. Seventeen site cases included an isolated 35-page build. No page was deployed, URL changed or external service contacted in these checks.
+
+### Public disclosures · B–D · macOS
+
+- The in-app check caught both Fleet descriptions and the missing API key detail in 0.014 s. It passed together with seven related guards in 0.013 s. The setup and settings copy explain that clients require neither authentication nor the Aetower app. VirusTotal copy now mentions the key sent with a hash. All 632 script cases ran with two Darwin skips. Swift parsing, usage, reachability, target ownership and source duplication gates passed.
+- The change is disclosure only. Fleet remains opt-in and its current transport still requires a trusted network. A peer authentication or encrypted transport rollout would need a separately approved protocol and compatibility design.
