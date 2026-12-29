@@ -1,6 +1,8 @@
 use super::*;
 
 mod dirty_revision;
+#[cfg(test)]
+mod schema_tests;
 
 #[derive(Clone, Debug)]
 pub(super) struct StorageScanPersistedState {
@@ -880,10 +882,54 @@ impl StorageSizeIndex {
              CREATE TABLE IF NOT EXISTS storage_index_meta (
                 key TEXT PRIMARY KEY,
                 value INTEGER NOT NULL
-             );
-             INSERT OR IGNORE INTO storage_index_meta (key, value)
-                VALUES ('schema_version', 2);
-             CREATE TABLE IF NOT EXISTS storage_size_index (
+             );",
+        )?;
+        connection.execute(
+            "INSERT OR IGNORE INTO storage_index_meta (key, value) VALUES ('schema_version', ?1)",
+            [STORAGE_INDEX_SCHEMA_VERSION],
+        )?;
+        let current_version = || {
+            connection.query_row(
+                "SELECT value FROM storage_index_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        if current_version()? == STORAGE_INDEX_SCHEMA_VERSION {
+            return Self::install_index_schema(connection);
+        }
+
+        // Recheck after acquiring the writer. Two openers must not reset the
+        // same generation twice, or expose a version without its tables.
+        let migration = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if current_version()? != STORAGE_INDEX_SCHEMA_VERSION {
+            migration.execute_batch(
+                "DROP TABLE IF EXISTS storage_size_index;
+                 DROP TABLE IF EXISTS storage_file_index;
+                 DROP TABLE IF EXISTS storage_growth_delta;
+                 DROP TABLE IF EXISTS storage_growth_rollup;
+                 DROP TABLE IF EXISTS storage_index_summary;
+                 DROP TABLE IF EXISTS storage_top_offender;
+                 DROP TABLE IF EXISTS storage_scan_generation_stage_size;
+                 DROP TABLE IF EXISTS storage_scan_generation_stage_file;
+                 DROP TABLE IF EXISTS storage_scan_generation_stage_fingerprint;
+                 DROP TABLE IF EXISTS storage_scan_generation;",
+            )?;
+            migration.execute(
+                "UPDATE storage_index_meta SET value = ?1 WHERE key = 'schema_version'",
+                [STORAGE_INDEX_SCHEMA_VERSION],
+            )?;
+        }
+        Self::install_index_schema(&migration)?;
+        migration.commit()
+    }
+
+    fn install_index_schema(connection: &Connection) -> rusqlite::Result<()> {
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS storage_size_index (
                 path TEXT PRIMARY KEY,
                 device INTEGER NOT NULL,
                 inode INTEGER NOT NULL,
@@ -1073,215 +1119,6 @@ impl StorageSizeIndex {
              CREATE INDEX IF NOT EXISTS idx_storage_situation_snapshot_updated
                 ON storage_situation_snapshot(updated_at_millis DESC);",
         )?;
-        let schema: i64 = connection.query_row(
-            "SELECT value FROM storage_index_meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get(0),
-        )?;
-        if schema != STORAGE_INDEX_SCHEMA_VERSION {
-            connection.execute_batch(
-                "DROP TABLE IF EXISTS storage_size_index;
-                 DROP TABLE IF EXISTS storage_file_index;
-                 DROP TABLE IF EXISTS storage_growth_delta;
-                 DROP TABLE IF EXISTS storage_growth_rollup;
-                 DROP TABLE IF EXISTS storage_index_summary;
-                 DROP TABLE IF EXISTS storage_top_offender;
-                 DROP TABLE IF EXISTS storage_scan_generation_stage_size;
-                 DROP TABLE IF EXISTS storage_scan_generation_stage_file;
-                 DROP TABLE IF EXISTS storage_scan_generation_stage_fingerprint;
-                 DROP TABLE IF EXISTS storage_scan_generation;
-                 UPDATE storage_index_meta SET value = 2 WHERE key = 'schema_version';
-                 CREATE TABLE storage_size_index (
-                    path TEXT PRIMARY KEY,
-                    device INTEGER NOT NULL,
-                    inode INTEGER NOT NULL,
-                    modified_millis INTEGER NOT NULL,
-                    changed_millis INTEGER NOT NULL,
-                    kind TEXT NOT NULL,
-                    repo_root TEXT,
-                    size_bytes INTEGER NOT NULL,
-                    allocated_bytes INTEGER NOT NULL,
-                    entries INTEGER NOT NULL,
-                    truncated INTEGER NOT NULL,
-                    last_scan_millis INTEGER NOT NULL
-                 );
-                 CREATE TABLE storage_file_index (
-                    path TEXT PRIMARY KEY,
-                    device INTEGER NOT NULL,
-                    inode INTEGER NOT NULL,
-                    file_id TEXT NOT NULL,
-                    source_root TEXT NOT NULL,
-                    repo_root TEXT,
-                    kind TEXT NOT NULL,
-                    storage_role TEXT NOT NULL,
-                    safety TEXT NOT NULL,
-                    cleanup_tier TEXT NOT NULL,
-                    logical_bytes INTEGER NOT NULL,
-                    physical_bytes INTEGER NOT NULL,
-                    modified_millis INTEGER,
-                    changed_millis INTEGER,
-                    accessed_millis INTEGER,
-                    birth_millis INTEGER,
-                    is_directory INTEGER NOT NULL,
-                    entries INTEGER NOT NULL,
-                    truncated INTEGER NOT NULL,
-                    last_scan_millis INTEGER NOT NULL
-                 );
-                 CREATE INDEX idx_storage_file_index_source
-                    ON storage_file_index(source_root, physical_bytes DESC);
-                 CREATE INDEX idx_storage_file_index_repo
-                    ON storage_file_index(repo_root, physical_bytes DESC);
-                 CREATE INDEX idx_storage_file_index_last_scan
-                    ON storage_file_index(last_scan_millis);
-                 CREATE TABLE storage_growth_delta (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    bucket_millis INTEGER NOT NULL,
-                    scan_millis INTEGER NOT NULL,
-                    path TEXT NOT NULL,
-                    source_root TEXT NOT NULL,
-                    repo_root TEXT,
-                    kind TEXT NOT NULL,
-                    cleanup_tier TEXT NOT NULL,
-                    previous_physical_bytes INTEGER NOT NULL,
-                    current_physical_bytes INTEGER NOT NULL,
-                    delta_bytes INTEGER NOT NULL
-                 );
-                 CREATE INDEX idx_storage_growth_delta_bucket
-                    ON storage_growth_delta(bucket_millis DESC, delta_bytes DESC);
-                 CREATE INDEX idx_storage_growth_delta_path
-                    ON storage_growth_delta(path, bucket_millis DESC);
-                 CREATE TABLE storage_growth_rollup (
-                    granularity TEXT NOT NULL,
-                    bucket_millis INTEGER NOT NULL,
-                    source_root TEXT NOT NULL,
-                    repo_root TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    cleanup_tier TEXT NOT NULL,
-                    total_delta_bytes INTEGER NOT NULL,
-                    positive_delta_bytes INTEGER NOT NULL,
-                    negative_delta_bytes INTEGER NOT NULL,
-                    changed_path_count INTEGER NOT NULL,
-                    max_abs_delta_bytes INTEGER NOT NULL,
-                    updated_at_millis INTEGER NOT NULL,
-                    PRIMARY KEY (
-                        granularity, bucket_millis, source_root, repo_root, kind, cleanup_tier
-                    )
-                 );
-                 CREATE INDEX idx_storage_growth_rollup_scope
-                    ON storage_growth_rollup(granularity, bucket_millis, source_root, repo_root);
-                 CREATE TABLE storage_index_summary (
-                    source_root TEXT PRIMARY KEY,
-                    captured_at_millis INTEGER NOT NULL,
-                    item_count INTEGER NOT NULL,
-                    inventory_size_bytes INTEGER NOT NULL,
-                    safe_reclaimable_bytes INTEGER NOT NULL,
-                    maybe_reclaimable_bytes INTEGER NOT NULL,
-                    review_required_bytes INTEGER NOT NULL,
-                    dangerous_user_data_bytes INTEGER NOT NULL
-                 );
-                 CREATE TABLE storage_top_offender (
-                    source_root TEXT NOT NULL,
-                    path TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    cleanup_tier TEXT NOT NULL,
-                    physical_bytes INTEGER NOT NULL,
-                    recommendation_score REAL NOT NULL DEFAULT 0,
-                    last_scan_millis INTEGER NOT NULL,
-                    PRIMARY KEY (source_root, path)
-                 );
-                 CREATE INDEX idx_storage_top_offender_rank
-                    ON storage_top_offender(source_root, recommendation_score DESC, physical_bytes DESC);
-                 CREATE TABLE storage_repository_inventory_cache (
-                    repo_root TEXT PRIMARY KEY,
-                    discovered_root TEXT NOT NULL,
-                    git_config_fingerprint TEXT NOT NULL,
-                    git_index_fingerprint TEXT NOT NULL,
-                    repository_fingerprint TEXT NOT NULL DEFAULT '',
-                    first_seen_millis INTEGER NOT NULL,
-                    last_seen_millis INTEGER NOT NULL,
-                    last_scan_millis INTEGER NOT NULL
-                 );
-                 CREATE INDEX idx_storage_repository_inventory_cache_root
-                    ON storage_repository_inventory_cache(discovered_root, last_seen_millis DESC);
-                 CREATE TABLE IF NOT EXISTS storage_scan_job_state (
-                    job_id TEXT PRIMARY KEY,
-                    signature TEXT NOT NULL,
-                    volume_key TEXT NOT NULL,
-                    roots_json TEXT NOT NULL,
-                    dirty_paths_json TEXT NOT NULL,
-                    max_depth INTEGER NOT NULL,
-                    limit_count INTEGER NOT NULL,
-                    mode TEXT NOT NULL,
-                    throttle_hint TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    progress_json TEXT NOT NULL,
-                    started_at_millis INTEGER NOT NULL,
-                    updated_at_millis INTEGER NOT NULL,
-                    completed_at_millis INTEGER,
-                    result_available INTEGER NOT NULL DEFAULT 0,
-                    resume_available INTEGER NOT NULL DEFAULT 0,
-                    persisted_at_millis INTEGER NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_storage_scan_job_state_signature
-                    ON storage_scan_job_state(signature, updated_at_millis DESC);
-                 CREATE INDEX IF NOT EXISTS idx_storage_scan_job_state_status
-                    ON storage_scan_job_state(status, updated_at_millis DESC);
-                 CREATE TABLE IF NOT EXISTS storage_dirty_path (
-                    path TEXT PRIMARY KEY,
-                    source TEXT NOT NULL,
-                    flags INTEGER NOT NULL DEFAULT 0,
-                    last_event_id INTEGER,
-                    first_seen_millis INTEGER NOT NULL,
-                    last_seen_millis INTEGER NOT NULL,
-                    event_count INTEGER NOT NULL DEFAULT 1,
-                    status TEXT NOT NULL DEFAULT 'dirty',
-                    last_error TEXT,
-                    deferred_at_millis INTEGER
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_storage_dirty_path_status
-                    ON storage_dirty_path(status, last_seen_millis DESC);
-                 CREATE TABLE IF NOT EXISTS storage_event_cursor (
-                    source TEXT PRIMARY KEY,
-                    last_event_id INTEGER,
-                    updated_at_millis INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    detail TEXT NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS storage_unknown_gap (
-                    root_path TEXT PRIMARY KEY,
-                    source TEXT NOT NULL,
-                    reason TEXT NOT NULL,
-                    first_seen_millis INTEGER NOT NULL,
-                    last_seen_millis INTEGER NOT NULL,
-                    last_event_id INTEGER,
-                    unresolved INTEGER NOT NULL DEFAULT 1
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_storage_unknown_gap_unresolved
-                    ON storage_unknown_gap(unresolved, last_seen_millis DESC);
-                 CREATE TABLE IF NOT EXISTS storage_path_fingerprint (
-                    path TEXT PRIMARY KEY,
-                    fingerprint BLOB NOT NULL,
-                    source TEXT NOT NULL,
-                    measured_at_millis INTEGER NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_storage_path_fingerprint_measured
-                    ON storage_path_fingerprint(measured_at_millis DESC);
-                 CREATE TABLE IF NOT EXISTS storage_situation_snapshot (
-                    root_key TEXT PRIMARY KEY,
-                    roots_json TEXT NOT NULL,
-                    captured_at_millis INTEGER NOT NULL,
-                    updated_at_millis INTEGER NOT NULL,
-                    source TEXT NOT NULL,
-                    item_count INTEGER NOT NULL,
-                    inventory_size_bytes INTEGER NOT NULL,
-                    safely_reclaimable_now_bytes INTEGER NOT NULL,
-                    dirty_path_count INTEGER NOT NULL,
-                    snapshot_json TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_storage_situation_snapshot_updated
-                    ON storage_situation_snapshot(updated_at_millis DESC);",
-            )?;
-        }
         Self::ensure_repository_inventory_cache_columns(connection)?;
         Self::ensure_storage_file_index_columns(connection)?;
         Self::ensure_storage_file_index_page_indexes(connection)?;
