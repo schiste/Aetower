@@ -7283,6 +7283,48 @@ fn storage_scan_job_recovers_persisted_partial_state() {
 }
 
 #[test]
+fn storage_scan_state_rejects_late_progress_after_any_terminal_status() {
+    let _guard = storage_index_test_guard();
+    for terminal in ["complete", "failed", "cancelled"] {
+        let now = storage_now_millis();
+        let mut record = StorageScanPersistedRecord {
+            job_id: format!("frozen-{terminal}"),
+            signature: format!("signature-{terminal}"),
+            volume_key: "test-volume".to_owned(),
+            roots: Vec::new(),
+            dirty_paths: Vec::new(),
+            max_depth: 1,
+            limit: 1,
+            mode: "fast_changed_only".to_owned(),
+            throttle_hint: "normal".to_owned(),
+            status: "running".to_owned(),
+            progress: StorageScanJobProgress::new(now, None),
+            started_at_millis: now,
+            updated_at_millis: now,
+            completed_at_millis: None,
+            result_available: false,
+            resume_available: true,
+        };
+        must_ok(
+            StorageScanStateStore::persist(record.clone()),
+            "running job",
+        );
+        let late = record.clone();
+        record.status = terminal.to_owned();
+        record.completed_at_millis = Some(now);
+        record.result_available = terminal == "complete";
+        record.resume_available = false;
+        must_ok(StorageScanStateStore::persist(record), "terminal job");
+        assert!(StorageScanStateStore::persist(late.clone()).is_err());
+        assert_eq!(
+            StorageScanStateStore::load_status_for_job(&late.job_id).as_deref(),
+            Some(terminal)
+        );
+        assert!(StorageScanStateStore::load_resume_candidate(&late.signature).is_none());
+    }
+}
+
+#[test]
 fn storage_scan_state_prunes_stale_active_jobs() {
     let root = test_root("scan-job-prunes-stale-active");
     if let Err(error) = fs::create_dir_all(&root) {
