@@ -3865,13 +3865,13 @@ public struct RepositoryView: View {
             inputsGeneration: state.repositorySummaryInputsGeneration,
             runtimeGeneration: state.repositoryRuntimeContextGeneration
         ) {
-            let previousSizeByRoot = Dictionary(
-                uniqueKeysWithValues: (state.previousStorageHygieneReport?.repoFootprints ?? [])
-                    .map { ($0.repoRoot, $0.currentSizeBytes) }
+            let previousSizeByRoot = StorageFootprintGrowth.index(
+                (state.previousStorageHygieneReport?.repoFootprints ?? [])
+                    .lazy.map { ($0.repoRoot, $0.currentSizeBytes) }
             )
-            let baselineSizeByRoot = Dictionary(
-                uniqueKeysWithValues: (state.persistedStorageHygieneBaseline?.repoFootprints ?? [])
-                    .map { ($0.repoRoot, $0.currentSizeBytes) }
+            let baselineSizeByRoot = StorageFootprintGrowth.index(
+                (state.persistedStorageHygieneBaseline?.repoFootprints ?? [])
+                    .lazy.map { ($0.repoRoot, $0.currentSizeBytes) }
             )
             return RepositorySummaryBuilder.staticSummaries(
                 report: report,

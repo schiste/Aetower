@@ -408,6 +408,16 @@ private struct StorageHygieneReportCacheRecord: Codable {
     let scanMode: String
     let reportJson: String
     let repositories: [StorageHygieneRepositoryCacheFingerprint]
+
+    // Verification needs exactly one fingerprint per root, even if duplicate
+    // entries currently agree. The separately encoded preview may still work.
+    var fingerprintsByRoot: [String: StorageHygieneRepositoryCacheFingerprint]? {
+        var index: [String: StorageHygieneRepositoryCacheFingerprint] = [:]
+        for repository in repositories {
+            guard index.updateValue(repository, forKey: repository.repoRoot) == nil else { return nil }
+        }
+        return index
+    }
 }
 
 struct StorageHygieneRepositoryFingerprintAudit: Sendable {
@@ -638,6 +648,9 @@ enum StorageHygieneReportCacheStore {
         guard record.schemaVersion == schemaVersion else {
             return .stale("cache schema changed")
         }
+        guard hasUniqueRoots(record.repositories.lazy.map(\.repoRoot)) else {
+            return .stale("duplicate repository fingerprints")
+        }
         let nowMillis = currentMillis()
         guard nowMillis >= record.savedAtMillis,
             nowMillis - record.savedAtMillis <= cacheMaxAgeMillis
@@ -684,6 +697,9 @@ enum StorageHygieneReportCacheStore {
         if record.schemaVersion != schemaVersion {
             staleReasons.append("cache schema changed")
         }
+        if !hasUniqueRoots(record.repositories.lazy.map(\.repoRoot)) {
+            staleReasons.append("duplicate repository fingerprints")
+        }
         let nowMillis = currentMillis()
         if nowMillis < record.savedAtMillis || nowMillis - record.savedAtMillis > cacheMaxAgeMillis {
             staleReasons.append("cache age exceeded")
@@ -704,7 +720,10 @@ enum StorageHygieneReportCacheStore {
         report: StorageHygieneReportModel,
         roots: [String]
     ) -> StorageHygieneRepositoryFingerprintAudit {
-        guard let record = loadRecordForAudit(roots: roots) else {
+        guard let record = loadRecordForAudit(roots: roots),
+              let cachedByRoot = record.fingerprintsByRoot,
+              hasUniqueRoots(report.repositoryInventory.lazy.map(\.repoRoot))
+        else {
             return StorageHygieneRepositoryFingerprintAudit(
                 checkedRepositoryCount: 0,
                 changedRepositoryRoots: [],
@@ -714,7 +733,6 @@ enum StorageHygieneReportCacheStore {
             )
         }
 
-        let cachedByRoot = Dictionary(uniqueKeysWithValues: record.repositories.map { ($0.repoRoot, $0) })
         var changedRoots: [String] = []
         var missingRoots: [String] = []
 
@@ -750,7 +768,7 @@ enum StorageHygieneReportCacheStore {
         limit: UInt32,
         mode: String = "fast_changed_only"
     ) {
-        guard let url = cacheURL(createDirectory: true) else { return }
+        guard hasUniqueRepositoryData(report), let url = cacheURL(createDirectory: true) else { return }
         let record = StorageHygieneReportCacheRecord(
             schemaVersion: schemaVersion,
             savedAtMillis: currentMillis(),
@@ -791,9 +809,21 @@ enum StorageHygieneReportCacheStore {
     private static func decodeReport(
         from record: StorageHygieneReportCacheRecord
     ) -> StorageHygieneReportModel? {
-        guard let reportData = record.reportJson.data(using: .utf8) else { return nil }
-        return try? AetowerJSON.snakeCaseDecoder()
-            .decode(StorageHygieneReportModel.self, from: reportData)
+        guard let reportData = record.reportJson.data(using: .utf8),
+              let report = try? AetowerJSON.snakeCaseDecoder().decode(StorageHygieneReportModel.self, from: reportData),
+              hasUniqueRepositoryData(report)
+        else { return nil }
+        return report
+    }
+
+    private static func hasUniqueRepositoryData(_ report: StorageHygieneReportModel) -> Bool {
+        hasUniqueRoots(report.repositoryInventory.lazy.map(\.repoRoot))
+            && hasUniqueRoots(report.repoFootprints.lazy.map(\.repoRoot))
+    }
+
+    private static func hasUniqueRoots(_ roots: some Sequence<String>) -> Bool {
+        var seen = Set<String>()
+        return roots.allSatisfy { seen.insert($0).inserted }
     }
 
     private static func cacheHit(
