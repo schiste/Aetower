@@ -1,6 +1,7 @@
 #!/bin/sh
 # shellcheck disable=SC2016
 set -eu
+export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="${AETOWER_DIST_DIR:-$ROOT/dist}"
@@ -25,8 +26,10 @@ if [ -z "$JQ_BIN" ]; then
     exit 1
 fi
 
-TMP_DIR="$(mktemp -d /tmp/aetower-third-party.XXXXXX)"
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+mkdir -p "$(dirname "$OUT_PATH")"
+TMP_DIR="$(mktemp -d "$(dirname "$OUT_PATH")/.aetower-third-party.XXXXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'exit 1' INT TERM HUP
 METADATA="$TMP_DIR/cargo-metadata.json"
 
 "$CARGO_BIN" metadata --locked --manifest-path "$ROOT/rust/Cargo.toml" --format-version 1 > "$METADATA"
@@ -35,7 +38,9 @@ REGISTRY_COUNT="$("$JQ_BIN" '[.packages[] | select((.source // "") | startswith(
 WORKSPACE_COUNT="$("$JQ_BIN" '.workspace_members | length' "$METADATA")"
 UNKNOWN_COUNT="$("$JQ_BIN" '[.packages[] | select((.source // "") | startswith("registry")) | select((.license // "") == "")] | length' "$METADATA")"
 
-mkdir -p "$(dirname "$OUT_PATH")"
+TARGET_METADATA="$TMP_DIR/macos.json"
+"$CARGO_BIN" metadata --locked --manifest-path "$ROOT/rust/Cargo.toml" --format-version 1 \
+    --filter-platform aarch64-apple-darwin > "$TARGET_METADATA"
 
 {
     cat <<EOF
@@ -57,9 +62,9 @@ Summary:
 - Rust third-party crates with missing license metadata: $UNKNOWN_COUNT
 - SwiftPM third-party packages: $("$JQ_BIN" '.pins | length' "$ROOT/macos/Package.resolved")
 
-This is an engineering inventory, not legal advice. It is generated from
-package metadata and should be paired with upstream license texts before
-changing the public distribution model.
+The inventory covers the entire lockfile. The final section includes upstream
+texts for the macOS dependency graph and Sparkle. Distribution terms require
+separate legal review.
 
 ## License Summary
 
@@ -145,9 +150,8 @@ EOF
         | select((.source // "") == "")
         | "| `" + .name + "` | " + .version + " | " + (.license // "UNKNOWN") + " |"
     ' "$METADATA" | sort -f
-} > "$OUT_PATH"
+} > "$TMP_DIR/notices.md"
 
-printf 'third-party notices written: %s\n' "$OUT_PATH"
 printf 'rust registry crates: %s\n' "$REGISTRY_COUNT"
 printf 'swift packages: %s\n' "$("$JQ_BIN" '.pins | length' "$ROOT/macos/Package.resolved")"
 printf 'unknown rust licenses: %s\n' "$UNKNOWN_COUNT"
@@ -156,3 +160,11 @@ if [ "$UNKNOWN_COUNT" != "0" ] && [ "$ALLOW_UNKNOWN" != "1" ]; then
     echo "unknown third-party license metadata found; set AETOWER_LICENSE_ALLOW_UNKNOWN=1 only after manual review" >&2
     exit 1
 fi
+
+python3 -B "$ROOT/scripts/render-license-texts.py" "$TARGET_METADATA" >> "$TMP_DIR/notices.md"
+if [ -d "$OUT_PATH" ] || [ -L "$OUT_PATH" ]; then
+    echo "Expected a regular notices file destination." >&2
+    exit 1
+fi
+mv -f "$TMP_DIR/notices.md" "$OUT_PATH"
+printf 'third-party notices written: %s\n' "$OUT_PATH"
