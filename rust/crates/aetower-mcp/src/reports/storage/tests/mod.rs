@@ -1,22 +1,13 @@
-use super::state_store::replace_storage_index_directory_for_test;
+use super::state_store::{TestIndex, TestIndexScope};
 use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 struct StorageIndexTestGuard {
-    _mutex_guard: std::sync::MutexGuard<'static, ()>,
-    previous_directory: Option<PathBuf>,
+    _scope: TestIndexScope,
     directory: PathBuf,
 }
 
-impl Drop for StorageIndexTestGuard {
-    fn drop(&mut self) {
-        replace_storage_index_directory_for_test(self.previous_directory.take());
-        let _ = fs::remove_dir_all(&self.directory);
-    }
-}
-
-// Scope the override to this test thread. Other tests may read the real
-// environment even while the storage index mutex is held.
+// Scope the override to this test thread while other tests read the environment.
 struct EventLedgerFixture(Option<PathBuf>);
 
 impl EventLedgerFixture {
@@ -58,20 +49,10 @@ fn event_ledger_fixture_is_nested_and_thread_local() {
 }
 
 fn storage_index_test_guard() -> StorageIndexTestGuard {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
-    let mutex_guard = lock_or_recover(LOCK.get_or_init(|| Mutex::new(())));
-    let directory = std::env::temp_dir().join(format!(
-        "aetower-storage-index-test-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&directory);
-    let previous_directory = replace_storage_index_directory_for_test(Some(directory.clone()));
+    let index = TestIndex::fresh();
     StorageIndexTestGuard {
-        _mutex_guard: mutex_guard,
-        previous_directory,
-        directory,
+        _scope: index.enter(),
+        directory: index.directory.clone(),
     }
 }
 
