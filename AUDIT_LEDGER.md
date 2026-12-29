@@ -20,7 +20,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 ## Wave 3 · Domain correctness and concurrency
 
-- [ ] #1 Implicit state machines and lifecycle flags — red
+- [x] #1 Implicit state machines and lifecycle flags — red · planner reviewed, scoped checks passed
 - [ ] #7 Error swallowing and silent failures — green
 - [ ] #8 Races and concurrency hazards — red
 - [ ] #9 Duplicate business logic and semantic drift — red
@@ -378,3 +378,12 @@ Address storage UI terminal regressions in #1. One scan owner handles start, pol
 
 - `scripts/tests/test_scan_states.py` flagged three hazards in 0.151 s and passed in 0.173 s. Writers stage under a job-local lock. Readers see the previous state during the SQLite attempt without holding the progress lock. A stale write cannot replace a durable terminal row. Failures still allow in-memory completion, leave the last successful timestamp intact and log only the job ID and status.
 - Verified all 42 state/event pairs, the unchanged completion and cancellation assertions, rejected late updates, failed persistence and a deliberately stalled terminal write. Six focused tests passed, including 32 consecutive repeats of the stalled writer case. All 294 Linux MCP tests passed twice. Apple-target type checks and strict Clippy passed with external native link declarations. Reviewed lock order, worker volume release, result handling and the existing status/response schema.
+
+### #1 · B–D · Swift lifecycle
+
+- History gate flagged 22 writes in 0.125 s. A teardown check caught stale scan activity at `AppState.swift:988` in 0.107 s. History now commits ranges with snapshots, owns page and refresh results by request ID and invalidates on clear, hide or stop. Stop resets the scan watchdog and transient job. Two phase tests and three isolated request tests with a substitute bridge passed. Linux typechecked the extracted observable harness but required omitting observation for linking.
+- Both OAuth views failed the gate in 0.202 s. Device, browser, registration and disconnect steps now discard late results and clear expired codes. Five phase tests and four simulated callback cases passed using Swift 6 with fake browser, credential and network dependencies. Local clear precedes remote revocation of the captured token. Failed Keychain operations are reviewed in #7.
+- The scan gate rejected the old poll loop and cancellation path in 0.088 s and a synthetic cancellation regression in 0.077 s. One run owns the poll task and command tickets. Six Swift tests and two controller scenarios with substitute services passed, including cancellation losing to completion. Reviewed immediate terminal replies, poll throttling, stale tickets and exactly one result fetch. Ordered controls preserve the latest requested action.
+- Ten UI gate tests passed together in 0.194 s. All UI files parsed. Diff review preserved public getters, command and status names, and backend error reporting. Native macOS runtime coverage remains pending.
+
+The combined script suite ran 212 tests with two Darwin skips. Local reachability and duplication checks passed.
