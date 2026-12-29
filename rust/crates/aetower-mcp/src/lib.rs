@@ -3135,7 +3135,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeSource;
+    pub(super) struct FakeSource;
 
     impl AetowerMcpDataSource for FakeSource {
         fn latest_snapshot(&self) -> Result<SystemSnapshot, String> {
