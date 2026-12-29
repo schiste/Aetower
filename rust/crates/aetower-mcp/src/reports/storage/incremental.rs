@@ -217,6 +217,7 @@ pub(super) fn measure_dirty_storage_subtrees_once_with_policy(
     policy: StorageIncrementalDrainPolicy,
 ) -> StorageIncrementalMeasurementResult {
     let started_at_millis = storage_now_millis();
+    let dirty_cutoff = storage_index.dirty_revision();
     let dirty_records = storage_index.load_dirty_path_records(roots, policy.dirty_batch_limit);
     let dirty_paths = dirty_records
         .iter()
@@ -331,16 +332,22 @@ pub(super) fn measure_dirty_storage_subtrees_once_with_policy(
     }
     if result.last_error.is_none()
         && !completed_dirty_paths.is_empty()
-        && let Err(error) = storage_index
-            .mark_dirty_paths_clean_checked(&completed_dirty_paths, storage_now_millis())
+        && let Err(error) = storage_index.mark_dirty_paths_clean_checked(
+            &completed_dirty_paths,
+            storage_now_millis(),
+            dirty_cutoff,
+        )
     {
         result.partial = true;
         result.continuation_pending = true;
         result.last_error = Some(format!("mark_incremental_paths_clean:{error}"));
     }
     if !deferred_dirty_paths.is_empty()
-        && let Err(error) = storage_index
-            .mark_dirty_paths_deferred_checked(&deferred_dirty_paths, storage_now_millis())
+        && let Err(error) = storage_index.mark_dirty_paths_deferred_checked(
+            &deferred_dirty_paths,
+            storage_now_millis(),
+            dirty_cutoff,
+        )
     {
         result.partial = true;
         result.continuation_pending = true;

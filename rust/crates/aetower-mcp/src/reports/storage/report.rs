@@ -453,6 +453,7 @@ pub(super) fn build_storage_hygiene_verification_report_with_options(
         &requested_roots,
         now_millis,
     );
+    let dirty_cutoff = storage_index.dirty_revision();
     let persisted_dirty_paths = storage_index.load_dirty_path_strings(&requested_roots, 512);
     if !persisted_dirty_paths.is_empty() {
         let mut merged_dirty_paths = options.dirty_paths.clone();
@@ -609,7 +610,8 @@ pub(super) fn build_storage_hygiene_verification_report_with_options(
     }
     if !scan_partial
         && !scanned_roots.is_empty()
-        && let Err(error) = storage_index.mark_dirty_paths_clean_checked(&scanned_roots, now_millis)
+        && let Err(error) =
+            storage_index.mark_dirty_paths_clean_checked(&scanned_roots, now_millis, dirty_cutoff)
     {
         scan_partial = true;
         storage_index.record_write_error_for_report(&error);
