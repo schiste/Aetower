@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 
 use aetower_model::{FanReading, PowerReading, PowerUnit, TemperatureReading};
 
@@ -23,11 +23,15 @@ const MAX_PLAUSIBLE_FAN_RPM: f32 = 10_000.0;
 struct SmcKeyData {
     key: u32,
     vers: [u8; 6],
+    // IOKit consumes the whole struct as bytes. Make all Darwin ABI padding
+    // explicit so Default initializes it before the kernel copies the request.
+    _version_padding: [u8; 2],
     p_limit_data: [u8; 16],
     key_info: SmcKeyDataKeyInfo,
     result: u8,
     status: u8,
     data8: u8,
+    _data_padding: u8,
     data32: u32,
     bytes: [u8; 32],
 }
@@ -38,12 +42,19 @@ struct SmcKeyDataKeyInfo {
     data_size: u32,
     data_type: u32,
     data_attributes: u8,
+    _attributes_padding: [u8; 3],
+}
+
+impl SmcKeyData {
+    fn complete_reply(&self, size: usize) -> bool {
+        size == std::mem::size_of::<Self>() && self.result == 0
+    }
 }
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOServiceGetMatchingService(masterPort: MachPort, matching: *const c_void) -> u32;
-    fn IOServiceMatching(name: *const u8) -> *const c_void;
+    fn IOServiceMatching(name: *const c_char) -> *const c_void;
     fn IOObjectRelease(object: u32) -> IoReturn;
     fn IOServiceOpen(
         service: u32,
@@ -60,7 +71,7 @@ unsafe extern "C" {
         output: *mut c_void,
         output_size: *mut usize,
     ) -> IoReturn;
-    fn mach_task_self() -> u32;
+    static mach_task_self_: MachPort;
 }
 
 // ---------------------------------------------------------------------------
@@ -73,8 +84,12 @@ struct SmcConnection {
 
 impl SmcConnection {
     fn open() -> Option<Self> {
+        // SAFETY: AppleSMC is a static C string. MatchingService consumes
+        // the matching dictionary. Open borrows the live service and this
+        // task's port, writing to an exclusive connection slot. Release our
+        // service reference on both outcomes and own only a successful port.
         unsafe {
-            let matching = IOServiceMatching(c"AppleSMC".as_ptr().cast());
+            let matching = IOServiceMatching(c"AppleSMC".as_ptr());
             if matching.is_null() {
                 return None;
             }
@@ -83,9 +98,9 @@ impl SmcConnection {
                 return None;
             }
             let mut conn: IoConnect = 0;
-            let result = IOServiceOpen(service, mach_task_self(), 0, &mut conn);
+            let result = IOServiceOpen(service, mach_task_self_, 0, &mut conn);
             IOObjectRelease(service);
-            if result != KERN_SUCCESS {
+            if result != KERN_SUCCESS || conn == 0 {
                 return None;
             }
             Some(Self { conn })
@@ -129,30 +144,30 @@ impl SmcConnection {
     }
 
     #[allow(clippy::field_reassign_with_default)]
-    fn write_key(&self, key: [u8; 4], value: &SmcValue) -> bool {
-        let key_u32 = u32::from_be_bytes(key);
-
-        // Get key info first
+    fn prepare_write(&self, key: [u8; 4], value: &SmcValue) -> Option<SmcKeyData> {
         let mut input = SmcKeyData::default();
-        input.key = key_u32;
+        input.key = u32::from_be_bytes(key);
         input.data8 = SMC_CMD_READ_KEYINFO;
-
         let mut output = SmcKeyData::default();
-        if !self.call_smc(&input, &mut output) {
-            return false;
+        if !self.call_smc(&input, &mut output) || !value.matches_key(&output.key_info) {
+            return None;
         }
-
-        // Write bytes
         input.data8 = SMC_CMD_WRITE_BYTES;
         input.key_info = output.key_info;
         input.bytes[..value.data_size as usize]
             .copy_from_slice(&value.bytes[..value.data_size as usize]);
+        Some(input)
+    }
 
-        output = SmcKeyData::default();
-        self.call_smc(&input, &mut output)
+    fn send_write(&self, prepared: &SmcKeyData) -> bool {
+        self.call_smc(prepared, &mut SmcKeyData::default())
     }
 
     fn call_smc(&self, input: &SmcKeyData, output: &mut SmcKeyData) -> bool {
+        // SAFETY: The live connection uses the fixed AppleSMC selector.
+        // Distinct repr(C) input and output buffers cover the exact sizes
+        // passed in bytes. Output contains only integer fields and arrays,
+        // and the kernel borrows these pointers only for the synchronous call.
         unsafe {
             let mut output_size = std::mem::size_of::<SmcKeyData>();
             let result = IOConnectCallStructMethod(
@@ -163,13 +178,15 @@ impl SmcConnection {
                 output as *mut SmcKeyData as *mut c_void,
                 &mut output_size,
             );
-            result == KERN_SUCCESS
+            result == KERN_SUCCESS && output.complete_reply(output_size)
         }
     }
 }
 
 impl Drop for SmcConnection {
     fn drop(&mut self) {
+        // SAFETY: Only a successful Open constructs this non-Clone owner.
+        // With exclusive access during Drop no request can still use the port.
         unsafe {
             IOServiceClose(self.conn);
         }
@@ -187,33 +204,24 @@ struct SmcValue {
 }
 
 impl SmcValue {
+    fn matches_key(&self, key: &SmcKeyDataKeyInfo) -> bool {
+        (1..=self.bytes.len()).contains(&usize::from(self.data_size))
+            && u32::from(self.data_size) == key.data_size
+            && self.data_type == key.data_type
+    }
+
     fn as_f32(&self) -> Option<f32> {
         let type_bytes = self.data_type.to_be_bytes();
+        let bytes = self.bytes.get(..usize::from(self.data_size))?;
         match &type_bytes {
-            b"fpe2" => Some(fpe2_to_f32([self.bytes[0], self.bytes[1]])),
-            b"sp78" => Some(sp78_to_f32([self.bytes[0], self.bytes[1]])),
-            b"flt " => {
-                if self.data_size >= 4 {
-                    Some(f32::from_le_bytes([
-                        self.bytes[0],
-                        self.bytes[1],
-                        self.bytes[2],
-                        self.bytes[3],
-                    ]))
-                } else {
-                    None
-                }
-            }
-            b"fp2e" => Some(fp2e_to_f32([self.bytes[0], self.bytes[1]])),
-            b"sp96" => Some(sp96_to_f32([self.bytes[0], self.bytes[1]])),
-            b"ui8 " => Some(self.bytes[0] as f32),
-            b"ui16" => Some(u16::from_be_bytes([self.bytes[0], self.bytes[1]]) as f32),
-            b"ui32" => Some(u32::from_be_bytes([
-                self.bytes[0],
-                self.bytes[1],
-                self.bytes[2],
-                self.bytes[3],
-            ]) as f32),
+            b"fpe2" => Some(fpe2_to_f32(*bytes.first_chunk()?)),
+            b"sp78" => Some(sp78_to_f32(*bytes.first_chunk()?)),
+            b"flt " => Some(f32::from_le_bytes(*bytes.first_chunk()?)),
+            b"fp2e" => Some(fp2e_to_f32(*bytes.first_chunk()?)),
+            b"sp96" => Some(sp96_to_f32(*bytes.first_chunk()?)),
+            b"ui8 " => Some(*bytes.first()? as f32),
+            b"ui16" => Some(u16::from_be_bytes(*bytes.first_chunk()?) as f32),
+            b"ui32" => Some(u32::from_be_bytes(*bytes.first_chunk()?) as f32),
             _ => None,
         }
     }
@@ -256,6 +264,21 @@ fn sp96_to_f32(bytes: [u8; 2]) -> f32 {
 // ---------------------------------------------------------------------------
 // SMC Key constants
 // ---------------------------------------------------------------------------
+
+fn validate_fan_id(fan_id: u8) -> Result<(), String> {
+    // The F<n>xx key format has exactly one ASCII digit.
+    if fan_id > 9 {
+        return Err("invalid fan id".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_fan_rpm(rpm: f32) -> Result<(), String> {
+    if !(0.0..=MAX_PLAUSIBLE_FAN_RPM).contains(&rpm) {
+        return Err("invalid fan RPM".to_owned());
+    }
+    Ok(())
+}
 
 fn fan_key(fan_id: u8, suffix: &[u8; 2]) -> [u8; 4] {
     [b'F', b'0' + fan_id, suffix[0], suffix[1]]
@@ -344,6 +367,8 @@ pub fn sample_sensors() -> Option<SensorSample> {
 ///   mode at the previous `Mn`. This is the worst case and the only path
 ///   where the user needs to take manual action.
 pub fn set_fan_min_rpm(fan_id: u8, rpm: f32) -> Result<(), String> {
+    validate_fan_id(fan_id)?;
+    validate_fan_rpm(rpm)?;
     let smc = SmcConnection::open().ok_or("failed to open SMC")?;
 
     // Set fan mode to forced (1)
@@ -357,9 +382,9 @@ pub fn set_fan_min_rpm(fan_id: u8, rpm: f32) -> Result<(), String> {
             b
         },
     };
-    if !smc.write_key(mode_key, &mode_val) {
-        return Err("failed to set fan mode".to_owned());
-    }
+    let mode = smc
+        .prepare_write(mode_key, &mode_val)
+        .ok_or("failed to set fan mode")?;
 
     // Set minimum RPM
     let min_key = fan_key(fan_id, b"Mn");
@@ -374,15 +399,26 @@ pub fn set_fan_min_rpm(fan_id: u8, rpm: f32) -> Result<(), String> {
             b
         },
     };
-    if !smc.write_key(min_key, &rpm_val) {
-        // Rollback: return the fan to automatic mode so it isn't left
-        // pinned to whatever `Mn` was before this call (possibly zero).
-        let auto_mode_val = SmcValue {
-            data_type: u32::from_be_bytes(*b"ui8 "),
-            data_size: 1,
-            bytes: [0u8; 32], // byte 0 is already 0 which means automatic
-        };
-        if smc.write_key(mode_key, &auto_mode_val) {
+    // Resolve the target and rollback metadata before enabling forced
+    // mode. A failed minimum lookup must leave the hardware unchanged.
+    let minimum = smc
+        .prepare_write(min_key, &rpm_val)
+        .ok_or("failed to prepare fan RPM")?;
+    apply_fan_settings(mode, minimum, |command| smc.send_write(command))
+}
+
+fn apply_fan_settings(
+    mode: SmcKeyData,
+    minimum: SmcKeyData,
+    mut send_write: impl FnMut(&SmcKeyData) -> bool,
+) -> Result<(), String> {
+    let mut automatic = mode.clone();
+    automatic.bytes[0] = 0;
+    if !send_write(&mode) {
+        return Err("failed to set fan mode".to_owned());
+    }
+    if !send_write(&minimum) {
+        if send_write(&automatic) {
             return Err("failed to set fan RPM; fan restored to automatic mode".to_owned());
         }
         return Err(
@@ -396,6 +432,7 @@ pub fn set_fan_min_rpm(fan_id: u8, rpm: f32) -> Result<(), String> {
 }
 
 pub fn reset_fan_auto(fan_id: u8) -> Result<(), String> {
+    validate_fan_id(fan_id)?;
     let smc = SmcConnection::open().ok_or("failed to open SMC")?;
 
     let mode_key = fan_key(fan_id, b"Md");
@@ -404,7 +441,10 @@ pub fn reset_fan_auto(fan_id: u8) -> Result<(), String> {
         data_size: 1,
         bytes: [0u8; 32], // mode 0 = auto
     };
-    if !smc.write_key(mode_key, &mode_val) {
+    let automatic = smc
+        .prepare_write(mode_key, &mode_val)
+        .ok_or("failed to reset fan mode")?;
+    if !smc.send_write(&automatic) {
         return Err("failed to reset fan mode".to_owned());
     }
 
@@ -530,6 +570,90 @@ fn plausible_power_reading(value: f32, unit: &PowerUnit) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fan_inputs_fit_the_key_and_wire_value() {
+        for id in [0, 9] {
+            assert!(validate_fan_id(id).is_ok());
+        }
+        for id in [10, 255] {
+            assert!(validate_fan_id(id).is_err());
+        }
+        for rpm in [0.0, MAX_PLAUSIBLE_FAN_RPM] {
+            assert!(validate_fan_rpm(rpm).is_ok());
+        }
+        for rpm in [-1.0, 10_001.0, f32::NAN, f32::INFINITY] {
+            assert!(validate_fan_rpm(rpm).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_fan_minimum_restores_automatic_or_reports_failure() {
+        for rollback_succeeds in [true, false] {
+            let mode = SmcKeyData {
+                key: 1,
+                bytes: [1; 32],
+                ..Default::default()
+            };
+            let minimum = SmcKeyData {
+                key: 2,
+                ..Default::default()
+            };
+            let mut attempts = Vec::new();
+            let result = apply_fan_settings(mode, minimum, |command| {
+                attempts.push((command.key, command.bytes[0]));
+                command.key == 1 && (command.bytes[0] == 1 || rollback_succeeds)
+            });
+            assert_eq!(attempts, [(1, 1), (2, 0), (1, 0)]);
+            let expected = if rollback_succeeds {
+                "restored"
+            } else {
+                "rollback failed"
+            };
+            assert!(result.is_err_and(|message| message.contains(expected)));
+        }
+    }
+
+    #[test]
+    fn smc_wire_layout_and_reply_validation() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<SmcKeyData>(), 80);
+        assert_eq!(offset_of!(SmcKeyData, p_limit_data), 12);
+        assert_eq!(offset_of!(SmcKeyData, key_info), 28);
+        assert_eq!(offset_of!(SmcKeyData, result), 40);
+        assert_eq!(offset_of!(SmcKeyData, data32), 44);
+        assert_eq!(offset_of!(SmcKeyData, bytes), 48);
+        let mut reply = SmcKeyData::default();
+        assert!(reply.complete_reply(80));
+        assert!(!reply.complete_reply(79));
+        assert!(!reply.complete_reply(81));
+        reply.result = 1;
+        assert!(!reply.complete_reply(80));
+    }
+
+    #[test]
+    fn smc_values_respect_declared_size_and_key_encoding() {
+        let key = SmcKeyDataKeyInfo {
+            data_size: 2,
+            data_type: u32::from_be_bytes(*b"fpe2"),
+            ..Default::default()
+        };
+        let mut value = SmcValue {
+            data_type: key.data_type,
+            data_size: 2,
+            bytes: [0; 32],
+        };
+        assert!(value.matches_key(&key));
+        for size in [0, 1, 33] {
+            value.data_size = size;
+            assert!(!value.matches_key(&key));
+            assert_eq!(value.as_f32(), None);
+        }
+        value.data_size = 2;
+        value.data_type = u32::from_be_bytes(*b"ui32");
+        assert!(!value.matches_key(&key));
+        assert_eq!(value.as_f32(), None);
+    }
 
     #[test]
     fn fpe2_conversion() {
