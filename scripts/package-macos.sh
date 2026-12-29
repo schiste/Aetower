@@ -44,6 +44,7 @@ if [ -f "$ENV_FILE" ]; then
     fi
 fi
 
+python3 "$ROOT/scripts/check-release-config.py" app
 . "$ROOT/scripts/build-settings.sh"
 APP_NAME="Aetower.app"
 APP_DIR="$ROOT/dist/$APP_NAME"
