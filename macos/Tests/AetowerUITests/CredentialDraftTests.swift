@@ -5,7 +5,9 @@ final class CredentialDraftTests: XCTestCase {
     private func store(_ secrets: InMemoryProviderSecretStore) -> ProviderCredentialStore {
         let name = "CredentialDraftTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        addTeardownBlock { [name] in
+            UserDefaults.standard.removePersistentDomain(forName: name)
+        }
         return ProviderCredentialStore(defaults: defaults, secrets: secrets)
     }
 
