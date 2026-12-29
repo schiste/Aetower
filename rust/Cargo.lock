@@ -199,6 +199,7 @@ name = "aetower-reputation"
 version = "0.1.0"
 dependencies = [
  "aetower-model",
+ "libc",
  "serde_json",
  "sha2",
  "ureq",
