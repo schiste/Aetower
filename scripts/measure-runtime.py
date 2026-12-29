@@ -11,6 +11,9 @@ import statistics
 import time
 
 
+CPU_TIME_UNIT = "nanoseconds (converted from Mach ticks)"
+
+
 class RusageInfo(ctypes.Structure):
     # RUSAGE_INFO_V0 from the macOS SDK's sys/resource.h.
     _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
@@ -75,6 +78,50 @@ def summarize(samples):
     return result
 
 
+def quantity(value):
+    return ((type(value) is int and 0 <= value < 2**64)
+            or (type(value) is float and math.isfinite(value) and value >= 0))
+
+
+def parse_report(text, expected_pid):
+    """Return only verified measurements belonging to the requested process."""
+    data = json.loads(text)
+    if not isinstance(data, dict) or type(data.get("pid")) is not int or data["pid"] != expected_pid:
+        raise ValueError("Sampler report does not match the owned process")
+    if data.get("cpu_time_unit") != CPU_TIME_UNIT:
+        raise ValueError("Unknown sampler CPU units")
+    summary = {"pid": expected_pid, "cpu_time_unit": CPU_TIME_UNIT}
+    for key in ("host_load_start", "host_load_end"):
+        load = data.get(key)
+        if not isinstance(load, list) or len(load) != 3 or not all(map(quantity, load)):
+            raise ValueError(f"Invalid sampler field: {key}")
+        summary[key] = load
+
+    samples = data.get("measurements")
+    if (not isinstance(samples, list) or len(samples) < 2
+            or type(data.get("samples")) is not int or data["samples"] != len(samples)):
+        raise ValueError("Invalid sampler measurement count")
+    counters = ("proc_start_abstime", "user_time", "system_time", "pkg_idle_wakeups",
+                "interrupt_wakeups", "resident_size", "phys_footprint")
+    previous = -1
+    for sample in samples:
+        if not isinstance(sample, dict) or not quantity(sample.get("elapsed_seconds")):
+            raise ValueError("Invalid sampler measurement")
+        if sample["elapsed_seconds"] <= previous:
+            raise ValueError("Sampler time must increase")
+        previous = sample["elapsed_seconds"]
+        if any(type(sample.get(k)) is not int or not quantity(sample[k]) for k in counters):
+            raise ValueError("Invalid sampler counters")
+
+    # The producer and consumer share the same arithmetic and PID reuse check.
+    # Unknown metadata must never overwrite window identity or completion status.
+    for key, value in summarize(samples).items():
+        if not quantity(data.get(key)) or data[key] != value:
+            raise ValueError(f"Inconsistent sampler field: {key}")
+        summary[key] = value
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pid", type=int, required=True)
@@ -97,7 +144,7 @@ def main():
             break
         time.sleep(min(args.interval, args.duration - elapsed))
     report = {
-        "pid": args.pid, "cpu_time_unit": "nanoseconds (converted from Mach ticks)",
+        "pid": args.pid, "cpu_time_unit": CPU_TIME_UNIT,
         "host_load_start": load_started, "host_load_end": os.getloadavg(),
         **summarize(samples), "measurements": samples,
     }

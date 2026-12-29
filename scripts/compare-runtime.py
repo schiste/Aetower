@@ -7,10 +7,15 @@ import math
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import subprocess
 import sys
 import time
+
+
+SAMPLER = Path(__file__).with_name("measure-runtime.py")
+parse_report = runpy.run_path(str(SAMPLER))["parse_report"]
 
 
 def save_json(path, value):
@@ -89,12 +94,11 @@ def run_window(identity, label, output, args, report):
             sampler_output = output / f"{label}-usage.json"
             with (output / f"{label}-sampler.log").open("w") as sampler_log:
                 subprocess.run([
-                    sys.executable, str(Path(__file__).with_name("measure-runtime.py")),
+                    sys.executable, str(SAMPLER),
                     "--pid", str(process.pid), "--duration", str(args.duration),
                     "--interval", str(args.interval), "--output", str(sampler_output),
                 ], stdout=sampler_log, stderr=subprocess.STDOUT, check=True, timeout=args.duration + 30)
-            usage = json.loads(sampler_output.read_text())
-            window.update({key: value for key, value in usage.items() if key != "measurements"})
+            window.update(parse_report(sampler_output.read_text(), process.pid))
             window["host_processes_end"] = process_count()
             # This inspection happens AFTER the measured interval. Confirm that
             # dyld loaded the expected Rust image, rather than a build-tree copy.
