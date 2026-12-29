@@ -533,7 +533,7 @@ public struct SettingsView: View {
     }
 
     private var virusTotalKeyConfigured: Bool {
-        KeychainHelper.exists(account: KeychainHelper.binaryReputationAccount)
+        ProviderCredentialStore().binaryReputationKey?.isEmpty == false
     }
 
     private var providerCredentialSnapshots: [ProviderCredentialSnapshot] {
@@ -2197,8 +2197,8 @@ public struct SettingsView: View {
         normalizedDraft.apply(to: settings)
         // Persist the VirusTotal key to the Keychain before applying — an empty
         // draft clears it. applyIntegrationSettings reads it back from there.
-        KeychainHelper.store(normalizedDraft.virusTotalKey, account: KeychainHelper.binaryReputationAccount)
         let credentialStore = ProviderCredentialStore()
+        credentialStore.storeBinaryReputationKey(normalizedDraft.virusTotalKey)
         credentialStore.storeManualToken(normalizedDraft.githubToken, for: .github)
         credentialStore.storeManualToken(normalizedDraft.cloudflareToken, for: .cloudflare)
         state.applyIntegrationSettings(settings)
@@ -2262,7 +2262,7 @@ public struct SettingsView: View {
         guard !hasLoadedIntegrationDraft else { return }
         integrationDraft = SettingsIntegrationDraft(
             settings: settings,
-            virusTotalKey: KeychainHelper.retrieve(account: KeychainHelper.binaryReputationAccount) ?? "",
+            virusTotalKey: ProviderCredentialStore().binaryReputationKey ?? "",
             githubOAuthClientID: settings.githubOAuthClientID,
             githubOAuthScopes: settings.githubOAuthScopes,
             cloudflareOAuthAccountID: settings.cloudflareOAuthAccountID,
@@ -2660,7 +2660,7 @@ private struct SettingsIntegrationSnapshot: Equatable {
             settings.cloudflareOAuthRedirectURI
         )
         let key = virusTotalKeyDraft
-            ?? KeychainHelper.retrieve(account: KeychainHelper.binaryReputationAccount)
+            ?? ProviderCredentialStore().binaryReputationKey
             ?? ""
         virusTotalKeySignature = Self.redactedKeySignature(key)
         let githubToken = ProviderCredentialStore().manualToken(for: .github) ?? ""

@@ -185,6 +185,16 @@ public struct ProviderCredentialStore {
         self.secrets = secrets
     }
 
+    // This key is independent of repository provider metadata and OAuth state.
+    var binaryReputationKey: String? {
+        secrets.retrieve(account: KeychainHelper.binaryReputationAccount)
+    }
+
+    @discardableResult
+    func storeBinaryReputationKey(_ key: String) -> Bool {
+        secrets.store(key, account: KeychainHelper.binaryReputationAccount)
+    }
+
     public func credentialSource(for provider: ProjectProvider) -> ProviderCredentialSource {
         let metadata = metadata(for: provider)
         if metadata.source == .none, manualToken(for: provider) != nil {
