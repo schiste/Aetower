@@ -8,6 +8,7 @@ def issues(root):
     workspace = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]
     shared = workspace["dependencies"]
     limits = {
+        "sysinfo": {"system", "network", "user"},
         "time": {"parsing", "macros"},
         "image": {"jpeg", "png"},
         "uniffi": set(),
@@ -20,13 +21,18 @@ def issues(root):
         for table in (package, *package.get("target", {}).values()):
             for name, spec in table.get("dependencies", {}).items():
                 local = spec if isinstance(spec, dict) else {}
-                name = local.get("package", name)
+                inherited = shared.get(name, {}) if local.get("workspace") else {}
+                base = inherited if isinstance(inherited, dict) else {}
+                name = local.get("package", base.get("package", name))
                 if name in {"tempfile", "criterion", "uniffi_bindgen", "uniffi-bindgen-swift"}:
                     yield f"{manifest}: move {name} out of runtime dependencies"
                 if name not in limits:
                     continue
-                base = shared[name] if local.get("workspace") else {}
-                if name in {"image", "uniffi"} and local.get("default-features", base.get("default-features", True)):
+                # A member cannot opt out of defaults enabled by the workspace.
+                defaults = base.get("default-features", True) if local.get("workspace") else False
+                if name in {"image", "sysinfo", "uniffi"} and (
+                    defaults or local.get("default-features", not local.get("workspace"))
+                ):
                     yield f"{manifest}: disable default {name} features"
                 enabled = set(base.get("features", [])) | set(local.get("features", []))
                 for feature in sorted(enabled - limits[name]):
