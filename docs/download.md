@@ -21,7 +21,7 @@ Expected public artifact:
 ## Requirements
 
 - macOS 15 or newer
-- Apple Silicon or Intel Mac supported by Swift Package Manager builds
+- A Mac with Apple silicon (arm64)
 - Local user account access
 - Optional: Chau7, Docker, Chromium-compatible debug endpoint, or local AI
   clients for integrations
