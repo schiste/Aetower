@@ -257,8 +257,12 @@ private final class RepositoryGitHubProviderMainActorPublisher: @unchecked Senda
     }
 
     @MainActor
-    func finishWorkflowRerun(repoRoot: String, error: String?) {
-        state?.applyWorkflowRerunResult(repoRoot: repoRoot, error: error)
+    func finishWorkflowRerun(
+        mutation: ProviderRequestOwnership.Mutation,
+        repoRoot: String,
+        error: String?
+    ) {
+        state?.applyWorkflowRerunResult(mutation: mutation, repoRoot: repoRoot, error: error)
     }
 }
 
@@ -285,8 +289,13 @@ private final class RepositoryCloudflareProviderMainActorPublisher: @unchecked S
     }
 
     @MainActor
-    func finishRedeploy(repoRoot: String, link: RepositoryProjectLinkModel, error: String?) {
-        state?.applyCloudflareRedeployResult(repoRoot: repoRoot, link: link, error: error)
+    func finishRedeploy(
+        mutation: ProviderRequestOwnership.Mutation,
+        repoRoot: String,
+        link: RepositoryProjectLinkModel,
+        error: String?
+    ) {
+        state?.applyCloudflareRedeployResult(mutation: mutation, repoRoot: repoRoot, link: link, error: error)
     }
 }
 
@@ -643,13 +652,11 @@ public final class AppState {
     @ObservationIgnored
     private var repositoryGitHubProviderTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored
-    private var repositoryGitHubProviderRunIDs: [String: String] = [:]
+    private let providerRequests = ProviderRequestOwnership()
     @ObservationIgnored
     var repositoryCloudflareProviderClient = RepositoryCloudflareProviderClient.live
     @ObservationIgnored
     private var repositoryCloudflareProviderTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored
-    private var repositoryCloudflareProviderRunIDs: [String: String] = [:]
     @ObservationIgnored
     private let storageRootChangeMonitor = StorageRootChangeMonitor()
     @ObservationIgnored
@@ -978,12 +985,16 @@ public final class AppState {
         storageHygieneIsVerifyingCache = false
         storageScheduledScanTask?.cancel()
         storageScheduledScanTask = nil
-        repositoryScorecardTasks.values.forEach { $0.cancel() }
-        repositoryScorecardTasks.removeAll()
+        // Retire publishers before cancellation. A reply can already be queued on the main actor.
+        providerRequests.stop()
         repositoryScorecardRunIDs.removeAll()
         repositoryScorecardLoadingRoots.removeAll()
-        // Provider and detail fetches outlived teardown before: cancel them all
-        // so no network work leaks past stop().
+        repositoryDetailRunIDs.removeAll()
+        repositoryDetailLoadingRoots.removeAll()
+        repositoryProjectGitHubLoadingRoots.removeAll()
+        repositoryProjectCloudflareLoadingKeys.removeAll()
+        repositoryScorecardTasks.values.forEach { $0.cancel() }
+        repositoryScorecardTasks.removeAll()
         repositoryDetailTasks.values.forEach { $0.cancel() }
         repositoryDetailTasks.removeAll()
         repositoryGitHubProviderTasks.values.forEach { $0.cancel() }
@@ -3700,14 +3711,29 @@ public final class AppState {
         runStorageHygieneScan(mode: "fast_changed_only")
     }
 
+    private func invalidateProviderRequests() {
+        for request in providerRequests.invalidateObsolete(in: repositoryProjects) {
+            switch request {
+            case let .github(key):
+                repositoryProjectGitHubLoadingRoots.remove(key)
+                repositoryGitHubProviderTasks.removeValue(forKey: key)?.cancel()
+            case let .cloudflare(key):
+                repositoryProjectCloudflareLoadingKeys.remove(key)
+                repositoryCloudflareProviderTasks.removeValue(forKey: key)?.cancel()
+            }
+        }
+    }
+
     func upsertRepositoryProject(_ project: RepositoryProjectModel) {
         repositoryProjects = RepositoryProjectStore.upsert(project, into: repositoryProjects)
+        invalidateProviderRequests()
         repositorySummaryInputsGeneration += 1
         persistRepositoryProjects()
     }
 
     func removeRepositoryProject(id: String) {
         repositoryProjects = RepositoryProjectStore.remove(id: id, from: repositoryProjects)
+        invalidateProviderRequests()
         repositorySummaryInputsGeneration += 1
         persistRepositoryProjects()
     }
@@ -3963,16 +3989,24 @@ public final class AppState {
             repositoryProjectGitHubErrorsByRoot[key] = "Link a GitHub repository before re-running a workflow."
             return
         }
+        guard let mutation = providerRequests.reserve(
+            project: project, link: link, actionID: String(runId)
+        ) else { return }
         let client = repositoryGitHubProviderClient
         let token = ProviderCredentialStore().resolvedAccessToken(for: .github)
         let publisher = RepositoryGitHubProviderMainActorPublisher(self)
         Task.detached(priority: .userInitiated) { [client, publisher] in
             let error = await client.rerunWorkflow(owner: owner, repo: repo, runId: runId, token: token)
-            await publisher.finishWorkflowRerun(repoRoot: key, error: error)
+            await publisher.finishWorkflowRerun(mutation: mutation, repoRoot: key, error: error)
         }
     }
 
-    fileprivate func applyWorkflowRerunResult(repoRoot: String, error: String?) {
+    fileprivate func applyWorkflowRerunResult(
+        mutation: ProviderRequestOwnership.Mutation,
+        repoRoot: String,
+        error: String?
+    ) {
+        guard providerRequests.finish(mutation, current: repositoryProject(forRepoRoot: repoRoot)) else { return }
         if let error {
             repositoryProjectGitHubErrorsByRoot[repoRoot] = error
             recordLocalDiagnosticsEvent(
@@ -4019,7 +4053,9 @@ public final class AppState {
         }
 
         repositoryGitHubProviderTasks[key]?.cancel()
-        let runID = beginRepositoryGitHubProviderRun(key: key)
+        let runID = providerRequests.beginRead(.github(key), project: project, link: link)
+        repositoryProjectGitHubLoadingRoots.insert(key)
+        repositoryProjectGitHubErrorsByRoot[key] = nil
         let client = repositoryGitHubProviderClient
         let publisher = RepositoryGitHubProviderMainActorPublisher(self)
         let token = ProviderCredentialStore().resolvedAccessToken(for: .github)
@@ -4039,30 +4075,16 @@ public final class AppState {
         }
     }
 
-    @discardableResult
-    private func beginRepositoryGitHubProviderRun(key: String) -> String {
-        let runID = UUID().uuidString
-        repositoryGitHubProviderRunIDs[key] = runID
-        repositoryProjectGitHubLoadingRoots.insert(key)
-        repositoryProjectGitHubErrorsByRoot[key] = nil
-        return runID
-    }
-
     func publishRepositoryGitHubProviderStatus(
         key: String,
         runID: String,
         status: RepositoryGitHubProviderStatusModel
     ) {
-        guard repositoryGitHubProviderRunIDs[key] == runID else { return }
-        repositoryGitHubProviderRunIDs[key] = nil
+        guard let ticket = providerRequests.takeRead(.github(key), id: runID) else { return }
         repositoryGitHubProviderTasks[key] = nil
         repositoryProjectGitHubLoadingRoots.remove(key)
+        guard var project = repositoryProject(forRepoRoot: key), ticket.matches(project) else { return }
         repositoryProjectGitHubErrorsByRoot[key] = nil
-
-        guard var project = repositoryProject(forRepoRoot: key) else {
-            repositoryProjectGitHubErrorsByRoot[key] = "Project was removed before GitHub status finished."
-            return
-        }
         project.githubStatus = status
         repositoryProjects = RepositoryProjectStore.upsert(project, into: repositoryProjects)
         repositorySummaryInputsGeneration += 1
@@ -4086,7 +4108,8 @@ public final class AppState {
     ) {
         let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         let loadingKey = repositoryCloudflareProviderKey(repoRoot: key, link: link)
-        guard link.kind == .pages,
+        guard let project = repositoryProject(forRepoRoot: key),
+              project.containsCloudflareLink(link), link.kind == .pages,
               let accountID = link.accountId, !accountID.isEmpty,
               let projectName = link.projectName, !projectName.isEmpty
         else {
@@ -4094,6 +4117,9 @@ public final class AppState {
                 "Only linked Cloudflare Pages projects can be redeployed here."
             return
         }
+        guard let mutation = providerRequests.reserve(
+            project: project, link: link, actionID: deploymentId
+        ) else { return }
         let client = repositoryCloudflareProviderClient
         let token = ProviderCredentialStore().resolvedAccessToken(for: .cloudflare)
         let publisher = RepositoryCloudflareProviderMainActorPublisher(self)
@@ -4104,15 +4130,17 @@ public final class AppState {
                 deploymentId: deploymentId,
                 token: token
             )
-            await publisher.finishRedeploy(repoRoot: key, link: link, error: error)
+            await publisher.finishRedeploy(mutation: mutation, repoRoot: key, link: link, error: error)
         }
     }
 
     fileprivate func applyCloudflareRedeployResult(
+        mutation: ProviderRequestOwnership.Mutation,
         repoRoot: String,
         link: RepositoryProjectLinkModel,
         error: String?
     ) {
+        guard providerRequests.finish(mutation, current: repositoryProject(forRepoRoot: repoRoot)) else { return }
         let loadingKey = repositoryCloudflareProviderKey(repoRoot: repoRoot, link: link)
         if let error {
             repositoryProjectCloudflareErrorsByKey[loadingKey] = error
@@ -4163,7 +4191,9 @@ public final class AppState {
         }
 
         repositoryCloudflareProviderTasks[loadingKey]?.cancel()
-        let runID = beginRepositoryCloudflareProviderRun(loadingKey: loadingKey)
+        let runID = providerRequests.beginRead(.cloudflare(loadingKey), project: project, link: link)
+        repositoryProjectCloudflareLoadingKeys.insert(loadingKey)
+        repositoryProjectCloudflareErrorsByKey[loadingKey] = nil
         let client = repositoryCloudflareProviderClient
         let publisher = RepositoryCloudflareProviderMainActorPublisher(self)
         let token = ProviderCredentialStore().resolvedAccessToken(for: .cloudflare)
@@ -4186,32 +4216,18 @@ public final class AppState {
         }
     }
 
-    @discardableResult
-    private func beginRepositoryCloudflareProviderRun(loadingKey: String) -> String {
-        let runID = UUID().uuidString
-        repositoryCloudflareProviderRunIDs[loadingKey] = runID
-        repositoryProjectCloudflareLoadingKeys.insert(loadingKey)
-        repositoryProjectCloudflareErrorsByKey[loadingKey] = nil
-        return runID
-    }
-
     func publishRepositoryCloudflareProviderStatus(
         key: String,
         linkKey: String,
         runID: String,
         status: RepositoryCloudflareProviderStatusModel
     ) {
-        guard repositoryCloudflareProviderRunIDs[linkKey] == runID else { return }
-        repositoryCloudflareProviderRunIDs[linkKey] = nil
+        guard let ticket = providerRequests.takeRead(.cloudflare(linkKey), id: runID) else { return }
         repositoryCloudflareProviderTasks[linkKey] = nil
         repositoryProjectCloudflareLoadingKeys.remove(linkKey)
+        guard var project = repositoryProject(forRepoRoot: key), ticket.matches(project),
+              status.linkIdentityKey == ticket.link.identityKey else { return }
         repositoryProjectCloudflareErrorsByKey[linkKey] = nil
-
-        guard var project = repositoryProject(forRepoRoot: key) else {
-            repositoryProjectCloudflareErrorsByKey[linkKey] =
-                "Project was removed before Cloudflare status finished."
-            return
-        }
         var statuses = project.cloudflareStatuses ?? []
         statuses.removeAll { $0.linkIdentityKey == status.linkIdentityKey }
         statuses.append(status)
@@ -4274,6 +4290,7 @@ public final class AppState {
     ) {
         // Stale run guard: a newer request for the same root supersedes this one.
         guard repositoryDetailRunIDs[key] == runID else { return }
+        repositoryDetailRunIDs[key] = nil
         repositoryDetailLoadingRoots.remove(key)
         repositoryDetailTasks[key] = nil
         if let detail {

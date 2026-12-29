@@ -22,7 +22,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 - [x] #1 Implicit state machines and lifecycle flags — red · planner reviewed, scoped checks passed
 - [x] #7 Error swallowing and silent failures — green · scoped checks passed
-- [ ] #8 Races and concurrency hazards — red
+- [x] #8 Races and concurrency hazards — red · planner reviewed, scoped checks passed
 - [ ] #9 Duplicate business logic and semantic drift — red
 
 ## Wave 4 · Latency, CPU and memory
@@ -469,3 +469,13 @@ For B3 add internal, backward-compatible revision fields on dirty and gap rows, 
 ### #8 · B–D · Measurement worker leases
 
 The five checks in `test_measurement_leases.py` found four hazards in 0.111 s and passed in 0.084 s. Claim reserves the SQLite writer before selection. Both settlement paths require the current unexpired attempt. Incremental completion rechecks work under its writer lock and settles once. Ten concurrent connections produced one winner in ten repeated trials. Seven focused tests cover expiry, reclaim, early retry, both stale outcomes, late events and absence of resurrection. Reviewed affected-row checks and lock lifetimes. All 300 MCP tests passed before consolidating the four repeated SQL counters identified by jscpd. All three job tests passed again after consolidation. No new public fields.
+
+### #8 · B–D · Queue revisions and native ownership
+
+- The three unguarded SQL writes and missing capture failed `test_dirty_revision.py` in 0.108 s. Green in 0.078 s. SQLite triggers assign revisions within the event transaction on new and updated dirty and gap rows, including writes through a second connection. The cutoff is captured before reading the work list, so an intervening compaction can leave extra work for a later pass. A missing counter cannot authorize cleanup. Verified upgrade from populated tables, re-open, rollback, equal-time replacement, late child with an earlier timestamp, unresolved gap and Unicode subtree matching. Existing column names and the schema version stay unchanged. Older clients receive the triggers but their own cleanup logic lacks the cutoff.
+- The storage UI gate rejected both stale commits and unguarded startup in 0.101 s. Six combined checks passed in 0.083 s. Twelve portable Swift cases and 30 rounds of the ten scan tests passed. Removing either the coalesced-job check or cancelled-writer guard broke its fixture. Actors serialize writes within this process. This does not make two files crash-atomic.
+- Cross-window credential checks failed in 0.133 s then passed in 0.082 s. Eight portable tests included ten competing commits. Both views observe the initial and later revisions in one SwiftUI modifier after clone review. Draft checks failed in 0.101 s then passed in 0.125 s. Thirty-six portable checks covered independent edits, unchanged OAuth, stale edits, ten competing drafts, reset and recovery from partial writes. Platform services were simulated.
+- `test_provider_ownership.py` rejected six hazards in 0.090 s and passed in 0.276 s. Twelve portable cases covered reverse completion, stop, relink, changed credentials and ten requests per provider. The POST reservation lives within the production AppState until the transport returns. No cross-process or remote guarantee. Recheck persisted provider data on account changes in #15.
+- Thirty targeted gate cases ran together in 0.279 s and the script suite ran 249 with two Darwin skips. Swift UI and test sources parsed. Apple-target strict Clippy and reachability passed. Clone review consolidated SQL settlement and the shared credential observation path. Rust fingerprints 263 → 262, Swift 53 → 53.
+
+Final combined Rust verification passed 302 of 302 MCP tests. Thirteen Swift provider cases with real client code and mock transports produced exactly one POST per provider from ten duplicate clicks, ignored a stale 403 and surfaced a current 403. No real credentials or remote mutations were used.
