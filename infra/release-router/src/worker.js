@@ -18,6 +18,10 @@
 // correct (rangeless) proxy. 206/304 behavior is only observable on the
 // aetower.dev routes.
 const ORIGIN = "https://aetower-releases.pages.dev";
+const PUBLIC_HEADERS = [
+  "accept", "accept-encoding", "accept-language", "cache-control", "origin", "pragma",
+  "if-match", "if-unmodified-since", "if-range", "user-agent",
+];
 
 export default {
   async fetch(request, _env, ctx) {
@@ -32,12 +36,13 @@ export default {
       }
     }
 
-    // Fetch the FULL object: strip Range/conditional headers so a complete
-    // 200 body is available to store; the cache serves the 206/304 variants.
-    const originHeaders = new Headers(request.headers);
-    originHeaders.delete("range");
-    originHeaders.delete("if-none-match");
-    originHeaders.delete("if-modified-since");
+    // Public files need no visitor credentials at the separate Pages origin.
+    // Leave Range, If-None-Match and If-Modified-Since to cache.match.
+    const originHeaders = new Headers();
+    for (const name of PUBLIC_HEADERS) {
+      const value = request.headers.get(name);
+      if (value !== null) originHeaders.set(name, value);
+    }
 
     let response;
     try {
