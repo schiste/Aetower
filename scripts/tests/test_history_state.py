@@ -1,4 +1,4 @@
-"""Check AppState request ownership and teardown."""
+"""Check AppState request ownership, teardown and local reset results."""
 from pathlib import Path
 import re
 import unittest
@@ -6,6 +6,10 @@ import unittest
 
 UI = Path(__file__).resolve().parents[2] / "macos/Sources/AetowerUI"
 BYPASS = re.compile(r"\bhistory(?:IsLoading(?:More)?|LoadStatus|LoadError)\s*=(?!=)")
+IGNORED = re.compile(
+    r"(?m)^[ \t]*(?:_\s*=\s*)?[\w.()]+[.](?:storeBinaryReputationKey|storeManualToken|"
+    r"resetToDefaults|clearHistory|clearDiagnostics|resetAll)\s*\("
+)
 
 
 class HistoryStateTests(unittest.TestCase):
@@ -17,7 +21,8 @@ class HistoryStateTests(unittest.TestCase):
             body = source.split(f"func {method}(", 1)[1].split("\n    }", 1)[0]
             callback = body.split("await MainActor.run {", 1)[1]
             self.assertRegex(callback, r"^\s*guard let self,\s*!Task\.isCancelled,\s*self\.historyLoadPhase\.owns\(")
-        clear = source.split("func clearHistory()", 1)[1].split("\n    }", 1)[0]
+        self.assertTrue("func clearHistoryChecked()" in source, "report history reset failures")
+        clear = source.split("func clearHistoryChecked()", 1)[1].split("\n    }", 1)[0]
         self.assertLess(clear.index("bridge.clearHistory()"), clear.index("cancelHistoryRequests()"))
         self.assertLess(clear.index("cancelHistoryRequests()"), clear.index("historySnapshots = []"))
 
@@ -30,3 +35,27 @@ class HistoryStateTests(unittest.TestCase):
         stop = (UI / "AppState.swift").read_text().split("storageScanController.stop()", 1)[1].split("\n    }", 1)[0]
         self.assertIn("storageHygieneIsLoading = false", stop)
         self.assertIn("storageScanJob = nil", stop)
+
+
+class SettingsResetTests(unittest.TestCase):
+    def test_apply_and_reset_handle_failures(self):
+        source = (UI / "SettingsView.swift").read_text()
+        lines = [
+            1 + source.count("\n", 0, m.start()) for m in IGNORED.finditer(source)
+            if not source[:m.start()].rstrip().endswith(",")  # multiline guard
+        ]
+        self.assertFalse(lines, f"SettingsView.swift:{lines} check mutation results")
+        self.assertRegex(source, r"if applyIntegrationAndTelemetrySettings\([^)]*\)\s*\{\s*state.verifyTelemetryExport")
+        for operation in ("resetToDefaultsChecked", "clearHistoryChecked", "clearDiagnosticsChecked"):
+            self.assertIn(operation + "(", source)
+        apply = source.split("func applyIntegrationAndTelemetrySettings(", 1)[1].split("\n    }", 1)[0]
+        self.assertLess(apply.index("storeManualToken("), apply.index(".apply(to: settings)"))
+
+    def test_reset_fixture_uses_injected_secrets(self):
+        fixture = (UI.parents[1] / "Tests/AetowerUITests/SettingsStoreTests.swift").read_text()
+        self.assertFalse(".resetToDefaults()" in fixture, "inject test credentials before resetting")
+        self.assertIn(".resetToDefaultsChecked(secrets:", fixture)
+
+    def test_rejects_unchecked_actions(self):
+        for sample in ("settings.resetToDefaults()", "state.clearHistory()", "store.storeManualToken(token)"):
+            self.assertRegex(sample, IGNORED)

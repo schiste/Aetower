@@ -1539,9 +1539,13 @@ public final class AppState {
     }
 
     public func clearDiagnostics() {
+        _ = clearDiagnosticsChecked()
+    }
+
+    func clearDiagnosticsChecked() -> Bool {
         if let error = bridge.clearDiagnostics() {
             lastError = error
-            return
+            return false
         }
         diagnosticsEvents = []
         diagnosticsRecentWarningCount = 0
@@ -1550,6 +1554,7 @@ public final class AppState {
         diagnosticsLoadError = nil
         sessionLogAnalysisError = nil
         uiPerformanceBudgetDiagnostics = .empty
+        return true
     }
 
     private func cancelHistoryRequests() {
@@ -1563,9 +1568,13 @@ public final class AppState {
     }
 
     public func clearHistory() {
+        _ = clearHistoryChecked()
+    }
+
+    func clearHistoryChecked() -> Bool {
         if let error = bridge.clearHistory() {
             lastError = error
-            return
+            return false
         }
         cancelHistoryRequests()
         historySnapshots = []
@@ -1583,6 +1592,7 @@ public final class AppState {
         timelinePayloadDiagnostics = .empty
         uiPerformanceBudgetDiagnostics = .empty
         loadDiagnostics(force: true)
+        return true
     }
 
     public func setHistoryVisible(_ visible: Bool) {

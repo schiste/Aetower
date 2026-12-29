@@ -865,6 +865,15 @@ extension SettingsStore {
     /// state still belongs to the caller because SettingsStore intentionally
     /// does not own AppState or the engine bridge.
     public func resetToDefaults() {
+        if !resetToDefaultsChecked().isEmpty {
+            NSLog("Aetower could not reset all settings.")
+        }
+    }
+
+    func resetToDefaultsChecked(
+        secrets: ProviderCredentialSecretStoring = KeychainProviderCredentialSecretStore()
+    ) -> [String] {
+        var failures: [String] = []
         showMenuBarExtra = true
         refreshIntervalSeconds = 2.0
         chromiumEndpoint = ""
@@ -909,17 +918,20 @@ extension SettingsStore {
         cloudflareOAuthAccountID = ""
         cloudflareOAuthScopes = Self.defaultCloudflareOAuthScopes
         cloudflareOAuthRedirectURI = Self.defaultCloudflareOAuthRedirectURI
-        KeychainHelper.delete(account: KeychainHelper.binaryReputationAccount)
-        ProviderCredentialStore(defaults: defaults).resetAll()
+        let credentials = ProviderCredentialStore(defaults: defaults, secrets: secrets)
+        if !credentials.storeBinaryReputationKey("") { failures.append("VirusTotal key") }
+        if !credentials.resetAllChecked() { failures.append("provider credentials") }
         exportPrivacyTier = .redacted
         autoRegisterLocalMcpClientsEnabled = false
         localMcpOperatorActionsEnabled = true
         fleetEnabled = false
         if launchAtLoginEnabled {
             setLaunchAtLogin(false)
+            if launchAtLoginError != nil { failures.append("launch at login") }
         } else {
             launchAtLoginError = nil
         }
+        return failures
     }
 
     func persist() {

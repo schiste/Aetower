@@ -40,7 +40,7 @@ final class SettingsStoreTests: XCTestCase {
         store.telemetryEndpoint = "http://collector.example/v1/metrics"
         store.collectionProfile = .full
 
-        store.resetToDefaults()
+        XCTAssertTrue(store.resetToDefaultsChecked(secrets: InMemoryProviderSecretStore()).isEmpty)
 
         XCTAssertFalse(store.autoRegisterLocalMcpClientsEnabled)
         XCTAssertTrue(store.localMcpOperatorActionsEnabled)
@@ -303,6 +303,23 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.electricityPricePerKwh, 0.15)
         XCTAssertEqual(reloaded.gridCarbonIntensityGramsPerKwh, 480.0)
         XCTAssertEqual(reloaded.storageScheduledScanIntervalHours, 24.0)
+    }
+
+    func testResetReportsPartialCredentialCleanupAndCanRetry() {
+        let store = makeStore()
+        let secrets = InMemoryProviderSecretStore()
+        store.binaryReputationEnabled = true
+        XCTAssertTrue(secrets.store("sample", account: KeychainHelper.binaryReputationAccount))
+        XCTAssertTrue(secrets.store("sample", account: ProjectProvider.github.manualTokenAccount))
+        secrets.blockedAccount = KeychainHelper.binaryReputationAccount
+        XCTAssertEqual(store.resetToDefaultsChecked(secrets: secrets), ["VirusTotal key"])
+        XCTAssertFalse(store.binaryReputationEnabled)
+        XCTAssertNil(secrets.retrieve(account: ProjectProvider.github.manualTokenAccount))
+        secrets.blockedAccount = ProjectProvider.github.manualTokenAccount
+        XCTAssertEqual(store.resetToDefaultsChecked(secrets: secrets), ["provider credentials"])
+        XCTAssertNil(secrets.retrieve(account: KeychainHelper.binaryReputationAccount))
+        secrets.blockedAccount = nil
+        XCTAssertTrue(store.resetToDefaultsChecked(secrets: secrets).isEmpty)
     }
 
     private func makeStore() -> SettingsStore {
