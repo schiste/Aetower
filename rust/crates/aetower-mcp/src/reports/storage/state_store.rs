@@ -2148,6 +2148,7 @@ impl StorageSizeIndex {
             roots,
             now_millis,
             STORAGE_LEDGER_FSEVENTS_SOURCE,
+            None,
         );
         self.dirty_path_summary(roots, 5)
     }
@@ -2164,39 +2165,48 @@ impl StorageSizeIndex {
             roots,
             now_millis,
             STORAGE_LEDGER_FSEVENTS_SOURCE,
+            None,
         );
         self.dirty_path_summary(roots, 5)
     }
 
     fn record_native_filesystem_events(&self, roots: &[PathBuf], now_millis: u64) {
-        if self.connection.is_none() {
+        let Some(connection) = self.connection.as_ref() else {
             return;
-        }
-        let batch = poll_native_storage_filesystem_events(
-            roots,
-            self.event_cursor(STORAGE_NATIVE_FSEVENTS_SOURCE),
-            now_millis,
-        );
+        };
+        let cursor = match Self::event_cursor_checked(connection, STORAGE_NATIVE_FSEVENTS_SOURCE) {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                self.record_queue_error("read_native_cursor", &error);
+                return;
+            }
+        };
+        // Poll before starting the write transaction.
+        let batch = poll_native_storage_filesystem_events(roots, cursor, now_millis);
+        self.record_native_event_batch(&batch, roots, now_millis);
+    }
+
+    pub(super) fn record_native_event_batch(
+        &self,
+        batch: &super::events::NativeStorageEventBatch,
+        roots: &[PathBuf],
+        now_millis: u64,
+    ) {
         self.record_filesystem_events_for_source(
             &batch.records,
             roots,
             now_millis,
             STORAGE_NATIVE_FSEVENTS_SOURCE,
+            Some(batch),
         );
-        self.mark_unknown_gap_roots(
-            &batch.unknown_gap_roots,
-            now_millis,
-            STORAGE_NATIVE_FSEVENTS_SOURCE,
-            batch.status.as_str(),
-            batch.cursor,
-        );
-        self.update_event_cursor(
-            STORAGE_NATIVE_FSEVENTS_SOURCE,
-            batch.cursor,
-            now_millis,
-            batch.status.as_str(),
-            batch.detail.as_str(),
-        );
+    }
+
+    fn record_queue_error(&self, operation: &'static str, error: &rusqlite::Error) {
+        // This reaches report caveats. Never include SQL, paths or trigger text.
+        self.record_write_error(match error.sqlite_error_code() {
+            Some(code) => format!("{operation}:{code:?}"),
+            None => operation.to_owned(),
+        });
     }
 
     fn record_filesystem_events_for_source(
@@ -2205,11 +2215,47 @@ impl StorageSizeIndex {
         roots: &[PathBuf],
         now_millis: u64,
         cursor_source: &str,
-    ) -> u64 {
+        native: Option<&super::events::NativeStorageEventBatch>,
+    ) {
         let Some(connection) = self.connection.as_ref() else {
-            return 0;
+            return;
         };
-        let Ok(mut upsert) = connection.prepare(
+        match self.persist_filesystem_events(
+            connection,
+            records,
+            roots,
+            now_millis,
+            cursor_source,
+            native,
+        ) {
+            Ok((inserted, latest_event_id)) => {
+                if inserted > 0 {
+                    self.collapse_volatile_dirty_paths(roots, now_millis);
+                    self.apply_dirty_queue_backpressure(
+                        roots,
+                        now_millis,
+                        cursor_source,
+                        latest_event_id,
+                    );
+                }
+            }
+            Err(error) => self.record_queue_error("persist_filesystem_events", &error),
+        }
+    }
+
+    fn persist_filesystem_events(
+        &self,
+        connection: &Connection,
+        records: &[StorageFilesystemEventRecord],
+        roots: &[PathBuf],
+        now_millis: u64,
+        cursor_source: &str,
+        native: Option<&super::events::NativeStorageEventBatch>,
+    ) -> rusqlite::Result<(u64, Option<u64>)> {
+        // Acknowledge a batch only if all dirty rows and gap markers commit.
+        let transaction = connection.unchecked_transaction()?;
+        let last_event_id = Self::event_cursor_checked(&transaction, cursor_source)?;
+        let mut upsert = transaction.prepare(
             "INSERT INTO storage_dirty_path (
                 path, source, flags, last_event_id, first_seen_millis, last_seen_millis,
                 event_count, status
@@ -2228,13 +2274,10 @@ impl StorageSizeIndex {
              WHERE excluded.last_seen_millis > storage_dirty_path.last_seen_millis
                 OR COALESCE(excluded.last_event_id, 0) > COALESCE(storage_dirty_path.last_event_id, 0)
                 OR storage_dirty_path.status <> 'dirty'",
-        ) else {
-            return 0;
-        };
+        )?;
         let mut inserted = 0u64;
         let mut latest_event_id = None;
         let mut unknown_gap_roots = BTreeSet::new();
-        let last_event_id = self.event_cursor(cursor_source);
         for record in records {
             if let (Some(event_id), Some(cursor)) = (record.event_id, last_event_id)
                 && event_id <= cursor
@@ -2263,33 +2306,48 @@ impl StorageSizeIndex {
             let dirty_path = self.coalesced_dirty_queue_path(path, roots);
             let event_millis = record.timestamp_millis.unwrap_or(now_millis);
             let event_count = record.event_count.unwrap_or(1).max(1);
-            if upsert
-                .execute(params![
-                    &dirty_path,
-                    source,
-                    flags.min(i64::MAX as u64) as i64,
-                    record
-                        .event_id
-                        .map(|value| value.min(i64::MAX as u64) as i64),
-                    event_millis.min(i64::MAX as u64) as i64,
-                    event_count.min(i64::MAX as u64) as i64,
-                ])
-                .unwrap_or(0)
-                > 0
+            if upsert.execute(params![
+                &dirty_path,
+                source,
+                flags.min(i64::MAX as u64) as i64,
+                record
+                    .event_id
+                    .map(|value| value.min(i64::MAX as u64) as i64),
+                event_millis.min(i64::MAX as u64) as i64,
+                event_count.min(i64::MAX as u64) as i64,
+            ])? > 0
             {
                 inserted = inserted.saturating_add(1);
                 latest_event_id = latest_event_id.max(record.event_id);
             }
         }
         drop(upsert);
-        self.mark_unknown_gap_roots(
+        Self::mark_unknown_gap_roots(
+            &transaction,
             &unknown_gap_roots,
             now_millis,
             cursor_source,
             "event_stream_gap_flag",
             latest_event_id,
-        );
-        if inserted > 0 {
+        )?;
+        if let Some(batch) = native {
+            Self::mark_unknown_gap_roots(
+                &transaction,
+                &batch.unknown_gap_roots,
+                now_millis,
+                cursor_source,
+                &batch.status,
+                batch.cursor,
+            )?;
+            Self::update_event_cursor(
+                &transaction,
+                cursor_source,
+                batch.cursor.max(latest_event_id),
+                now_millis,
+                &batch.status,
+                &batch.detail,
+            )?;
+        } else if inserted > 0 {
             let total_events = records
                 .iter()
                 .map(|record| record.event_count.unwrap_or(1).max(1))
@@ -2297,12 +2355,23 @@ impl StorageSizeIndex {
             let detail = format!(
                 "ingested {inserted} filesystem event path(s) covering {total_events} event(s)"
             );
-            self.update_event_cursor(cursor_source, latest_event_id, now_millis, "ready", &detail);
-            self.collapse_volatile_dirty_paths(roots, now_millis);
-            self.apply_dirty_queue_backpressure(roots, now_millis, cursor_source, latest_event_id);
+            Self::update_event_cursor(
+                &transaction,
+                cursor_source,
+                latest_event_id,
+                now_millis,
+                "ready",
+                &detail,
+            )?;
+        }
+        transaction.commit()?;
+        if inserted > 0
+            || !unknown_gap_roots.is_empty()
+            || native.is_some_and(|batch| !batch.unknown_gap_roots.is_empty())
+        {
             super::report::invalidate_index_report_sections_memo();
         }
-        inserted
+        Ok((inserted, latest_event_id))
     }
 
     pub(super) fn load_dirty_path_records(
@@ -2412,28 +2481,36 @@ impl StorageSizeIndex {
     }
 
     fn collapse_volatile_dirty_paths(&self, roots: &[PathBuf], now_millis: u64) {
-        let Some(connection) = self.connection.as_ref() else {
-            return;
-        };
-        let Ok(mut statement) = connection.prepare(
+        if let Some(connection) = self.connection.as_ref()
+            && let Err(error) =
+                Self::collapse_volatile_dirty_paths_checked(connection, roots, now_millis)
+        {
+            self.record_queue_error("collapse_volatile_dirty_paths", &error);
+        }
+    }
+
+    fn collapse_volatile_dirty_paths_checked(
+        connection: &Connection,
+        roots: &[PathBuf],
+        now_millis: u64,
+    ) -> rusqlite::Result<()> {
+        let transaction = connection.unchecked_transaction()?;
+        let mut statement = transaction.prepare(
             "SELECT path, source, flags, first_seen_millis, last_seen_millis, event_count,
                     deferred_at_millis
              FROM storage_dirty_path
              WHERE status = 'dirty'
              ORDER BY first_seen_millis ASC, last_seen_millis DESC, path ASC
              LIMIT ?1",
-        ) else {
-            return;
-        };
-        let Ok(rows) = statement.query_map(
+        )?;
+        let rows = statement.query_map(
             params![STORAGE_DIRTY_QUEUE_CANDIDATE_CAP as i64],
             dirty_path_record_from_sql,
-        ) else {
-            return;
-        };
+        )?;
         let mut aggregates = BTreeMap::<String, StorageDirtyPathRecord>::new();
         let mut ignored_paths = Vec::new();
-        for record in rows.flatten() {
+        for record in rows {
+            let record = record?;
             if !roots.is_empty()
                 && !roots
                     .iter()
@@ -2472,24 +2549,18 @@ impl StorageSizeIndex {
                 });
         }
         drop(statement);
-        if aggregates.is_empty() && ignored_paths.is_empty() {
-            return;
-        }
-        let Ok(transaction) = connection.unchecked_transaction() else {
-            return;
-        };
         for ignored_path in ignored_paths {
-            let _ = transaction.execute(
+            transaction.execute(
                 "UPDATE storage_dirty_path
                  SET status = 'clean',
                      last_seen_millis = MAX(last_seen_millis, ?2),
                      last_error = 'ignored_storage_event_noise'
                  WHERE path = ?1",
                 params![ignored_path, now_millis.min(i64::MAX as u64) as i64],
-            );
+            )?;
         }
         for aggregate in aggregates.values() {
-            let _ = transaction.execute(
+            transaction.execute(
                 "INSERT INTO storage_dirty_path (
                     path, source, flags, last_event_id, first_seen_millis, last_seen_millis,
                     event_count, status
@@ -2510,9 +2581,9 @@ impl StorageSizeIndex {
                     aggregate.last_seen_millis.min(i64::MAX as u64) as i64,
                     aggregate.event_count.min(i64::MAX as u64) as i64,
                 ],
-            );
+            )?;
             let child_prefix = format!("{}/", aggregate.path);
-            let _ = transaction.execute(
+            transaction.execute(
                 "UPDATE storage_dirty_path
                  SET status = 'clean',
                      last_seen_millis = MAX(last_seen_millis, ?2)
@@ -2525,9 +2596,9 @@ impl StorageSizeIndex {
                     child_prefix.len().min(i64::MAX as usize) as i64,
                     child_prefix,
                 ],
-            );
+            )?;
         }
-        let _ = transaction.commit();
+        transaction.commit()
     }
 
     pub(super) fn load_dirty_path_strings(&self, roots: &[PathBuf], limit: usize) -> Vec<String> {
@@ -2815,34 +2886,52 @@ impl StorageSizeIndex {
         latest_event_id: Option<u64>,
         max_dirty_rows: u64,
     ) {
-        let Some(connection) = self.connection.as_ref() else {
-            return;
-        };
-        let dirty_count = connection
+        if let Some(connection) = self.connection.as_ref()
+            && let Err(error) = Self::apply_dirty_queue_backpressure_with_limit_checked(
+                connection,
+                roots,
+                now_millis,
+                source,
+                latest_event_id,
+                max_dirty_rows,
+            )
+        {
+            self.record_queue_error("dirty_queue_backpressure", &error);
+        }
+    }
+
+    fn apply_dirty_queue_backpressure_with_limit_checked(
+        connection: &Connection,
+        roots: &[PathBuf],
+        now_millis: u64,
+        source: &str,
+        latest_event_id: Option<u64>,
+        max_dirty_rows: u64,
+    ) -> rusqlite::Result<()> {
+        let transaction = connection.unchecked_transaction()?;
+        let dirty_count = transaction
             .query_row(
                 "SELECT COUNT(*) FROM storage_dirty_path WHERE status = 'dirty'",
                 [],
                 |row| row.get::<_, i64>(0),
             )
-            .map(|count| count.max(0) as u64)
-            .unwrap_or_default();
+            .map(|count| count.max(0) as u64)?;
         if dirty_count <= max_dirty_rows {
-            return;
+            return transaction.commit();
         }
         let mut promoted_roots = Vec::new();
         for root in roots.iter().take(STORAGE_DIRTY_QUEUE_BACKPRESSURE_ROOT_CAP) {
             let root = root.display().to_string();
-            if root.trim().is_empty() || !dirty_queue_root_has_dirty_descendant(connection, &root) {
+            if root.trim().is_empty()
+                || !dirty_queue_root_has_dirty_descendant(&transaction, &root)?
+            {
                 continue;
             }
             promoted_roots.push(root);
         }
-        if promoted_roots.is_empty() {
-            return;
-        }
         for root in promoted_roots {
             let child_prefix = format!("{root}/");
-            let _ = connection.execute(
+            transaction.execute(
                 "INSERT INTO storage_dirty_path (
                     path, source, flags, last_event_id, first_seen_millis, last_seen_millis,
                     event_count, status, last_error
@@ -2864,8 +2953,8 @@ impl StorageSizeIndex {
                     latest_event_id.map(|value| value.min(i64::MAX as u64) as i64),
                     now_millis.min(i64::MAX as u64) as i64,
                 ],
-            );
-            let _ = connection.execute(
+            )?;
+            transaction.execute(
                 "UPDATE storage_dirty_path
                  SET status = 'clean',
                      last_error = 'backpressure_coalesced_to_root',
@@ -2879,8 +2968,9 @@ impl StorageSizeIndex {
                     child_prefix.len().min(i64::MAX as usize) as i64,
                     child_prefix,
                 ],
-            );
+            )?;
         }
+        transaction.commit()
     }
 
     pub(super) fn source_root_for_incremental_path(
@@ -3357,20 +3447,17 @@ impl StorageSizeIndex {
     }
 
     fn mark_unknown_gap_roots(
-        &self,
+        connection: &Connection,
         roots: &BTreeSet<String>,
         now_millis: u64,
         source: &str,
         reason: &str,
         last_event_id: Option<u64>,
-    ) {
-        let Some(connection) = self.connection.as_ref() else {
-            return;
-        };
+    ) -> rusqlite::Result<()> {
         if roots.is_empty() {
-            return;
+            return Ok(());
         }
-        let Ok(mut statement) = connection.prepare(
+        let mut statement = connection.prepare(
             "INSERT INTO storage_unknown_gap (
                 root_path, source, reason, first_seen_millis, last_seen_millis,
                 last_event_id, unresolved
@@ -3381,19 +3468,17 @@ impl StorageSizeIndex {
                 last_seen_millis = excluded.last_seen_millis,
                 last_event_id = COALESCE(excluded.last_event_id, storage_unknown_gap.last_event_id),
                 unresolved = 1",
-        ) else {
-            return;
-        };
+        )?;
         for root in roots {
-            let _ = statement.execute(params![
+            statement.execute(params![
                 root,
                 source,
                 reason,
                 now_millis.min(i64::MAX as u64) as i64,
                 last_event_id.map(|value| value.min(i64::MAX as u64) as i64),
-            ]);
+            ])?;
         }
-        super::report::invalidate_index_report_sections_memo();
+        Ok(())
     }
 
     fn load_unknown_gap_roots(&self, roots: &[PathBuf], limit: usize) -> Vec<String> {
@@ -3437,17 +3522,14 @@ impl StorageSizeIndex {
     }
 
     fn update_event_cursor(
-        &self,
+        connection: &Connection,
         source: &str,
         last_event_id: Option<u64>,
         updated_at_millis: u64,
         status: &str,
         detail: &str,
-    ) {
-        let Some(connection) = self.connection.as_ref() else {
-            return;
-        };
-        let _ = connection.execute(
+    ) -> rusqlite::Result<()> {
+        connection.execute(
             "INSERT INTO storage_event_cursor (
                 source, last_event_id, updated_at_millis, status, detail
              ) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -3467,11 +3549,25 @@ impl StorageSizeIndex {
                 status,
                 detail,
             ],
-        );
+        )?;
+        Ok(())
     }
 
     fn event_cursor(&self, source: &str) -> Option<u64> {
         let connection = self.connection.as_ref()?;
+        match Self::event_cursor_checked(connection, source) {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                self.record_queue_error("read_event_cursor", &error);
+                None
+            }
+        }
+    }
+
+    fn event_cursor_checked(
+        connection: &Connection,
+        source: &str,
+    ) -> rusqlite::Result<Option<u64>> {
         connection
             .query_row(
                 "SELECT last_event_id
@@ -3483,8 +3579,8 @@ impl StorageSizeIndex {
                         .map(|value| value.map(|value| value.max(0) as u64))
                 },
             )
-            .ok()
-            .flatten()
+            .optional()
+            .map(Option::flatten)
     }
 
     fn last_event_id_for_path(&self, path: &str) -> u64 {
@@ -7750,7 +7846,10 @@ fn dirty_queue_domain_score(path: &str, domain_kind: Option<&str>) -> f64 {
     }
 }
 
-fn dirty_queue_root_has_dirty_descendant(connection: &Connection, root: &str) -> bool {
+fn dirty_queue_root_has_dirty_descendant(
+    connection: &Connection,
+    root: &str,
+) -> rusqlite::Result<bool> {
     let child_prefix = format!("{root}/");
     connection
         .query_row(
@@ -7767,7 +7866,8 @@ fn dirty_queue_root_has_dirty_descendant(connection: &Connection, root: &str) ->
             ],
             |row| row.get::<_, i64>(0),
         )
-        .is_ok()
+        .optional()
+        .map(|row| row.is_some())
 }
 
 fn indexed_source_root_for_path(connection: &Connection, path: &str) -> Option<String> {
