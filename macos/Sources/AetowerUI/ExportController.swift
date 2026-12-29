@@ -55,15 +55,20 @@ final class ExportController {
     }
 
     func exportSnapshot(privacyTier: ExportPrivacyTier) {
-        let json = exportControlledJson(
-            bridge.exportSnapshotJSON(),
-            privacyTier: privacyTier
-        )
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "aetower-snapshot.json"
-        if panel.runModal() == .OK, let url = panel.url {
-            Self.save(json, to: url)
+        presentJSONExport(bridge.exportSnapshotJSON(), privacyTier: privacyTier, filename: "aetower-snapshot.json")
+    }
+
+    private func presentJSONExport(_ json: String, privacyTier: ExportPrivacyTier, filename: String) {
+        do {
+            let output = try Self.exportControlledJson(json, privacyTier: privacyTier)
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = filename
+            if panel.runModal() == .OK, let url = panel.url {
+                Self.save(output, to: url)
+            }
+        } catch {
+            NSAlert(error: error).runModal()
         }
     }
 
@@ -109,25 +114,20 @@ final class ExportController {
     }
 
     func exportDiagnostics(privacyTier: ExportPrivacyTier, limit: UInt32 = 1000) {
-        let json = exportControlledJson(
-            bridge.exportDiagnosticsQueryJSON(
-                DiagnosticsQuery(
-                    limit: limit,
-                    minimumLevel: nil,
-                    subsystem: nil,
-                    search: nil,
-                    sinceMillis: nil,
-                    includePersisted: true
-                )
-            ),
-            privacyTier: privacyTier
+        presentJSONExport(diagnosticsJSON(limit: limit), privacyTier: privacyTier, filename: "aetower-diagnostics.json")
+    }
+
+    private func diagnosticsJSON(limit: UInt32) -> String {
+        bridge.exportDiagnosticsQueryJSON(
+            DiagnosticsQuery(
+                limit: limit,
+                minimumLevel: nil,
+                subsystem: nil,
+                search: nil,
+                sinceMillis: nil,
+                includePersisted: true
+            )
         )
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "aetower-diagnostics.json"
-        if panel.runModal() == .OK, let url = panel.url {
-            Self.save(json, to: url)
-        }
     }
 
     func exportSupportBundle(
@@ -164,41 +164,27 @@ final class ExportController {
 
     private func supportBundlePayload(
         _ settings: SettingsStore,
-        diagnosticsLimit: UInt32,
+        snapshotJson: String,
+        diagnosticsJson: String,
         context: ExportSupportBundleContext
     ) throws -> [String: Any] {
         let privacyTier = settings.exportPrivacyTier
-        let snapshotJson = exportControlledJson(
-            bridge.exportSnapshotJSON(),
-            privacyTier: privacyTier
-        )
-        let diagnosticsJson = exportControlledJson(
-            bridge.exportDiagnosticsQueryJSON(
-                DiagnosticsQuery(
-                    limit: diagnosticsLimit,
-                    minimumLevel: nil,
-                    subsystem: nil,
-                    search: nil,
-                    sinceMillis: nil,
-                    includePersisted: true
-                )
-            ),
-            privacyTier: privacyTier
-        )
-
+        func protected(_ summary: [String: Any]) -> [String: Any] {
+            Self.protectedSupportMetadata(summary, privacyTier: privacyTier)
+        }
         return [
             "generatedAtMillis": UInt64(Date().timeIntervalSince1970 * 1000),
             "privacyTier": privacyTier.rawValue,
             "redacted": privacyTier != .full,
             "app": appMetadata(),
-            "settings": settingsSummary(settings, telemetryVerificationStatus: context.telemetryVerificationStatus),
-            "diagnosticsOverview": diagnosticsOverviewSummary(context),
+            "settings": protected(settingsSummary(settings, telemetryVerificationStatus: context.telemetryVerificationStatus)),
+            "diagnosticsOverview": protected(diagnosticsOverviewSummary(context)),
             "runtimeLagMetrics": runtimeLagSummary(context.runtimeLagMetrics),
             "uiPerformanceBudget": uiPerformanceBudgetSummary(context.uiPerformanceBudgetDiagnostics),
-            "sessionHealth": sessionHealthSummary(context),
-            "historySummary": historySummary(context),
+            "sessionHealth": protected(sessionHealthSummary(context)),
+            "historySummary": protected(historySummary(context)),
             "snapshot": try parseJsonObject(snapshotJson),
-            "diagnostics": try parseJsonValue(diagnosticsJson),
+            "diagnostics": try Self.parseJsonValue(diagnosticsJson),
         ]
     }
 
@@ -228,7 +214,7 @@ final class ExportController {
             "monitorMetricCardPlacement": settings.monitorMetricCardPlacement.rawValue,
             "monitorMetricCardFocus": settings.monitorMetricCardFocus.rawValue,
             "chromiumEndpointConfigured": !settings.chromiumEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            "dockerSocketPath": exportControlledValue(
+            "dockerSocketPath": Self.exportControlledValue(
                 settings.dockerSocketPath,
                 privacyTier: privacyTier,
                 key: "dockerSocketPath"
@@ -236,13 +222,13 @@ final class ExportController {
             "privilegedHelperEnabled": settings.privilegedHelperEnabled,
             "privilegedHelperPathConfigured": !settings.privilegedHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             "chau7EndpointConfigured": !settings.chau7Endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            "chau7AgentCommand": exportControlledValue(
+            "chau7AgentCommand": Self.exportControlledValue(
                 settings.chau7AgentCommand,
                 privacyTier: privacyTier,
                 key: "chau7AgentCommand"
             ),
             "telemetryEnabled": settings.telemetryEnabled,
-            "telemetryEndpoint": exportControlledValue(
+            "telemetryEndpoint": Self.exportControlledValue(
                 settings.telemetryEndpoint,
                 privacyTier: privacyTier,
                 key: "telemetryEndpoint"
@@ -411,7 +397,7 @@ final class ExportController {
     }
 
     private func parseJsonObject(_ json: String) throws -> [String: Any] {
-        guard let object = try parseJsonValue(json) as? [String: Any] else {
+        guard let object = try Self.parseJsonValue(json) as? [String: Any] else {
             throw NSError(
                 domain: "AetowerSupportBundle",
                 code: 1,
@@ -421,35 +407,63 @@ final class ExportController {
         return object
     }
 
-    private func parseJsonValue(_ json: String) throws -> Any {
-        try JSONSerialization.jsonObject(with: Data(json.utf8))
+    private struct ExportPrivacyError: LocalizedError {
+        var errorDescription: String? {
+            "The export could not be processed safely. No data was saved."
+        }
     }
 
-    private func exportControlledJson(_ json: String, privacyTier: ExportPrivacyTier) -> String {
+    private static func parseJsonValue(_ json: String) throws -> Any {
+        do {
+            return try JSONSerialization.jsonObject(with: Data(json.utf8))
+        } catch {
+            // Parser errors can include the original payload.
+            throw ExportPrivacyError()
+        }
+    }
+
+    static func protectedSupportMetadata(
+        _ summary: [String: Any],
+        privacyTier: ExportPrivacyTier
+    ) -> [String: Any] {
+        guard privacyTier != .full else { return summary }
+        var result = summary
+        // Preserve nulls and counters. Free-form errors can contain paths and endpoint credentials.
+        let privateKeys = ["lastErrorMessage", "persistedPath", "persistenceError", "sessionLogAnalysisError", "historyLoadError"]
+        for key in privateKeys where summary[key] is String {
+            result[key] = "<redacted>"
+        }
+        if let status = summary["telemetryVerificationStatus"] as? String,
+           !["not-run", "Verifying...", "Verification succeeded."].contains(status) {
+            result["telemetryVerificationStatus"] = "<redacted>"
+        }
+        return result
+    }
+
+    static func exportControlledJson(_ json: String, privacyTier: ExportPrivacyTier) throws -> String {
         guard privacyTier != .full else {
             return json
         }
-        guard let value = try? parseJsonValue(json) else {
-            return json
-        }
+        let value = try parseJsonValue(json)
         let redacted = exportControlledValue(value, privacyTier: privacyTier)
         guard let data = try? JSONSerialization.data(
             withJSONObject: redacted,
             options: [.prettyPrinted, .sortedKeys]
-        ),
-              let encoded = String(data: data, encoding: .utf8)
-        else {
-            return json
+        ), let encoded = String(data: data, encoding: .utf8) else {
+            throw ExportPrivacyError()
         }
         return encoded
     }
 
-    private func exportControlledValue(
+    private static func exportControlledValue(
         _ value: Any,
         privacyTier: ExportPrivacyTier,
         key: String? = nil
     ) -> Any {
         let normalizedKey = key?.lowercased() ?? ""
+        if privacyTier != .full && isPrivateDiagnosticKey(normalizedKey) {
+            return "<redacted>"
+        }
         if privacyTier == .redacted && isSensitiveExportKey(normalizedKey) {
             return "<redacted>"
         }
@@ -457,7 +471,12 @@ final class ExportController {
         if let dictionary = value as? [String: Any] {
             var redacted = [String: Any](minimumCapacity: dictionary.count)
             let eventIsSensitive = (dictionary["sensitive"] as? Bool) ?? false
+            let fieldKey = dictionary["key"] as? String
             for (childKey, childValue) in dictionary {
+                if childKey == "value", let fieldKey, isPrivateDiagnosticKey(fieldKey.lowercased()) {
+                    redacted[childKey] = "<redacted>"
+                    continue
+                }
                 if eventIsSensitive, childKey == "message" {
                     redacted[childKey] = privacyTier == .operatorMode
                         ? "<sensitive event>"
@@ -503,7 +522,20 @@ final class ExportController {
         return value
     }
 
-    private func isSensitiveExportKey(_ key: String) -> Bool {
+    // Historical diagnostics can carry credentials as a named JSON property
+    // or a {key, value} field. Neither representation is safe in operator mode.
+    private static func isPrivateDiagnosticKey(_ key: String) -> Bool {
+        switch key.filter({ $0 != "_" && $0 != "-" }) {
+        case "actionvalue", "authorization", "proxyauthorization", "cookie", "setcookie",
+             "token", "accesstoken", "refreshtoken", "idtoken", "apikey", "clientsecret",
+             "secret", "password", "privatekey":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isSensitiveExportKey(_ key: String) -> Bool {
         if key.isEmpty {
             return false
         }
@@ -535,7 +567,7 @@ final class ExportController {
             || key.contains("path")
     }
 
-    private func shouldRedactStringValue(_ value: String, key: String) -> Bool {
+    private static func shouldRedactStringValue(_ value: String, key: String) -> Bool {
         guard !value.isEmpty else {
             return false
         }
@@ -551,7 +583,7 @@ final class ExportController {
         return false
     }
 
-    private func redactSensitiveFieldsOperatorMode(_ value: Any?) -> Any {
+    private static func redactSensitiveFieldsOperatorMode(_ value: Any?) -> Any {
         guard let fields = value as? [[String: Any]] else {
             return []
         }
@@ -565,11 +597,11 @@ final class ExportController {
         }
     }
 
-    private func sanitizedOperatorStringValue(_ value: String, key: String) -> String {
+    private static func sanitizedOperatorStringValue(_ value: String, key: String) -> String {
         if value.isEmpty {
             return value
         }
-        if key.contains("windowtitle") || key == "message" {
+        if isPrivateDiagnosticKey(key) || key.contains("windowtitle") || key == "message" {
             return "<redacted>"
         }
         if key.contains("command") {
@@ -599,7 +631,7 @@ final class ExportController {
         return value
     }
 
-    private func sanitizedHostString(_ value: String) -> String {
+    private static func sanitizedHostString(_ value: String) -> String {
         guard let components = URLComponents(string: value), let host = components.host else {
             return "<redacted host>"
         }
@@ -607,7 +639,7 @@ final class ExportController {
         return "\(scheme)://\(host)"
     }
 
-    private func sanitizedPathString(_ value: String) -> String {
+    private static func sanitizedPathString(_ value: String) -> String {
         let cleaned = value.replacingOccurrences(of: "file://", with: "")
         let lastPath = URL(fileURLWithPath: cleaned).lastPathComponent
         return lastPath.isEmpty ? "<redacted path>" : ".../\(lastPath)"
@@ -626,30 +658,28 @@ final class ExportController {
         diagnosticsLimit: UInt32,
         context: ExportSupportBundleContext
     ) throws {
-        let payload = try supportBundlePayload(settings, diagnosticsLimit: diagnosticsLimit, context: context)
+        // Validate once before replacing an existing package. Its individual
+        // files and embedded payload must describe the same capture.
+        let snapshotJson = try Self.exportControlledJson(
+            bridge.exportSnapshotJSON(),
+            privacyTier: settings.exportPrivacyTier
+        )
+        let diagnosticsJson = try Self.exportControlledJson(
+            diagnosticsJSON(limit: diagnosticsLimit),
+            privacyTier: settings.exportPrivacyTier
+        )
+        let payload = try supportBundlePayload(
+            settings,
+            snapshotJson: snapshotJson,
+            diagnosticsJson: diagnosticsJson,
+            context: context
+        )
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: packageURL.path) {
             try fileManager.removeItem(at: packageURL)
         }
         try fileManager.createDirectory(at: packageURL, withIntermediateDirectories: true)
 
-        let snapshotJson = exportControlledJson(
-            bridge.exportSnapshotJSON(),
-            privacyTier: settings.exportPrivacyTier
-        )
-        let diagnosticsJson = exportControlledJson(
-            bridge.exportDiagnosticsQueryJSON(
-                DiagnosticsQuery(
-                    limit: diagnosticsLimit,
-                    minimumLevel: nil,
-                    subsystem: nil,
-                    search: nil,
-                    sinceMillis: nil,
-                    includePersisted: true
-                )
-            ),
-            privacyTier: settings.exportPrivacyTier
-        )
         let manifest: [String: Any] = [
             "format": "aetower-supportbundle/v2",
             "generatedAtMillis": UInt64(Date().timeIntervalSince1970 * 1000),

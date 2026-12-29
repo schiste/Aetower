@@ -68,6 +68,24 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(store.collectionProfile, .balanced)
     }
 
+    func testLegacyExportPreferenceOnlyAppliesWhenTierIsAbsent() throws {
+        let suiteName = "AetowerPrivacyTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set(true, forKey: "settings.includeSensitiveExports")
+        XCTAssertEqual(SettingsStore(defaults: defaults).exportPrivacyTier, .full)
+        for invalid in ["unsupported", ""] {
+            defaults.set(invalid, forKey: "settings.exportPrivacyTier")
+            XCTAssertEqual(SettingsStore(defaults: defaults).exportPrivacyTier, .redacted)
+        }
+        defaults.set(["full"], forKey: "settings.exportPrivacyTier")
+        XCTAssertEqual(SettingsStore.persistedExportPrivacyTier(defaults: defaults), .redacted)
+        defaults.set(false, forKey: "settings.includeSensitiveExports")
+        defaults.set("full", forKey: "settings.exportPrivacyTier")
+        XCTAssertEqual(SettingsStore(defaults: defaults).exportPrivacyTier, .full)
+    }
+
     func testAutomaticClientRegistrationPreferencePersists() {
         let suiteName = "AetowerSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
