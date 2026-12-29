@@ -25,6 +25,9 @@ when the generated release should become visible to Sparkle clients.
 Use --publish-homebrew-tap only when the generated cask should be pushed to
 the configured Homebrew tap repository.
 
+Use --prepare-only to verify and stage existing release artifacts without
+rebuilding, signing or notarizing them.
+
 Public builds include both .dmg and .pkg artifacts by default. Use
 --without-dmg or --without-pkg only for local testing and never for a public
 download page.
@@ -33,8 +36,8 @@ EOF
 
 PREPARE_ONLY=0
 DEPLOY_CLOUDFLARE=0
-WITH_DMG="${AETOWER_RELEASE_WITH_DMG:-1}"
-WITH_PKG="${AETOWER_RELEASE_WITH_PKG:-1}"
+WITH_DMG="${AETOWER_RELEASE_WITH_DMG:-}"
+WITH_PKG="${AETOWER_RELEASE_WITH_PKG:-}"
 RUN_MATRIX=1
 VERIFY_PUBLIC=1
 PUBLISH_HOMEBREW_TAP="${AETOWER_PUBLISH_HOMEBREW_TAP:-0}"
@@ -101,50 +104,91 @@ fi
 
 CLOUDFLARE_PROJECT="${AETOWER_CLOUDFLARE_PROJECT:-aetower-dev}"
 SITE_OUTPUT="${AETOWER_CLOUDFLARE_SITE_DIR:-$ROOT/dist/cloudflare-site}"
+WITH_DMG="${WITH_DMG:-${AETOWER_RELEASE_WITH_DMG:-1}}"
+WITH_PKG="${WITH_PKG:-${AETOWER_RELEASE_WITH_PKG:-1}}"
+case "$WITH_DMG:$WITH_PKG" in
+    [01]:[01]) ;;
+    *) echo "Release installer selections must be 0 or 1." >&2; exit 1 ;;
+esac
 
 if [ "$PREPARE_ONLY" -eq 0 ]; then
     printf '\n=== build signed/notarized macOS release ===\n'
-    sh "$ROOT/scripts/release-candidate.sh"
+    # Keep the final selection separate from the defaults the candidate reloads.
+    AETOWER_PREVIEW_WITH_DMG="$WITH_DMG" \
+        AETOWER_PREVIEW_WITH_PKG="$WITH_PKG" \
+        sh "$ROOT/scripts/release-candidate.sh"
 else
     printf '\n=== prepare-only: reuse existing dist release artifacts ===\n'
 fi
 
-printf '\n=== generate Homebrew cask ===\n'
-sh "$ROOT/scripts/generate-homebrew-cask.sh"
+# Use the same input paths for validation, matrix checks, and payload staging.
+DIST_DIR="${AETOWER_DIST_DIR:-$ROOT/dist}"
+APP_DIR="${AETOWER_APP_DIR:-$DIST_DIR/Aetower.app}"
+export AETOWER_APPCAST_DIR="${AETOWER_APPCAST_DIR:-$DIST_DIR/appcast}"
+export AETOWER_RELEASE_ARCHIVE="${AETOWER_RELEASE_ARCHIVE:-${AETOWER_ZIP_PATH:-$DIST_DIR/Aetower.zip}}"
+export AETOWER_ZIP_PATH="${AETOWER_ZIP_PATH:-$AETOWER_RELEASE_ARCHIVE}"
+export AETOWER_DMG_PATH="${AETOWER_DMG_PATH:-$DIST_DIR/Aetower.dmg}"
+export AETOWER_PKG_PATH="${AETOWER_PKG_PATH:-$DIST_DIR/Aetower.pkg}"
+export AETOWER_HOMEBREW_CASK_PATH="${AETOWER_HOMEBREW_CASK_PATH:-${AETOWER_HOMEBREW_DIR:-$DIST_DIR/homebrew/Casks}/aetower.rb}"
+export AETOWER_SOURCE_ARCHIVE_DIR="${AETOWER_SOURCE_ARCHIVE_DIR:-$DIST_DIR/source}"
+export AETOWER_THIRD_PARTY_NOTICES_PATH="${AETOWER_THIRD_PARTY_NOTICES_PATH:-$DIST_DIR/THIRD-PARTY-NOTICES.md}"
+VERSION_BUILD="${AETOWER_VERSION:?missing release version}-${AETOWER_BUILD_NUMBER:?missing release build}"
+SOURCE_BASE="$AETOWER_SOURCE_ARCHIVE_DIR/${AETOWER_SOURCE_ARCHIVE_PREFIX:-Aetower}"
 
-printf '\n=== generate corresponding source archive ===\n'
-sh "$ROOT/scripts/generate-source-archive.sh"
+require_product() {
+    if [ ! -f "$1" ] || [ ! -s "$1" ]; then
+        printf 'Missing or empty release artifact: %s\n' "$1" >&2
+        exit 1
+    fi
+}
 
-if [ "$WITH_DMG" -eq 1 ]; then
-    printf '\n=== generate signed/notarized dmg installer ===\n'
-    sh "$ROOT/scripts/package-macos-dmg.sh"
-else
-    printf '\n=== skip dmg installer ===\n'
-    printf 'Use --without-dmg only for local testing.\n'
+require_product "$APP_DIR/Contents/Info.plist"
+require_product "$AETOWER_RELEASE_ARCHIVE"
+require_product "$AETOWER_APPCAST_DIR/appcast.xml"
+require_product "$AETOWER_APPCAST_DIR/Aetower-$VERSION_BUILD.zip"
+require_product "$AETOWER_HOMEBREW_CASK_PATH"
+require_product "$SOURCE_BASE-source.tar.gz"
+require_product "$SOURCE_BASE-$VERSION_BUILD-source.tar.gz"
+require_product "$AETOWER_THIRD_PARTY_NOTICES_PATH"
+
+# The published aliases must refer to the exact immutable artifacts. Read only
+# the digest from the manifest because its original build directory may differ.
+cmp -s "$AETOWER_RELEASE_ARCHIVE" "$AETOWER_APPCAST_DIR/Aetower-$VERSION_BUILD.zip" || {
+    echo "Latest ZIP differs from the selected Sparkle archive." >&2
+    exit 1
+}
+if [ "$AETOWER_ZIP_PATH" != "$AETOWER_RELEASE_ARCHIVE" ]; then
+    cmp -s "$AETOWER_ZIP_PATH" "$AETOWER_RELEASE_ARCHIVE" || {
+        echo "Matrix ZIP differs from the release payload." >&2
+        exit 1
+    }
 fi
-
-if [ "$WITH_PKG" -eq 1 ]; then
-    printf '\n=== generate signed/notarized pkg installer ===\n'
-    sh "$ROOT/scripts/package-macos-pkg.sh"
-else
-    printf '\n=== skip pkg installer ===\n'
-    printf 'Use --without-pkg only for local testing.\n'
-fi
-
-printf '\n=== generate third-party notices ===\n'
-sh "$ROOT/scripts/generate-third-party-notices.sh"
+cmp -s "$SOURCE_BASE-source.tar.gz" "$SOURCE_BASE-$VERSION_BUILD-source.tar.gz" || {
+    echo "Latest source differs from the selected source archive." >&2
+    exit 1
+}
+SOURCE_HASH="$(shasum -a 256 < "$SOURCE_BASE-source.tar.gz")"
+for ARCHIVE in "$SOURCE_BASE-source.tar.gz" "$SOURCE_BASE-$VERSION_BUILD-source.tar.gz"; do
+    require_product "$ARCHIVE.sha256"
+    read -r EXPECTED_HASH _ < "$ARCHIVE.sha256"
+    if [ "$EXPECTED_HASH" != "${SOURCE_HASH%% *}" ]; then
+        echo "Source checksum mismatch for $ARCHIVE." >&2
+        exit 1
+    fi
+done
+if [ "$WITH_DMG" = 1 ]; then require_product "$AETOWER_DMG_PATH"; fi
+if [ "$WITH_PKG" = 1 ]; then require_product "$AETOWER_PKG_PATH"; fi
 
 if [ "$RUN_MATRIX" -eq 1 ]; then
     printf '\n=== verify Sparkle distribution matrix ===\n'
-    MATRIX_ARGS=""
+    set --
     if [ "$WITH_DMG" -eq 1 ]; then
-        MATRIX_ARGS="$MATRIX_ARGS --require-dmg"
+        set -- "$@" --require-dmg
     fi
     if [ "$WITH_PKG" -eq 1 ]; then
-        MATRIX_ARGS="$MATRIX_ARGS --require-pkg"
+        set -- "$@" --require-pkg
     fi
-    # shellcheck disable=SC2086
-    sh "$ROOT/scripts/verify-sparkle-distribution-matrix.sh" $MATRIX_ARGS
+    sh "$ROOT/scripts/verify-sparkle-distribution-matrix.sh" "$@"
 fi
 
 printf '\n=== prepare release payload (synced with live history) ===\n'
@@ -156,18 +200,18 @@ printf '\n=== prepare Cloudflare Pages website ===\n'
 sh "$ROOT/scripts/prepare-cloudflare-site.sh"
 
 printf '\n=== public preview release set ready ===\n'
-printf '  macOS app:       %s\n' "$ROOT/dist/Aetower.app"
-printf '  sparkle zip:     %s\n' "$ROOT/dist/Aetower.zip"
+printf '  macOS app:       %s\n' "$APP_DIR"
+printf '  sparkle zip:     %s\n' "$AETOWER_RELEASE_ARCHIVE"
 if [ "$WITH_DMG" -eq 1 ]; then
-    printf '  dmg installer:   %s\n' "$ROOT/dist/Aetower.dmg"
+    printf '  dmg installer:   %s\n' "$AETOWER_DMG_PATH"
 fi
 if [ "$WITH_PKG" -eq 1 ]; then
-    printf '  pkg installer:   %s\n' "$ROOT/dist/Aetower.pkg"
+    printf '  pkg installer:   %s\n' "$AETOWER_PKG_PATH"
 fi
-printf '  appcast dir:     %s\n' "$ROOT/dist/appcast"
-printf '  homebrew cask:   %s\n' "$ROOT/dist/homebrew/Casks/aetower.rb"
-printf '  source archive:  %s\n' "$ROOT/dist/source/Aetower-${AETOWER_VERSION}-${AETOWER_BUILD_NUMBER}-source.tar.gz"
-printf '  notices:         %s\n' "$ROOT/dist/THIRD-PARTY-NOTICES.md"
+printf '  appcast dir:     %s\n' "$AETOWER_APPCAST_DIR"
+printf '  homebrew cask:   %s\n' "$AETOWER_HOMEBREW_CASK_PATH"
+printf '  source archive:  %s\n' "$SOURCE_BASE-$VERSION_BUILD-source.tar.gz"
+printf '  notices:         %s\n' "$AETOWER_THIRD_PARTY_NOTICES_PATH"
 printf '  release payload: %s\n' "${AETOWER_CLOUDFLARE_RELEASES_DIR:-$ROOT/dist/releases-payload}"
 printf '  cloudflare site: %s\n' "$SITE_OUTPUT"
 

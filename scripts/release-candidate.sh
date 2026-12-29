@@ -11,8 +11,8 @@ usage: $0 [--preflight-only]
 Build a signed, notarized Developer Preview release candidate.
 
 The script loads .env.release.local when present, applies conservative public
-preview defaults, runs release preflight, then runs scripts/release.sh unless
---preflight-only is passed.
+preview defaults, then runs scripts/release.sh including its preflight.
+Use --preflight-only to check the configuration without building.
 EOF
 }
 
@@ -70,10 +70,8 @@ export AETOWER_REQUIRE_ENDPOINT_SECURITY="${AETOWER_REQUIRE_ENDPOINT_SECURITY:-0
 export AETOWER_REQUIRE_SPARKLE="${AETOWER_REQUIRE_SPARKLE:-1}"
 export AETOWER_REQUIRE_FINAL_METADATA="${AETOWER_REQUIRE_FINAL_METADATA:-1}"
 
-sh "$ROOT/scripts/release-preflight.sh"
-
 if [ "$PREFLIGHT_ONLY" -eq 1 ]; then
-    exit 0
+    sh "$ROOT/scripts/release-preflight.sh"
+else
+    sh "$ROOT/scripts/release.sh"
 fi
-
-sh "$ROOT/scripts/release.sh"

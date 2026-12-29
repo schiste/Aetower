@@ -936,3 +936,13 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 - Under identical constraints, ten Git trials returned all 588,714 bytes from 4,096 paths in 8.20–13.02 ms. The committed small-buffer test uses a line-flushing process. Six targeted Rust cases cover input backpressure, simultaneous output, continuous output and child termination. The 13 adjacent source checks passed in 0.256 s and 494 scripts ran with two Darwin skips. Strict Apple-target Clippy and the quality guard passed. Reviewed EINTR, hangup handling and child teardown. A native rerun is still needed.
 
 - The complete MCP rerun passed 377 tests. Strict Linux Clippy also passed.
+
+### Release follow-up · A · Installer reuse
+
+- `scripts/release-public-preview.sh:105–135` calls `release-candidate.sh:73–79` → `release.sh:29–56` then repeats installer generation, cask, source and notices. High. Each repeated DMG/PKG can resubmit to Apple at `package-macos-dmg.sh:130` and `package-macos-pkg.sh:101`. Keep one producer per artifact and let preparation consume complete files without signing again.
+- `release.sh:39–47` normally auto-skips PKG if no identity is set. High. A selected public installer must fail closed even with a stale file present. Keep standalone auto selection, explicit public flags across candidate environment reloads and the matrix checks at `verify-sparkle-distribution-matrix.sh:145,256,286`. Exercise with isolated tools only.
+
+### Release follow-up · B–D · Installer reuse
+
+- The gate detected duplicate producers in 0.249 s. An isolated run showed six redundant invocations and accepted a stale PKG without an installer identity. A second red fixture caught four mixed or corrupted archive cases. The public wrapper now delegates all eight producers to one build, or none when preparing. It validates the selected artifacts, immutable ZIP and source aliases, and both source checksums before staging. Standalone automatic selection and local test flags remain available.
+- Ten current tests passed in 0.707 s. ShellCheck 0.11.0 at warning level, POSIX syntax and the quality guard passed. The full script suite ran 504 cases with two Darwin skips. Reviewed early exits, flag precedence, default paths and matrix failures. No credentials, real signing or deployment used. The existing hardcoded app path in the downstream payload script still needs alignment for custom directories.
