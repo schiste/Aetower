@@ -148,6 +148,8 @@ final class ProcessResponsivenessMonitor {
         self.clock = clock
     }
 
+    var isScanning: Bool { task != nil }
+
     func beginObserving(client: UUID) {
         clients.insert(client)
         refresh()
@@ -161,7 +163,7 @@ final class ProcessResponsivenessMonitor {
     func refresh(now: TimeInterval? = nil) {
         guard !clients.isEmpty else { return }
         expire(now: now ?? clock())
-        guard task == nil else { return }
+        guard !isScanning else { return }
         let pids = candidates()
         guard !pids.isEmpty else {
             if !snapshot.observations.isEmpty { snapshot.observations = [:] }
@@ -172,7 +174,7 @@ final class ProcessResponsivenessMonitor {
         let currentGeneration = generation
         task = Task.detached(priority: .utility) { [weak self] in
             let startedAt = clock()
-            let result = scan(pids)
+            let result = Task.isCancelled ? nil : scan(pids)
             await self?.publish(
                 Task.isCancelled ? nil : result,
                 startedAt: startedAt,

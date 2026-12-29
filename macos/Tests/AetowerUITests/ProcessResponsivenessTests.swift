@@ -157,14 +157,12 @@ final class ProcessResponsivenessTests: XCTestCase {
         monitor.refresh()
         XCTAssertEqual(script.callCount, 1)
         script.release()
-        try await wait { script.returnCount == 1 }
-        for _ in 0..<10 { await Task.yield() }
+        try await wait { !monitor.isScanning }
+        XCTAssertEqual(script.returnCount, 1)
         XCTAssertEqual(monitor.snapshot, ProcessResponsivenessSnapshot())
         script.set(report(.responding))
-        try await wait {
-            monitor.refresh()
-            return monitor.snapshot.status(pid: 42, startTimeMillis: 20_000) == .responding
-        }
+        monitor.refresh()
+        try await wait { monitor.snapshot.status(pid: 42, startTimeMillis: 20_000) == .responding }
     }
 
     @MainActor
@@ -177,8 +175,8 @@ final class ProcessResponsivenessTests: XCTestCase {
         try await wait { script.callCount == 1 }
         monitor.stop()
         script.release()
-        try await wait { script.returnCount == 1 }
-        for _ in 0..<10 { await Task.yield() }
+        try await wait { !monitor.isScanning }
+        XCTAssertEqual(script.returnCount, 1)
         XCTAssertEqual(monitor.snapshot, ProcessResponsivenessSnapshot())
     }
 
@@ -208,17 +206,35 @@ final class ProcessResponsivenessTests: XCTestCase {
         try await wait { monitor.snapshot.status(pid: 42, startTimeMillis: 20_000) == .notResponding }
         monitor.beginObserving(client: second)
         monitor.endObserving(client: first)
+        try await wait { !monitor.isScanning }
+        XCTAssertEqual(script.returnCount, 2)
         script.set(report(.responding))
-        try await wait { script.returnCount >= 2 }
-        // Wait for the prior publication before asking for another scan.
-        for _ in 0..<10 { await Task.yield() }
         monitor.refresh()
         try await wait { monitor.snapshot.status(pid: 42, startTimeMillis: 20_000) == .responding }
+        XCTAssertEqual(script.callCount, 3)
         monitor.endObserving(client: second)
         XCTAssertEqual(monitor.snapshot, ProcessResponsivenessSnapshot())
-        let calls = script.callCount
         monitor.refresh()
-        XCTAssertEqual(script.callCount, calls)
+        XCTAssertFalse(monitor.isScanning)
+        XCTAssertEqual(script.callCount, 3)
+    }
+
+    @MainActor
+    func testClosingLastClientBeforeScanSkipsNativeWork() async throws {
+        let script = Script(report(.responding))
+        script.block()
+        let monitor = ProcessResponsivenessMonitor(
+            scan: { script.scan($0) }, candidates: { [42] }, clock: { script.clock() }
+        )
+        defer { script.release(); monitor.stop() }
+        let client = UUID()
+        monitor.beginObserving(client: client)
+        try await wait { script.clockReads == 2 }
+        monitor.endObserving(client: client)
+        script.release()
+        try await wait { !monitor.isScanning }
+        XCTAssertEqual(script.callCount, 0)
+        XCTAssertEqual(monitor.snapshot, ProcessResponsivenessSnapshot())
     }
 
     @MainActor
@@ -258,6 +274,17 @@ private final class Script: @unchecked Sendable {
     private var blocked = false
     private var calls = 0
     private var returns = 0
+    private var reads = 0
+    var clockReads: Int { condition.withLock { reads } }
+
+    func clock() -> TimeInterval {
+        condition.lock()
+        defer { condition.unlock() }
+        reads += 1
+        // The second read is the detached worker taking its start timestamp.
+        while reads == 2 && blocked { condition.wait() }
+        return 10
+    }
 
     init(_ result: ProcessResponsivenessSnapshot) { self.result = result }
     var callCount: Int { condition.withLock { calls } }

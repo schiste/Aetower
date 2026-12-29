@@ -1408,3 +1408,10 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - Require explicit readiness on loopback with an assigned port. Capture client and server failures separately and use wall-clock deadlines. Exercise the exact test and production transport in a small standalone Swift package before the expensive build. Retain all assertions in the full suite.
 
 - Verified the extracted SwiftPM target graph and parser, actionlint, the temporary red gate and all 649 applicable Python cases. Two Darwin checks remain native. Reviewed loopback-only binding, bounded deadlines and unchanged production authentication checks.
+
+### #8 — monitor cancellation and publication
+
+- On run 52635390522 Fleet TLS passed both standalone and integrated. ProcessResponsivenessTests.swift:221 saw three calls instead of two. The second scan could publish the new value while a redundant third worker was queued. Ten yields did not establish publication.
+- ProcessResponsiveness.swift:174–181 retains one worker slot and checks generation at publish. Keep that contract. Check cancellation before starting native work, reject late results as before and expose read-only slot occupancy internally. Test the queued, started and published states independently.
+
+- The queued-work regression test failed with the old scan call and passed after the guard. Nine portable Swift tests passed in 20 consecutive runs. All 650 applicable Python tests and strict lint passed. Reviewed ownership of the detached slot and cancellation during a native call. No API changes.
