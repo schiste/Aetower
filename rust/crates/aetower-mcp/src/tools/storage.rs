@@ -4,6 +4,76 @@ use serde_json::{Value, json};
 
 use crate::*;
 
+#[derive(Deserialize)]
+struct StorageOptions {
+    #[serde(default = "default_storage_scan_mode")]
+    mode: String,
+    #[serde(default)]
+    refresh: bool,
+    #[serde(default)]
+    background_scan: bool,
+    #[serde(default)]
+    refresh_mode: String,
+    #[serde(default = "default_storage_throttle_hint")]
+    throttle_hint: String,
+}
+
+impl StorageOptions {
+    fn background_mode(&self) -> Option<&str> {
+        if !(self.refresh || self.background_scan) {
+            return None;
+        }
+        let override_mode = self.refresh_mode.trim();
+        if !override_mode.is_empty() {
+            return Some(override_mode);
+        }
+        match self.mode.trim() {
+            "" | INSTANT_MODE => Some("fast_changed_only"),
+            requested => Some(requested),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct StorageQuery {
+    #[serde(default)]
+    roots: Vec<String>,
+    #[serde(default = "default_storage_scan_depth")]
+    max_depth: usize,
+    #[serde(default)]
+    dirty_paths: Vec<String>,
+    #[serde(flatten)]
+    options: StorageOptions,
+}
+
+#[derive(Deserialize)]
+struct HygieneArgs {
+    #[serde(flatten)]
+    query: StorageQuery,
+    #[serde(default = "default_storage_scan_limit")]
+    limit: usize,
+}
+
+#[derive(Deserialize)]
+struct SituationArgs {
+    #[serde(flatten)]
+    query: StorageQuery,
+    #[serde(default = "default_storage_situation_limit")]
+    limit: usize,
+}
+
+#[derive(Deserialize)]
+struct PageArgs {
+    #[serde(flatten)]
+    hygiene: HygieneArgs,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_storage_item_sort_key")]
+    sort_key: String,
+    #[serde(default = "default_storage_item_sort_descending")]
+    sort_descending: bool,
+}
+
 impl AetowerMcpServer {
     pub(crate) fn tool_storage_pipeline_debug(&self, arguments: Value) -> Result<Value, Value> {
         #[derive(Deserialize)]
@@ -15,229 +85,64 @@ impl AetowerMcpServer {
         let args: Args = parse_args(arguments)?;
         let json = crate::reports::storage::storage_pipeline_debug_json(args.roots)
             .map_err(|error| tool_error(format!("storage_pipeline_debug_failed: {error}")))?;
-        parse_tool_json(&json)
+        storage_tool_result(&json, None)
     }
 
     pub(crate) fn tool_storage_situation(&self, arguments: Value) -> Result<Value, Value> {
-        #[derive(Deserialize)]
-        struct Args {
-            #[serde(default)]
-            roots: Vec<String>,
-            #[serde(default = "default_storage_situation_limit")]
-            limit: usize,
-            #[serde(default = "default_storage_scan_depth")]
-            max_depth: usize,
-            #[serde(default = "default_storage_scan_mode")]
-            mode: String,
-            #[serde(default)]
-            refresh: bool,
-            #[serde(default)]
-            background_scan: bool,
-            #[serde(default)]
-            refresh_mode: String,
-            #[serde(default = "default_storage_throttle_hint")]
-            throttle_hint: String,
-            #[serde(default)]
-            dirty_paths: Vec<String>,
-        }
-
-        let args: Args = parse_args(arguments)?;
-        let json = crate::reports::storage::storage_situation_json(args.roots.clone(), args.limit)
+        let SituationArgs { query, limit } = parse_args(arguments)?;
+        let json = crate::reports::storage::storage_situation_json(query.roots.clone(), limit)
             .map_err(|error| tool_error(format!("storage_situation_failed: {error}")))?;
-        let background_scan = start_optional_storage_refresh(
-            args.roots,
-            args.max_depth,
-            args.limit,
-            &args.mode,
-            &args.refresh_mode,
-            args.refresh || args.background_scan,
-            &args.throttle_hint,
-            args.dirty_paths,
-        );
-        parse_tool_json_with_background_scan(&json, background_scan)
+        query.finish(&json, limit)
     }
 
     pub(crate) fn tool_storage_hygiene(&self, arguments: Value) -> Result<Value, Value> {
-        #[derive(Deserialize)]
-        struct Args {
-            #[serde(default)]
-            roots: Vec<String>,
-            #[serde(default = "default_storage_scan_depth")]
-            max_depth: usize,
-            #[serde(default = "default_storage_scan_limit")]
-            limit: usize,
-            #[serde(default = "default_storage_scan_mode")]
-            mode: String,
-            #[serde(default)]
-            refresh: bool,
-            #[serde(default)]
-            background_scan: bool,
-            #[serde(default)]
-            refresh_mode: String,
-            #[serde(default = "default_storage_throttle_hint")]
-            throttle_hint: String,
-            #[serde(default)]
-            dirty_paths: Vec<String>,
-        }
-
-        let args: Args = parse_args(arguments)?;
+        let HygieneArgs { query, limit } = parse_args(arguments)?;
         let json = crate::reports::storage::storage_hygiene_indexed_json(
-            args.roots.clone(),
-            args.max_depth,
-            args.limit,
+            query.roots.clone(),
+            query.max_depth,
+            limit,
         )
         .map_err(|error| tool_error(format!("storage_hygiene_failed: {error}")))?;
-        let background_scan = start_optional_storage_refresh(
-            args.roots,
-            args.max_depth,
-            args.limit,
-            &args.mode,
-            &args.refresh_mode,
-            args.refresh || args.background_scan,
-            &args.throttle_hint,
-            args.dirty_paths,
-        );
-        parse_tool_json_with_background_scan(&json, background_scan)
+        query.finish(&json, limit)
     }
 
     pub(crate) fn tool_storage_hygiene_overview(&self, arguments: Value) -> Result<Value, Value> {
-        #[derive(Deserialize)]
-        struct Args {
-            #[serde(default)]
-            roots: Vec<String>,
-            #[serde(default = "default_storage_scan_depth")]
-            max_depth: usize,
-            #[serde(default = "default_storage_scan_mode")]
-            mode: String,
-            #[serde(default)]
-            refresh: bool,
-            #[serde(default)]
-            background_scan: bool,
-            #[serde(default = "default_storage_scan_limit")]
-            limit: usize,
-            #[serde(default)]
-            refresh_mode: String,
-            #[serde(default = "default_storage_throttle_hint")]
-            throttle_hint: String,
-            #[serde(default)]
-            dirty_paths: Vec<String>,
-        }
-
-        let args: Args = parse_args(arguments)?;
+        let HygieneArgs { query, limit } = parse_args(arguments)?;
         let json = crate::reports::storage::storage_hygiene_overview_json(
-            args.roots.clone(),
-            args.max_depth,
-            &args.mode,
+            query.roots.clone(),
+            query.max_depth,
+            &query.options.mode,
         )
         .map_err(|error| tool_error(format!("storage_hygiene_overview_failed: {error}")))?;
-        let background_scan = start_optional_storage_refresh(
-            args.roots,
-            args.max_depth,
-            args.limit,
-            &args.mode,
-            &args.refresh_mode,
-            args.refresh || args.background_scan,
-            &args.throttle_hint,
-            args.dirty_paths,
-        );
-        parse_tool_json_with_background_scan(&json, background_scan)
+        query.finish(&json, limit)
     }
 
     pub(crate) fn tool_storage_hygiene_actions(&self, arguments: Value) -> Result<Value, Value> {
-        #[derive(Deserialize)]
-        struct Args {
-            #[serde(default)]
-            roots: Vec<String>,
-            #[serde(default = "default_storage_scan_depth")]
-            max_depth: usize,
-            #[serde(default = "default_storage_scan_limit")]
-            limit: usize,
-            #[serde(default = "default_storage_scan_mode")]
-            mode: String,
-            #[serde(default)]
-            refresh: bool,
-            #[serde(default)]
-            background_scan: bool,
-            #[serde(default)]
-            refresh_mode: String,
-            #[serde(default = "default_storage_throttle_hint")]
-            throttle_hint: String,
-            #[serde(default)]
-            dirty_paths: Vec<String>,
-        }
-
-        let args: Args = parse_args(arguments)?;
+        let HygieneArgs { query, limit } = parse_args(arguments)?;
         let json = crate::reports::storage::storage_hygiene_actions_json(
-            args.roots.clone(),
-            args.max_depth,
-            args.limit,
-            &args.mode,
+            query.roots.clone(),
+            query.max_depth,
+            limit,
+            &query.options.mode,
         )
         .map_err(|error| tool_error(format!("storage_hygiene_actions_failed: {error}")))?;
-        let background_scan = start_optional_storage_refresh(
-            args.roots,
-            args.max_depth,
-            args.limit,
-            &args.mode,
-            &args.refresh_mode,
-            args.refresh || args.background_scan,
-            &args.throttle_hint,
-            args.dirty_paths,
-        );
-        parse_tool_json_with_background_scan(&json, background_scan)
+        query.finish(&json, limit)
     }
 
     pub(crate) fn tool_storage_hygiene_items_page(&self, arguments: Value) -> Result<Value, Value> {
-        #[derive(Deserialize)]
-        struct Args {
-            #[serde(default)]
-            roots: Vec<String>,
-            #[serde(default = "default_storage_scan_depth")]
-            max_depth: usize,
-            #[serde(default)]
-            offset: usize,
-            #[serde(default = "default_storage_scan_limit")]
-            limit: usize,
-            #[serde(default = "default_storage_scan_mode")]
-            mode: String,
-            #[serde(default = "default_storage_item_sort_key")]
-            sort_key: String,
-            #[serde(default = "default_storage_item_sort_descending")]
-            sort_descending: bool,
-            #[serde(default)]
-            refresh: bool,
-            #[serde(default)]
-            background_scan: bool,
-            #[serde(default)]
-            refresh_mode: String,
-            #[serde(default = "default_storage_throttle_hint")]
-            throttle_hint: String,
-            #[serde(default)]
-            dirty_paths: Vec<String>,
-        }
-
-        let args: Args = parse_args(arguments)?;
+        let args: PageArgs = parse_args(arguments)?;
+        let HygieneArgs { query, limit } = args.hygiene;
         let json = crate::reports::storage::storage_hygiene_items_page_json(
-            args.roots.clone(),
-            args.max_depth,
+            query.roots.clone(),
+            query.max_depth,
             args.offset,
-            args.limit,
-            &args.mode,
+            limit,
+            &query.options.mode,
             &args.sort_key,
             args.sort_descending,
         )
         .map_err(|error| tool_error(format!("storage_hygiene_items_page_failed: {error}")))?;
-        let background_scan = start_optional_storage_refresh(
-            args.roots,
-            args.max_depth,
-            args.limit,
-            &args.mode,
-            &args.refresh_mode,
-            args.refresh || args.background_scan,
-            &args.throttle_hint,
-            args.dirty_paths,
-        );
-        parse_tool_json_with_background_scan(&json, background_scan)
+        query.finish(&json, limit)
     }
 
     pub(crate) fn tool_storage_growth_insights(&self, arguments: Value) -> Result<Value, Value> {
@@ -253,7 +158,7 @@ impl AetowerMcpServer {
         let json =
             crate::reports::storage::storage_growth_insights_json(args.roots, args.window_days)
                 .map_err(|error| tool_error(format!("storage_growth_insights_failed: {error}")))?;
-        parse_tool_json(&json)
+        storage_tool_result(&json, None)
     }
 
     pub(crate) fn tool_storage_hygiene_repo_detail(
@@ -263,35 +168,23 @@ impl AetowerMcpServer {
         #[derive(Deserialize)]
         struct Args {
             repo_root: String,
-            #[serde(default = "default_storage_scan_mode")]
-            mode: String,
-            #[serde(default)]
-            refresh: bool,
-            #[serde(default)]
-            background_scan: bool,
-            #[serde(default)]
-            refresh_mode: String,
-            #[serde(default = "default_storage_throttle_hint")]
-            throttle_hint: String,
+            #[serde(flatten)]
+            options: StorageOptions,
         }
 
-        let args: Args = parse_args(arguments)?;
+        let Args { repo_root, options } = parse_args(arguments)?;
         let json = crate::reports::storage::storage_hygiene_repo_detail_json(
-            args.repo_root.clone(),
-            &args.mode,
+            repo_root.clone(),
+            &options.mode,
         )
         .map_err(|error| tool_error(format!("storage_hygiene_repo_detail_failed: {error}")))?;
-        let background_scan = start_optional_storage_refresh(
-            vec![args.repo_root],
-            8,
-            120,
-            &args.mode,
-            &args.refresh_mode,
-            args.refresh || args.background_scan,
-            &args.throttle_hint,
-            Vec::new(),
-        );
-        parse_tool_json_with_background_scan(&json, background_scan)
+        StorageQuery {
+            roots: vec![repo_root],
+            max_depth: 8,
+            dirty_paths: Vec::new(),
+            options,
+        }
+        .finish(&json, 120)
     }
 
     pub(crate) fn tool_storage_hygiene_deep_scan(&self, arguments: Value) -> Result<Value, Value> {
@@ -317,32 +210,12 @@ impl AetowerMcpServer {
             Vec::new(),
         )
         .map_err(|error| tool_error(format!("storage_hygiene_deep_scan_failed: {error}")))?;
-        parse_tool_json(&json)
+        storage_tool_result(&json, None)
     }
 }
 
-fn parse_tool_json(json: &str) -> Result<Value, Value> {
-    // Reports are built as JSON strings; re-wrap them in the MCP tool-result
-    // envelope (content + structuredContent). Returning the bare object makes
-    // spec-compliant clients render an empty result.
-    let value: Value = serde_json::from_str(json)
-        .map_err(|error| tool_error(format!("storage_hygiene_json_failed: {error}")))?;
-    tool_json(value)
-}
-
-fn parse_tool_json_with_background_scan(
-    json: &str,
-    background_scan: Option<Value>,
-) -> Result<Value, Value> {
-    let value: Value = serde_json::from_str(json)
-        .map_err(|error| tool_error(format!("storage_hygiene_json_failed: {error}")))?;
-    tool_json_with_background_scan(value, background_scan)
-}
-
-fn tool_json_with_background_scan(
-    mut value: Value,
-    background_scan: Option<Value>,
-) -> Result<Value, Value> {
+fn storage_tool_result(json: &str, background_scan: Option<Value>) -> Result<Value, Value> {
+    let mut value = super::parse_report_json(json, "storage_hygiene_json_failed")?;
     if let Some(background_scan) = background_scan {
         if !value.get("cache_status").is_some_and(Value::is_object) {
             value["cache_status"] = json!({});
@@ -354,64 +227,41 @@ fn tool_json_with_background_scan(
     tool_json(value)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_optional_storage_refresh(
-    roots: Vec<String>,
-    max_depth: usize,
-    limit: usize,
-    requested_mode: &str,
-    refresh_mode: &str,
-    refresh: bool,
-    throttle_hint: &str,
-    dirty_paths: Vec<String>,
-) -> Option<Value> {
-    if !refresh {
-        return None;
+impl StorageQuery {
+    fn finish(self, json: &str, limit: usize) -> Result<Value, Value> {
+        let background = self.start_optional_refresh(limit);
+        storage_tool_result(json, background)
     }
-    let mode = storage_background_scan_mode(requested_mode, refresh_mode);
-    match crate::reports::storage::storage_scan_start_json(
-        roots,
-        max_depth,
-        limit,
-        &mode,
-        throttle_hint,
-        dirty_paths,
-    ) {
-        Ok(json) => serde_json::from_str::<Value>(&json)
-            .ok()
-            .map(|mut value| {
+
+    fn start_optional_refresh(self, limit: usize) -> Option<Value> {
+        let mode = self.options.background_mode()?;
+        let job = crate::reports::storage::storage_scan_start_json(
+            self.roots,
+            self.max_depth,
+            limit,
+            mode,
+            &self.options.throttle_hint,
+            self.dirty_paths,
+        )
+        .and_then(|json| {
+            serde_json::from_str::<Value>(&json)
+                .map_err(|_| "background scan response was not valid JSON".to_owned())
+        });
+        // A failed job acknowledgement must not hide a valid cached report.
+        Some(match job {
+            Ok(mut value) => {
                 if let Some(object) = value.as_object_mut() {
                     object.insert("requested".to_owned(), Value::Bool(true));
                 }
                 value
-            })
-            .or_else(|| {
-                Some(json!({
-                    "requested": true,
-                    "status": "failed",
-                    "mode": mode,
-                    "error_message": "background scan response was not valid JSON"
-                }))
+            }
+            Err(error) => json!({
+                "requested": true,
+                "status": "failed",
+                "mode": mode,
+                "error_message": error
             }),
-        Err(error) => Some(json!({
-            "requested": true,
-            "status": "failed",
-            "mode": mode,
-            "error_message": error
-        })),
-    }
-}
-
-fn storage_background_scan_mode(requested_mode: &str, refresh_mode: &str) -> String {
-    let refresh_mode = refresh_mode.trim();
-    if !refresh_mode.is_empty() {
-        return refresh_mode.to_owned();
-    }
-    let requested_mode = requested_mode.trim();
-    if requested_mode.is_empty() || requested_mode == default_storage_scan_mode() {
-        "fast_changed_only".to_owned()
-    } else {
-        requested_mode.to_owned()
+        })
     }
 }
 
@@ -427,8 +277,10 @@ fn default_storage_situation_limit() -> usize {
     12
 }
 
+const INSTANT_MODE: &str = "instant_cached";
+
 fn default_storage_scan_mode() -> String {
-    "instant_cached".to_owned()
+    INSTANT_MODE.to_owned()
 }
 
 fn default_storage_throttle_hint() -> String {
@@ -446,3 +298,6 @@ fn default_storage_growth_window_days() -> u64 {
 fn default_storage_item_sort_descending() -> bool {
     true
 }
+
+#[cfg(test)]
+mod tests;
