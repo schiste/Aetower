@@ -1,17 +1,31 @@
+"""One decimal file formatter across Diagnostics and Storage, separate from binary monitor readouts."""
 from pathlib import Path
 import re
 import unittest
 
 
-SOURCE = Path(__file__).resolve().parents[2] / "macos/Sources/AetowerUI/StorageView.swift"
-FORBIDDEN = re.compile(r"""\bByteCountFormatter\s*[.(]""")
+UI = Path(__file__).resolve().parents[2] / "macos/Sources/AetowerUI"
+CONSTRUCTOR = re.compile(r"\bByteCountFormatter\s*[.(]")
+
+
+def ad_hoc_formatters(source):
+    return [n for n, line in enumerate(source.splitlines(), 1)
+            if CONSTRUCTOR.search(line.partition("//")[0])]
 
 
 class StorageFormattingTests(unittest.TestCase):
     def test_source(self):
-        match = FORBIDDEN.search(SOURCE.read_text())
-        if match:
-            self.fail(f"{SOURCE.name}: storage formatting: {match.group(0)}")
+        violations = {}
+        for path in UI.rglob("*.swift"):
+            lines = ad_hoc_formatters(path.read_text())
+            budget = {"StorageHygieneModels.swift": 1, "MonitorFormatters.swift": 3}.get(path.name, 0)
+            if len(lines) > budget:
+                violations[path.name] = lines
+        self.assertFalse(violations, "Use storageFileSize or the monitor binary formatters")
+        diagnostics = (UI / "DiagnosticsView.swift").read_text()
+        self.assertTrue("storageFileSizeDelta(" in diagnostics)
+        self.assertTrue("storageFileSize(" in diagnostics)
 
     def test_synthetic_violation(self):
-        self.assertRegex("ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)", FORBIDDEN)
+        self.assertEqual(ad_hoc_formatters("ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)"), [1])
+        self.assertEqual(ad_hoc_formatters("// use ByteCountFormatter()\nByteCountFormatter ()"), [2])

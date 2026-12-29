@@ -1,7 +1,22 @@
 import Foundation
+import Synchronization
+
+// Storage models decode off the main actor while diagnostics can render on it.
+private let fileSizeFormatter = Mutex<ByteCountFormatter>({
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .file
+    return formatter
+}())
 
 func storageFileSize(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    fileSizeFormatter.withLock { formatter in
+        formatter.string(fromByteCount: Int64(clamping: bytes))
+    }
+}
+
+/// Peak memory diagnostics show a plus for growth and the absolute size otherwise.
+func storageFileSizeDelta(_ delta: Int64) -> String {
+    (delta > 0 ? "+" : "") + storageFileSize(delta.magnitude)
 }
 
 enum StorageSupportDirectoryOverride {
