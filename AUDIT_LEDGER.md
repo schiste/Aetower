@@ -1350,3 +1350,16 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - The isolated Rust gate failed on the process-wide fallback in 0.446 s. Two native tests then passed in 0.460 s including compilation. Independent threads get separate private directories. Explicit nested scopes restore prior ownership. Workers and concurrent callers hold the originating reference until completion.
 - Atomic directory creation skips existing entries without deleting them. Last-owner cleanup reported no errors. Both fresh eight-thread and serial runs passed 388 automatic MCP tests with one manual harness ignored and zero residual test-index directories, compared with one shared database before. The test-specific global mutex is gone. Production database and scan behavior is unchanged.
 - Both strict Rust targets, rustfmt, reachability, quality guard, 647 script cases including two Darwin skips and both duplication checks passed. Reviewed worker lifetime, early returns, unwind and sharing of real SQLite writes. The shared report cache and other process-level test state remain reasons to retain serial CI until wider stress testing.
+
+## Fleet · Complete, bounded request and response handling
+
+### A · Discovery and contract
+
+- `macos/Sources/AetowerUI/FleetService.swift:126–153` exported the current host and process snapshot after any non-nil TCP read, before checking the request. High confidence. Validate the existing GET / message before serialization, limit concurrent receive slots and retain the existing 15-second deadline. Do not send a snapshot to malformed requests.
+- `FleetService.swift:249–280,350–355` treated a single network callback as the full response, ignoring HTTP status and length. High confidence. TCP can split headers or JSON. Require a complete 200 response with a valid byte count, or EOF for a close-delimited response. Keep the existing 1 MiB receive ceiling, bounded headers, connection identity checks and exact outbound bytes. No TLS or authentication claim. The baseline passed nine Swift fixture tests with Network stand-ins.
+
+### B–D · Require the complete message
+
+- The gate failed on unconditional export in 0.111 s. The listener now rejects incomplete or malformed requests before snapshot creation, limits headers to 8 KiB and allows up to 32 simultaneous incoming connections. The poller accumulates fragments up to the existing 1 MiB maximum. Close-delimited replies wait for EOF. Status, duplicate lengths, truncation and unsupported transfer coding are checked before decoding. Old callbacks still verify connection identity.
+- Thirteen Swift fixture tests passed with the real service logic and Network stand-ins. Coverage included every byte split, multibyte JSON, invalid replies, an invalid request returning no snapshot, exact response bytes, concurrent admission and cancellation. Thirteen Fleet source checks, 648 script cases including two Darwin skips, strict SwiftLint, target checks, reachability and duplication gates passed.
+- Reviewed the retained timeouts, weak captures, terminal receive paths and valid GET and JSON wire bytes. A well-formed request still requires no credentials. Keep Fleet disabled on untrusted networks.
