@@ -44,6 +44,7 @@ struct SmcKeyDataKeyInfo {
 unsafe extern "C" {
     fn IOServiceGetMatchingService(masterPort: MachPort, matching: *const c_void) -> u32;
     fn IOServiceMatching(name: *const u8) -> *const c_void;
+    fn IOObjectRelease(object: u32) -> IoReturn;
     fn IOServiceOpen(
         service: u32,
         owningTask: u32,
@@ -83,6 +84,7 @@ impl SmcConnection {
             }
             let mut conn: IoConnect = 0;
             let result = IOServiceOpen(service, mach_task_self(), 0, &mut conn);
+            IOObjectRelease(service);
             if result != KERN_SUCCESS {
                 return None;
             }
