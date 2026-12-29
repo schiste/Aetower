@@ -3908,9 +3908,7 @@ public struct RepositoryView: View {
 
     private func growthLabel(_ repository: RepositorySummary) -> String {
         guard let growth = repository.growthBytes else { return "No baseline" }
-        if growth == 0 { return "Flat" }
-        let absolute = formatBytes(UInt64(abs(growth)))
-        return growth > 0 ? "+\(absolute)" : "-\(absolute)"
+        return StorageByteGrowth.label(growth, format: formatBytes)
     }
 
     private func growthTone(_ repository: RepositorySummary) -> Color {

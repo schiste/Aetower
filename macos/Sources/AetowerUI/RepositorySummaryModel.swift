@@ -272,6 +272,33 @@ struct RepositoryLiveContext: Equatable {
     var cpuPercent: Float = 0
 }
 
+/// Repository summaries and the Storage tab use the same reported delta
+/// or, when absent, the same comparison against the most recent known size.
+enum StorageByteGrowth {
+    static func resolve(
+        current: UInt64,
+        reported: Int64?,
+        previous: @autoclosure () -> UInt64?,
+        baseline: @autoclosure () -> UInt64?
+    ) -> Int64? {
+        if let reported { return reported }
+        guard let reference = previous() ?? baseline() else { return nil }
+        return difference(current: current, previous: reference)
+    }
+
+    static func difference(current: UInt64, previous: UInt64) -> Int64 {
+        // Clamping both inputs first would hide small changes between very large sizes.
+        if current >= previous { return Int64(clamping: current - previous) }
+        guard let decrease = Int64(exactly: previous - current) else { return .min }
+        return -decrease
+    }
+
+    static func label(_ delta: Int64, format: (UInt64) -> String) -> String {
+        if delta == 0 { return "Flat" }
+        return (delta > 0 ? "+" : "-") + format(delta.magnitude)
+    }
+}
+
 enum RepositorySummaryBuilder {
     /// One pass over sessions + entities producing per-root live aggregates,
     /// replacing the previous per-repo O(entities) filters.
@@ -521,16 +548,12 @@ enum RepositorySummaryBuilder {
         previousSizeByRoot: [String: UInt64],
         baselineSizeByRoot: [String: UInt64]
     ) -> Int64? {
-        if let growth = footprint.growthBytes {
-            return growth
-        }
-        if let previous = previousSizeByRoot[footprint.repoRoot] {
-            return Int64(footprint.currentSizeBytes) - Int64(previous)
-        }
-        if let baseline = baselineSizeByRoot[footprint.repoRoot] {
-            return Int64(footprint.currentSizeBytes) - Int64(baseline)
-        }
-        return nil
+        StorageByteGrowth.resolve(
+            current: footprint.currentSizeBytes,
+            reported: footprint.growthBytes,
+            previous: previousSizeByRoot[footprint.repoRoot],
+            baseline: baselineSizeByRoot[footprint.repoRoot]
+        )
     }
 
     static func storageGrowthWindow(
