@@ -967,3 +967,13 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - Four diagnostics in 0.115 s. A disposable Git fixture confirmed apparent success on partial archive output and loss of unrelated files. The generator now separates archiving and compression, stages beside the targets and replaces only named artifacts. Manifests use basenames. Staging requires the matching bundle even without installers and overlays only the current versioned and latest source archives and both checksums.
 - The guard and its negative control passed in 0.114 s. All 37 targeted cases passed, including three distinct failure injections preserving old files and historical releases. Reviewed quoting, alias safety, cleanup on signal and portable checksums. ShellCheck and POSIX syntax passed. Renames are atomic per file. A process killed between renames may leave a mixed set which preview validation rejects.
+
+### Release follow-up · A · Source attribution and upstream license texts
+
+- `README.md:166–170`, `rust/Cargo.toml:30` and `package-macos.sh:252–253` declare AGPL-3.0-only and the contributor notice. Medium. Map first-party sources to these terms, respecting upstream and generated boundaries.
+- `scripts/generate-third-party-notices.sh:32–62,107–132` reports metadata only. High. The locked full graph contains 226 registry packages. The arm64 macOS graph has 182, ten without a top-level license text (eight UniFFI and two objc2 packages). Use checked release sources, pin missing upstream files by revision, reject unreviewed gaps and retain the full inventory. The objc2 project flags Apple SDK licensing questions that need legal review.
+- `scripts/package-macos.sh:208–216,270–272` and `release.sh:31–66` generate notices after signing. High. Generate once before sealing resources and check that the public copy matches. Update `scripts/smoke-package.sh:34–50` and `quality-package-smoke.sh:36–74` so cache hits also exercise the new contents.
+
+### Release follow-up · B–D · Pinned upstream notices
+
+- The offline fixture failed on all three missing files in 0.002 s. Verified the source bytes against the original Git blob IDs on the Sparkle revision in Package.resolved and the UniFFI and objc2 revisions recorded by Cargo. The checked-in copies preserve each text with trailing whitespace normalized. Both digest and Sparkle revision checks passed in 0.004 s. These files supply notices outside the individual package archives.
