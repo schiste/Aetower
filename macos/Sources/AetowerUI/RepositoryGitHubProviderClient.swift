@@ -34,7 +34,7 @@ struct RepositoryGitHubProviderClient: Sendable {
         do {
             try await post(
                 path: ["repos", owner, repo, "actions", "runs", String(runId), "rerun"],
-                token: token?.trimmingCharacters(in: .whitespacesAndNewlines)
+                token: normalizedOptional(token)
             )
             return nil
         } catch let failure as RepositoryGitHubHTTPFailure {
@@ -48,7 +48,7 @@ struct RepositoryGitHubProviderClient: Sendable {
         _ request: RepositoryGitHubStatusRequest,
         nowMillis: UInt64 = currentMillis()
     ) async -> RepositoryGitHubProviderStatusModel {
-        let token = request.token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = normalizedOptional(request.token)
         do {
             let repository = try await get(
                 GitHubRepositoryResponse.self,
@@ -109,7 +109,7 @@ struct RepositoryGitHubProviderClient: Sendable {
         } catch let error as RepositoryGitHubHTTPFailure {
             return Self.failureStatus(
                 error,
-                token: token,
+                hasToken: token != nil,
                 nowMillis: nowMillis
             )
         } catch {
@@ -282,7 +282,7 @@ struct RepositoryGitHubProviderClient: Sendable {
         request.setValue("Aetower", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        if let token, !token.isEmpty {
+        if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await http.transport(request)
@@ -348,10 +348,9 @@ struct RepositoryGitHubProviderClient: Sendable {
 
     private static func failureStatus(
         _ error: RepositoryGitHubHTTPFailure,
-        token: String?,
+        hasToken: Bool,
         nowMillis: UInt64
     ) -> RepositoryGitHubProviderStatusModel {
-        let hasToken = token?.isEmpty == false
         if error.statusCode == 401 || error.statusCode == 403 || (error.statusCode == 404 && !hasToken) {
             return RepositoryGitHubProviderStatusModel(
                 status: "auth_needed",
