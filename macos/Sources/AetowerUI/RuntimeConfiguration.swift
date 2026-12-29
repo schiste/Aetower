@@ -1,8 +1,12 @@
 import Foundation
 
 struct RuntimeConfiguration: Sendable {
+    // Use the startup snapshot for inherited subprocess settings too. Keep it
+    // out of the instance so diagnostics describing configuration omit it.
+    static let subprocessEnvironment = ProcessInfo.processInfo.environment
+
     static let current = RuntimeConfiguration(
-        environment: ProcessInfo.processInfo.environment,
+        environment: subprocessEnvironment,
         homeDirectory: NSHomeDirectory()
     )
 
