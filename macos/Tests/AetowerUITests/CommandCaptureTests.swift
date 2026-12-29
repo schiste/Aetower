@@ -8,6 +8,15 @@ import Glibc
 @testable import AetowerUI
 
 final class CommandCaptureTests: XCTestCase {
+    func testCommandDiscoveryUsesConfiguredSearchPath() throws {
+        let result = try CommandCapture.run(
+            executable: "/usr/bin/env",
+            arguments: ["sh", "-c", #"test -n "$PATH" && command -v sh >/dev/null"#],
+            timeout: 5
+        )
+        XCTAssertEqual(result.exitCode, 0)
+    }
+
     func testBothStreamsExceedPipeCapacityAndStdinGetsEOF() throws {
         let result = try CommandCapture.run(
             executable: "/bin/sh",
