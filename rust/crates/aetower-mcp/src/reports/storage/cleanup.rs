@@ -1,4 +1,5 @@
 use super::*;
+use crate::reports::file_cache::FileCache;
 
 #[derive(Clone, Debug)]
 pub(super) struct ArtifactRule {
@@ -69,15 +70,6 @@ struct StorageArtifactTaxonomyRule {
     cleanup_consequence: Option<String>,
     manifest_names: Option<Vec<String>>,
 }
-
-type TaxonomyFileFingerprint = Option<(u64, u64)>;
-type TaxonomyRuleCache = BTreeMap<
-    PathBuf,
-    (
-        TaxonomyFileFingerprint,
-        Option<Vec<StorageArtifactTaxonomyRule>>,
-    ),
->;
 
 #[derive(Clone, Debug)]
 struct RebuildCostObservation {
@@ -3297,36 +3289,21 @@ fn taxonomy_rules_for_path(path: &Path) -> Vec<StorageArtifactTaxonomyRule> {
 }
 
 fn read_taxonomy_rules(path: &Path) -> Option<Vec<StorageArtifactTaxonomyRule>> {
-    static CACHE: OnceLock<Mutex<TaxonomyRuleCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let fingerprint = taxonomy_file_fingerprint(path);
-    {
-        let guard = lock_or_recover(cache);
-        if let Some((cached_fingerprint, cached_rules)) = guard.get(path)
-            && cached_fingerprint == &fingerprint
-        {
-            return cached_rules.clone();
-        }
-    }
-
-    let rules = fs::read_to_string(path)
-        .ok()
-        .and_then(|content| serde_json::from_str::<StorageArtifactTaxonomyConfig>(&content).ok())
-        .map(|config| config.rules);
-    let mut guard = lock_or_recover(cache);
-    guard.insert(path.to_path_buf(), (fingerprint, rules.clone()));
-    rules
-}
-
-fn taxonomy_file_fingerprint(path: &Path) -> Option<(u64, u64)> {
-    let metadata = fs::metadata(path).ok()?;
-    let modified_millis = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or_default();
-    Some((metadata.len(), modified_millis))
+    static CACHE: OnceLock<FileCache<Vec<StorageArtifactTaxonomyRule>>> = OnceLock::new();
+    CACHE
+        .get_or_init(FileCache::default)
+        .read(
+            path,
+            || {
+                let content = fs::read_to_string(path).ok()?;
+                let config =
+                    serde_json::from_str::<StorageArtifactTaxonomyConfig>(&content).ok()?;
+                Some(config.rules)
+            },
+            // Large configurations remain usable but are not retained across scans.
+            |_, length| length <= 256 * 1024,
+        )
+        .map(|rules| (*rules).clone())
 }
 
 fn taxonomy_rule_matches(rule: &StorageArtifactTaxonomyRule, path: &Path, name: &str) -> bool {
