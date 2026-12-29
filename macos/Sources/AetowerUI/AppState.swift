@@ -317,13 +317,14 @@ public final class AppState {
     private(set) var monitorViewModel = MonitorViewModel.empty
     let processResponsiveness = ProcessResponsivenessMonitor()
     public private(set) var historySnapshots: [SystemSnapshot] = []
-    public private(set) var historyLoadError: String?
+    private var historyLoadPhase = HistoryLoadPhase.idle
+    public var historyLoadError: String? { historyLoadPhase.error }
     public private(set) var historyRangeSummary: HistoryRangeSummary?
     public private(set) var historyStoreSummary: HistoryRangeSummary?
     public private(set) var historyMaintenanceReport: HistoryMaintenanceReport?
-    public private(set) var historyIsLoading = false
-    public private(set) var historyIsLoadingMore = false
-    public private(set) var historyLoadStatus: String?
+    public var historyIsLoading: Bool { historyLoadPhase.isRefreshing }
+    public var historyIsLoadingMore: Bool { historyLoadPhase.isPaging }
+    public var historyLoadStatus: String? { historyLoadPhase.status }
     public private(set) var historyHasMore = false
     public private(set) var historyLastLoadDurationMillis = 0.0
     public private(set) var historyUiDiagnostics = HistoryUiDiagnosticsSummary.empty
@@ -950,10 +951,7 @@ public final class AppState {
         appBecameActiveTask = nil
         appResignedActiveTask?.cancel()
         appResignedActiveTask = nil
-        historyLoadTask?.cancel()
-        historyLoadTask = nil
-        historyDiffTask?.cancel()
-        historyDiffTask = nil
+        cancelHistoryRequests()
         selfMemoryAttributionTask?.cancel()
         selfMemoryAttributionTask = nil
         diagnosticsLoadTask?.cancel()
@@ -988,6 +986,8 @@ public final class AppState {
         pendingForcedStorageOwnershipRoots = nil
         repositoryInventoryRefreshState = nil
         storageScanController.stop()
+        storageHygieneIsLoading = false
+        storageScanJob = nil
         storageRootChangeMonitor.stop()
         lagMonitor.stop()
         lagMonitoringActive = false
@@ -1539,27 +1539,34 @@ public final class AppState {
         uiPerformanceBudgetDiagnostics = .empty
     }
 
+    private func cancelHistoryRequests() {
+        if historyLoadPhase.isRefreshing { lastHistoryLoadDate = .distantPast }
+        historyLoadPhase.cancel()
+        historyLoadTask?.cancel()
+        historyLoadTask = nil
+        historyDiffTask?.cancel()
+        historyDiffTask = nil
+        historySnapshotDiffIsLoading = false
+    }
+
     public func clearHistory() {
         if let error = bridge.clearHistory() {
             lastError = error
             return
         }
+        cancelHistoryRequests()
         historySnapshots = []
-        historyLoadError = "Persisted history was cleared."
+        historyLoadPhase = .settled(status: nil, error: "Persisted history was cleared.")
         historyRangeSummary = nil
         historyStoreSummary = nil
         historyMaintenanceReport = nil
         historyHasMore = false
-        historyLoadStatus = nil
         historyLastLoadDurationMillis = 0
         historyUiDiagnostics = .empty
-        historySnapshotDiffIsLoading = false
         historySnapshotDiff = nil
         historySnapshotDiffError = nil
         historyCompareBeforeMillis = nil
         historyCompareAfterMillis = nil
-        historyDiffTask?.cancel()
-        historyDiffTask = nil
         timelinePayloadDiagnostics = .empty
         uiPerformanceBudgetDiagnostics = .empty
         loadDiagnostics(force: true)
@@ -1570,11 +1577,7 @@ public final class AppState {
         if visible {
             ensureHistoryLoaded()
         } else {
-            historyLoadTask?.cancel()
-            historyDiffTask?.cancel()
-            historyIsLoading = false
-            historyIsLoadingMore = false
-            historySnapshotDiffIsLoading = false
+            cancelHistoryRequests()
         }
     }
 
@@ -5262,15 +5265,9 @@ public final class AppState {
         let endMillis = historyRangeEndOverrideMillis.map { min($0, liveEndMillis) } ?? liveEndMillis
         let rangeMillis = UInt64(historyWindowSeconds * 1000)
         let startMillis = endMillis >= rangeMillis ? endMillis - rangeMillis : 0
-        historyRangeStartMillis = startMillis
-        historyRangeEndMillis = endMillis
         let bridge = self.bridge
-
+        let request = historyLoadPhase.refresh()
         historyLoadTask?.cancel()
-        historyIsLoading = true
-        historyIsLoadingMore = false
-        historyLoadStatus = "Preparing local history…"
-        historyLoadError = nil
         historyLoadTask = Task(priority: .utility) { [weak self] in
             let loadStarted = CFAbsoluteTimeGetCurrent()
             let summaryResult = bridge.historyRangeSummaryResult(startMillis: startMillis, endMillis: endMillis)
@@ -5293,11 +5290,13 @@ public final class AppState {
             }
             let snapshots = pageResult.snapshots.sorted { $0.capturedAtMillis < $1.capturedAtMillis }
             await MainActor.run {
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.historyLoadPhase.owns(request) else { return }
                 let durationMillis = (CFAbsoluteTimeGetCurrent() - loadStarted) * 1000.0
                 let entityCount = snapshots.reduce(into: 0) { count, sample in
                     count += sample.entities.count
                 }
+                self.historyRangeStartMillis = startMillis
+                self.historyRangeEndMillis = endMillis
                 self.historyRangeSummary = summary
                 self.historyStoreSummary = summary
                 self.historySnapshots = snapshots
@@ -5312,7 +5311,7 @@ public final class AppState {
                     changeSummaryCount: self.historyUiDiagnostics.changeSummaryCount
                 )
                 self.historyHasMore = UInt64(snapshots.count) < (summary?.rangeCount ?? 0)
-                self.historyLoadError = self.historyLoadErrorMessage(
+                let loadError = self.historyLoadErrorMessage(
                     summaryError: summaryResult.errorMessage,
                     pageError: pageResult.errorMessage,
                     rangeSummary: summary,
@@ -5320,14 +5319,15 @@ public final class AppState {
                 )
                 self.resetHistoryComparisonIfNeeded()
                 self.refreshHistorySnapshotDiff()
-                self.historyLoadStatus = self.historyStatusMessage(
+                let status = self.historyStatusMessage(
                     summary: summary,
                     loadedCount: snapshots.count,
                     durationMillis: durationMillis,
                     maintenance: nil,
                     isLoadMore: false
                 )
-                self.historyIsLoading = false
+                self.historyLoadPhase.finish(request, status: status, error: loadError)
+                self.historyLoadTask = nil
                 self.recordLocalDiagnosticsEvent(
                     level: .info,
                     subsystem: .persistence,
@@ -5349,18 +5349,15 @@ public final class AppState {
 
     public func loadMoreHistory() {
         guard historyVisible,
-              !historyIsLoading,
-              !historyIsLoadingMore,
               historyHasMore,
-              let oldestMillis = historySnapshots.first?.capturedAtMillis
+              let oldestMillis = historySnapshots.first?.capturedAtMillis,
+              case let .success(request) = historyLoadPhase.older()
         else {
             return
         }
         let startMillis = historyRangeStartMillis
         let endMillis = historyRangeEndMillis
         let bridge = self.bridge
-        historyIsLoadingMore = true
-        historyLoadStatus = "Loading older persisted samples…"
         historyLoadTask?.cancel()
         historyLoadTask = Task(priority: .utility) { [weak self] in
             let pageLoadStarted = CFAbsoluteTimeGetCurrent()
@@ -5375,12 +5372,15 @@ public final class AppState {
             let olderSnapshots = pageResult.snapshots
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.historyLoadPhase.owns(request) else { return }
                 let durationMillis = (CFAbsoluteTimeGetCurrent() - loadStarted) * 1000.0
                 if let errorMessage = pageResult.errorMessage {
-                    self.historyLoadError = "Failed to load older persisted samples: \(errorMessage)"
-                    self.historyLoadStatus = "Older persisted samples could not be loaded."
-                    self.historyIsLoadingMore = false
+                    self.historyLoadPhase.finish(
+                        request,
+                        status: "Older persisted samples could not be loaded.",
+                        error: "Failed to load older persisted samples: \(errorMessage)"
+                    )
+                    self.historyLoadTask = nil
                     return
                 }
                 let existing = Set(self.historySnapshots.map(\.sequence))
@@ -5404,8 +5404,6 @@ public final class AppState {
                 let appendedUniqueSamples = !uniqueOlder.isEmpty
                 self.historyHasMore = UInt64(self.historySnapshots.count) < rangeCount
                     && appendedUniqueSamples
-                self.historyIsLoadingMore = false
-                self.historyLoadError = nil
                 self.resetHistoryComparisonIfNeeded()
                 self.refreshHistorySnapshotDiff()
                 self.recordLocalDiagnosticsEvent(
@@ -5421,12 +5419,13 @@ public final class AppState {
                         DiagnosticsField(key: "added_count", value: String(uniqueOlder.count)),
                     ]
                 )
+                let status: String?
                 if olderSnapshots.isEmpty {
-                    self.historyLoadStatus = "Reached the beginning of readable persisted history for this range."
+                    status = "Reached the beginning of readable persisted history for this range."
                 } else if !appendedUniqueSamples {
-                    self.historyLoadStatus = "No additional unique persisted samples were returned for this range."
+                    status = "No additional unique persisted samples were returned for this range."
                 } else {
-                    self.historyLoadStatus = self.historyStatusMessage(
+                    status = self.historyStatusMessage(
                         summary: self.historyRangeSummary,
                         loadedCount: self.historySnapshots.count,
                         durationMillis: durationMillis,
@@ -5434,6 +5433,8 @@ public final class AppState {
                         isLoadMore: true
                     )
                 }
+                self.historyLoadPhase.finish(request, status: status)
+                self.historyLoadTask = nil
             }
         }
     }
@@ -5490,7 +5491,7 @@ public final class AppState {
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 let currentBefore = self.historyCompareBeforeMillis.map { min($0, self.historyCompareAfterMillis ?? $0) }
                 let currentAfter = self.historyCompareAfterMillis.map { max($0, self.historyCompareBeforeMillis ?? $0) }
                 guard currentBefore == normalizedBefore, currentAfter == normalizedAfter else {
