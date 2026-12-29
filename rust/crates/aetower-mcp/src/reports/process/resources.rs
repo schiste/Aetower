@@ -178,64 +178,36 @@ fn run_lsof(args: &[String]) -> Result<String, String> {
     Ok(text)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn fd_record_count(bytes: i32, record_size: usize, capacity: usize) -> Option<usize> {
+    let bytes = usize::try_from(bytes).ok()?;
+    let count = bytes.checked_div(record_size)?;
+    (count > 0 && count <= capacity && bytes.is_multiple_of(record_size)).then_some(count)
+}
+
 #[cfg(target_os = "macos")]
 fn native_process_fd_count(pid: u32) -> Option<usize> {
-    const PROC_PIDLISTFDS: i32 = 1;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct ProcFdInfo {
-        proc_fd: i32,
-        proc_fdtype: u32,
-    }
-
-    let Ok(pid) = i32::try_from(pid) else {
-        return None;
-    };
-    let record_size = std::mem::size_of::<ProcFdInfo>();
-    let required_bytes = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
-    if required_bytes <= 0 {
-        return None;
-    }
-    let capacity = usize::try_from(required_bytes)
-        .ok()?
-        .checked_div(record_size)?;
-    if capacity == 0 || capacity > 200_000 {
-        return None;
-    }
+    let pid = i32::try_from(pid).ok()?;
+    let record_size = std::mem::size_of::<libc::proc_fdinfo>();
+    let flavor = libc::PROC_PIDLISTFDS;
+    // SAFETY: PROC_PIDLISTFDS accepts a null buffer with size zero as
+    // a size query. No descriptor or memory ownership is transferred.
+    let required_bytes = unsafe { libc::proc_pidinfo(pid, flavor, 0, std::ptr::null_mut(), 0) };
+    let capacity = fd_record_count(required_bytes, record_size, 200_000)?;
     let mut fds = vec![
-        ProcFdInfo {
+        libc::proc_fdinfo {
             proc_fd: 0,
             proc_fdtype: 0,
         };
         capacity
     ];
-    let returned_bytes = unsafe {
-        proc_pidinfo(
-            pid,
-            PROC_PIDLISTFDS,
-            0,
-            fds.as_mut_ptr().cast(),
-            i32::try_from(fds.len().checked_mul(record_size)?).ok()?,
-        )
-    };
-    if returned_bytes <= 0 {
-        return None;
-    }
-    usize::try_from(returned_bytes)
-        .ok()?
-        .checked_div(record_size)
-}
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn proc_pidinfo(
-        pid: i32,
-        flavor: i32,
-        arg: u64,
-        buffer: *mut std::ffi::c_void,
-        buffersize: i32,
-    ) -> i32;
+    let buffer_size = i32::try_from(std::mem::size_of_val(fds.as_slice())).ok()?;
+    // SAFETY: fds is an aligned array of Darwin proc_fdinfo records with
+    // integer fields. proc_pidinfo writes synchronously to that exclusive
+    // buffer, bounded by its actual byte size even if the FD list grew.
+    let returned_bytes =
+        unsafe { libc::proc_pidinfo(pid, flavor, 0, fds.as_mut_ptr().cast(), buffer_size) };
+    fd_record_count(returned_bytes, record_size, capacity)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -318,4 +290,15 @@ fn parse_lsof_columns(line: &str) -> Option<LsofColumns<'_>> {
         node: parts[7],
         name: parts[8..].join(" "),
     })
+}
+
+#[test]
+fn fd_counts_require_whole_records_within_the_supplied_buffer() {
+    for bytes in [-1, 0, 7, 9, 17, 24] {
+        assert_eq!(fd_record_count(bytes, 8, 2), None);
+    }
+    assert_eq!(fd_record_count(8, 8, 2), Some(1));
+    assert_eq!(fd_record_count(16, 8, 2), Some(2));
+    assert_eq!(fd_record_count(1_600_000, 8, 200_000), Some(200_000));
+    assert_eq!(fd_record_count(1_600_008, 8, 200_000), None);
 }

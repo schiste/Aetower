@@ -13,7 +13,10 @@ use std::{fs::File, io::Read, path::Path, ptr};
 
 struct OwnedCf(CFTypeRef);
 impl OwnedCf {
-    fn new(value: CFTypeRef) -> Option<Self> {
+    /// # Safety
+    /// `value` must be null or transfer one owned Core Foundation reference
+    /// under the Create Rule. The caller must not release that reference.
+    unsafe fn from_create(value: CFTypeRef) -> Option<Self> {
         if value.is_null() {
             None
         } else {
@@ -23,6 +26,8 @@ impl OwnedCf {
 }
 impl Drop for OwnedCf {
     fn drop(&mut self) {
+        // SAFETY: from_create accepted a non-null +1 reference. This wrapper
+        // cannot be copied and releases its reference exactly once.
         unsafe { CFRelease(self.0) };
     }
 }
@@ -35,37 +40,42 @@ pub(super) fn read(bundle: &str) -> Option<String> {
         .take(1_048_577)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() > 1_048_576 {
+    if bytes.is_empty() || bytes.len() > 1_048_576 {
         return None;
     }
-    let data = OwnedCf::new(
-        unsafe {
+    // SAFETY: CFDataCreate copies exactly the initialized bytes of the live
+    // slice. Its non-null result transfers one Create reference to data.
+    let data = unsafe {
+        OwnedCf::from_create(
             CFDataCreate(
                 kCFAllocatorDefault,
                 bytes.as_ptr(),
                 bytes.len().try_into().ok()?,
             )
-        }
-        .cast(),
-    )?;
-    let mut error = ptr::null_mut();
-    let plist = OwnedCf::new(unsafe {
-        CFPropertyListCreateWithData(
+            .cast(),
+        )
+    }?;
+    // SAFETY: data owns the CFData passed to this synchronous parser. Both
+    // optional outputs may be null. The wrapper takes its new plist reference.
+    let plist = unsafe {
+        OwnedCf::from_create(CFPropertyListCreateWithData(
             kCFAllocatorDefault,
             data.0.cast(),
             kCFPropertyListImmutable,
             ptr::null_mut(),
-            &mut error,
-        )
-    });
-    let _error = OwnedCf::new(error.cast());
-    let plist = plist?;
+            ptr::null_mut(),
+        ))
+    }?;
+    // SAFETY: plist owns a live, non-null CF object. Type IDs can be
+    // queried before downcasting to the dictionary API.
     if unsafe { CFGetTypeID(plist.0) != CFDictionaryGetTypeID() } {
         return None;
     }
     let key_bytes = b"CFBundleShortVersionString";
-    let key = OwnedCf::new(
-        unsafe {
+    // SAFETY: The static UTF-8 bytes cover the exact length passed to the
+    // copying constructor. Its Create reference transfers to key.
+    let key = unsafe {
+        OwnedCf::from_create(
             CFStringCreateWithBytes(
                 kCFAllocatorDefault,
                 key_bytes.as_ptr(),
@@ -73,21 +83,33 @@ pub(super) fn read(bundle: &str) -> Option<String> {
                 kCFStringEncodingUTF8,
                 0,
             )
-        }
-        .cast(),
-    )?;
+            .cast(),
+        )
+    }?;
+    // SAFETY: plist was checked as a dictionary and key is a live CFString.
+    // The returned value is borrowed from the immutable plist until it drops.
     let value = unsafe { CFDictionaryGetValue(plist.0 as CFDictionaryRef, key.0) };
+    // SAFETY: Short-circuiting excludes null. Property list dictionaries
+    // retain Core Foundation objects, so the borrowed type query is valid.
     if value.is_null() || unsafe { CFGetTypeID(value) != CFStringGetTypeID() } {
         return None;
     }
     let value = value as CFStringRef;
+    // SAFETY: The type check established CFString, still retained by plist.
     let length = unsafe { CFStringGetLength(value) };
+    if length <= 0 {
+        return None;
+    }
+    // SAFETY: length counts UTF-16 code units as required by the sizing API.
     let capacity = unsafe { CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) };
-    if !(0..=65536).contains(&capacity) {
+    if !(1..=65536).contains(&capacity) {
         return None;
     }
     let mut result = vec![0; capacity as usize];
     let mut used = 0;
+    // SAFETY: The immutable, retained string still spans the measured range.
+    // result has capacity bytes of exclusive storage and used is a separate
+    // writable CFIndex. Neither pointer escapes this synchronous conversion.
     let converted = unsafe {
         CFStringGetBytes(
             value,
@@ -182,6 +204,17 @@ mod tests {
         );
         fs::remove_file(&alias.0).unwrap();
     }
+    #[test]
+    fn skips_empty_and_oversized_version_buffers() {
+        let fixture = Fixture::new();
+        for value in [String::new(), "v".repeat(65_537)] {
+            fixture.write(&format!(
+                "<key>CFBundleShortVersionString</key><string>{value}</string>"
+            ));
+            assert_eq!(super::read(fixture.path()), None);
+        }
+    }
+
     #[test]
     fn unsupported_missing_and_malformed_versions_keep_cli_results() {
         let fixture = Fixture::new();
