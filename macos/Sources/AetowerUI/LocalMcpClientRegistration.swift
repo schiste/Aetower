@@ -342,12 +342,24 @@ struct LocalMcpClientRegistrar {
         let parentURL = url.deletingLastPathComponent()
         try fileManager.createDirectory(at: parentURL, withIntermediateDirectories: true, attributes: nil)
 
+        return try updateClaudeDesktopConfig(at: url, commandPath: commandPath, socketPath: socketPath)
+    }
+
+    static func updateClaudeDesktopConfig(at url: URL, commandPath: String, socketPath: String) throws -> Bool {
+        func object(_ value: Any?, key: String) throws -> [String: Any] {
+            guard let value else { return [:] }
+            guard let dictionary = value as? [String: Any] else {
+                throw RegistrationError.invalidJsonRoot("\(url.path) (\(key))")
+            }
+            return dictionary
+        }
+
         var root = try loadJsonObject(at: url)
-        var mcpServers = root["mcpServers"] as? [String: Any] ?? [:]
+        var mcpServers = try object(root["mcpServers"], key: "mcpServers")
         // Preserve any unknown sibling keys the user may have set on the
         // "aetower" entry (e.g. env, type, cwd). We only overwrite command
         // and args; everything else is carried through untouched.
-        var entry = mcpServers["aetower"] as? [String: Any] ?? [:]
+        var entry = try object(mcpServers["aetower"], key: "mcpServers.aetower")
         let existingCommand = entry["command"] as? String
         let existingArgs = entry["args"] as? [String]
         if existingCommand == commandPath && existingArgs == [socketPath] {
@@ -540,7 +552,9 @@ args = ["\(socketPath)"]
             return [:]
         }
         let data = try Data(contentsOf: url)
-        if data.trimmingAsciiWhitespaceAndNewlines().isEmpty {
+        // Only empty input or JSON whitespace is a blank configuration. Invalid
+        // text must reach the decoder and fail before any existing file is replaced.
+        if data.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) {
             return [:]
         }
         let object = try JSONSerialization.jsonObject(with: data)
@@ -665,21 +679,5 @@ args = ["\(socketPath)"]
                 return detail
             }
         }
-    }
-}
-
-private extension Data {
-    func trimmingAsciiWhitespaceAndNewlines() -> Data {
-        let allowed = CharacterSet.whitespacesAndNewlines.inverted
-        guard let string = String(data: self, encoding: .utf8),
-              let range = string.rangeOfCharacter(from: allowed)
-        else {
-            return Data()
-        }
-        let trimmed = string[range.lowerBound...]
-        guard let lastRange = trimmed.rangeOfCharacter(from: allowed, options: .backwards) else {
-            return Data()
-        }
-        return Data(trimmed[...lastRange.lowerBound].utf8)
     }
 }
