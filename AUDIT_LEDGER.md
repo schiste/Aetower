@@ -690,3 +690,7 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 ### #3 · B–D · Website generation
 
 - Counted Markdown input reads before rendering. The real gate failed in 0.249 s. Each of 27 documentation sources now supplies both metadata and HTML from the same lines, reducing document reads from 54 to 27. The four standalone Markdown pages still read once each. The check passed in 0.219 s. All 35 generated HTML pages and the sitemap matched byte for byte. Shell links, destinations and page order are unchanged.
+
+### #3 · B–D · Await-in-loop guard
+
+- The Swift and Worker gate rejected serial item loads, repeated probes and network calls in synthetic braced loops. A Swift argument label initially caused false positives, now covered. The clean scan took 0.163 s. It permits paced delays and a counted list of polling operations from browser readiness, status polling and device login. The lexical check cannot infer transitive I/O through helper calls or arbitrary unbraced JavaScript. Rust runtime I/O is synchronous, guarded by the query and overlap tests above.
