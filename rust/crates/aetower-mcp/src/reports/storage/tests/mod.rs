@@ -2778,6 +2778,94 @@ fn storage_index_open_backfills_rollups_before_raw_delta_budget() {
 }
 
 #[test]
+fn storage_reclaim_totals_match_and_upgrade_legacy_estimates() -> rusqlite::Result<()> {
+    let guard = storage_index_test_guard();
+    let index = StorageSizeIndex::open_in_directory_for_test(&guard.directory);
+    let roots = [guard.directory.join("reclaim")];
+    let now = storage_now_millis();
+    let mut metrics = StorageScanMetrics::default();
+    for (bytes, tier, safety, role, truncated) in [
+        (10, "safe", "safe", "cache", false),
+        (20, "rebuildable", "review", "build-artifact", false),
+        (30, "safe", "safe", "cache", true),
+        (40, "risky", "risky", "unknown", false),
+        (50, "safe", "safe", "system-data", false),
+        (60, "safe", "blocked", "cache", false),
+    ] {
+        let path = roots[0].join(format!("row-{bytes}"));
+        let mut row = seeded_index_row(&roots[0], &path, bytes, tier, None, None, None, now);
+        row.storage_role = role.to_owned();
+        row.safety = safety.to_owned();
+        row.truncated = truncated;
+        index.store_indexed_row(&row, &mut metrics);
+    }
+    must_ok(
+        index.flush_pending_rows_checked(),
+        "persist reclaim fixtures",
+    );
+    let check = || {
+        let summaries = index.load_index_summaries(&roots);
+        let domains = index.load_storage_domains(&roots, 10);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(domains.len(), 1);
+        let summary = &summaries[0];
+        let domain = &domains[0];
+        let buckets = [
+            summary.safe_reclaimable_bytes,
+            summary.maybe_reclaimable_bytes,
+            summary.review_required_bytes,
+            summary.dangerous_user_data_bytes,
+        ];
+        assert_eq!(buckets, [10, 50, 40, 110]);
+        assert_eq!(summary.inventory_size_bytes, buckets.iter().sum::<u64>());
+        assert_eq!(domain.physical_bytes, summary.inventory_size_bytes);
+        assert_eq!(
+            buckets,
+            [
+                domain.safely_reclaimable_now_bytes,
+                domain.maybe_reclaimable_bytes,
+                domain.review_required_bytes,
+                domain.dangerous_user_data_bytes,
+            ]
+        );
+    };
+    assert_eq!(
+        index.load_index_summaries(&roots)[0].safe_reclaimable_bytes,
+        10
+    );
+    must_ok(
+        index.backfill_materialized_storage_index_now(),
+        "rebuild domain",
+    );
+    check();
+
+    let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    // Same row count and timestamp, but the prior policy double-counted bytes.
+    sql.execute(
+        "UPDATE storage_index_meta SET value = ?1
+                 WHERE key = 'materialized_storage_index_generation'",
+        [format!("6:{now}")],
+    )?;
+    sql.execute_batch(
+        "UPDATE storage_index_summary SET safe_reclaimable_bytes = 999;
+         UPDATE storage_domain SET safely_reclaimable_now_bytes = 999;
+         INSERT INTO storage_situation_snapshot VALUES ('legacy','[]',1,1,'test',6,999,999,0,'{}');"
+    )?;
+    must_ok(
+        index.backfill_materialized_storage_index_now(),
+        "upgrade existing totals",
+    );
+    check();
+    let snapshots: i64 = sql.query_row(
+        "SELECT COUNT(*) FROM storage_situation_snapshot",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(snapshots, 0);
+    Ok(())
+}
+
+#[test]
 fn storage_index_backfills_materialized_schema_from_legacy_file_index() {
     let root = test_root("materialized-schema-backfill");
     let index_dir = test_root("materialized-schema-backfill-index");

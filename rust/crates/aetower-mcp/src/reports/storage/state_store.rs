@@ -1621,7 +1621,7 @@ impl StorageSizeIndex {
         let mut statement =
             connection.prepare("SELECT DISTINCT source_root FROM storage_file_index")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        let source_roots = rows.flatten().collect::<BTreeSet<_>>();
+        let source_roots = rows.collect::<rusqlite::Result<BTreeSet<_>>>()?;
         refresh_materialized_storage_index_for_roots(connection, &source_roots)?;
         set_materialized_storage_index_generation(connection, &generation)?;
         connection.execute(
@@ -6495,65 +6495,94 @@ fn prune_storage_growth_history(
     Ok(())
 }
 
+// Indexed rows have fewer facts than live cleanup candidates. Classify each
+// row exactly once, with protected data taking precedence over all estimates.
+const STORAGE_RECLAIM_AGGREGATE_SQL: &str = "WITH classified AS (
+    SELECT physical_bytes, logical_bytes, is_directory, last_scan_millis, truncated,
+           CASE
+             WHEN kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
+                           'app-launch-item', 'app-preferences', 'app-receipt',
+                           'ai-session-data', 'offline-media', 'colima-vm',
+                           'docker-vm', 'ios-backup', 'mail-attachments',
+                           'message-attachments', 'local-snapshot')
+               OR storage_role IN ('application', 'app-data', 'agent-data',
+                                   'offline-media', 'system-data', 'user-data')
+               OR cleanup_tier IN ('blocked', 'dangerous')
+               OR safety IN ('blocked', 'dangerous') THEN 'dangerous'
+             WHEN cleanup_tier IN ('safe', 'rebuildable')
+               AND safety = 'safe' AND truncated = 0 THEN 'safe'
+             WHEN cleanup_tier IN ('safe', 'rebuildable')
+               OR (cleanup_tier IN ('review', 'expensive') AND storage_role IN
+                   ('cache', 'build-artifact', 'dependency-tree', 'temporary', 'environment'))
+               THEN 'maybe'
+             ELSE 'review'
+           END AS bucket
+    FROM storage_file_index WHERE source_root = ?1
+)
+SELECT COUNT(*),
+       COUNT(*) FILTER (WHERE is_directory <> 0),
+       COUNT(*) FILTER (WHERE is_directory = 0),
+       COALESCE(SUM(logical_bytes), 0),
+       COALESCE(SUM(physical_bytes), 0),
+       COALESCE(SUM(physical_bytes) FILTER (WHERE bucket = 'safe'), 0),
+       COALESCE(SUM(physical_bytes) FILTER (WHERE bucket = 'maybe'), 0),
+       COALESCE(SUM(physical_bytes) FILTER (WHERE bucket = 'review'), 0),
+       COALESCE(SUM(physical_bytes) FILTER (WHERE bucket = 'dangerous'), 0),
+       COALESCE(MIN(last_scan_millis), 0),
+       COALESCE(MAX(last_scan_millis), 0),
+       COALESCE(MAX(truncated), 0)
+FROM classified";
+
+fn indexed_reclaim_totals(
+    connection: &Connection,
+    source_root: &str,
+) -> rusqlite::Result<MaterializedStorageDomainAggregate> {
+    connection.query_row(
+        STORAGE_RECLAIM_AGGREGATE_SQL,
+        params![source_root],
+        materialized_storage_domain_aggregate_from_sql,
+    )
+}
+
+fn store_index_summary(
+    connection: &Connection,
+    source_root: &str,
+    captured_at_millis: Option<u64>,
+    totals: &MaterializedStorageDomainAggregate,
+) -> rusqlite::Result<()> {
+    // Rebuilding derived buckets must not change the original capture time.
+    let sql_integer = |value: u64| value.min(i64::MAX as u64) as i64;
+    connection.execute(
+        "INSERT OR REPLACE INTO storage_index_summary (
+            source_root, captured_at_millis, item_count, inventory_size_bytes,
+            safe_reclaimable_bytes, maybe_reclaimable_bytes, review_required_bytes,
+            dangerous_user_data_bytes
+         ) VALUES (?1, COALESCE(?2, (SELECT captured_at_millis FROM storage_index_summary
+                                     WHERE source_root = ?1), ?3),
+                   ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            source_root,
+            captured_at_millis.map(sql_integer),
+            sql_integer(totals.completed_at_millis),
+            sql_integer(totals.item_count),
+            sql_integer(totals.physical_bytes),
+            sql_integer(totals.safely_reclaimable_now_bytes),
+            sql_integer(totals.maybe_reclaimable_bytes),
+            sql_integer(totals.review_required_bytes),
+            sql_integer(totals.dangerous_user_data_bytes),
+        ],
+    )?;
+    Ok(())
+}
+
 fn refresh_storage_index_summaries_and_top_offenders(
     transaction: &rusqlite::Transaction<'_>,
     source_roots: &BTreeSet<String>,
     captured_at_millis: u64,
 ) -> rusqlite::Result<()> {
     for source_root in source_roots {
-        transaction.execute(
-            "INSERT OR REPLACE INTO storage_index_summary (
-                source_root, captured_at_millis, item_count, inventory_size_bytes,
-                safe_reclaimable_bytes, maybe_reclaimable_bytes, review_required_bytes,
-                dangerous_user_data_bytes
-             )
-             SELECT ?1, ?2, COUNT(*), COALESCE(SUM(physical_bytes), 0),
-                    COALESCE(SUM(CASE
-                        WHEN cleanup_tier IN ('safe', 'rebuildable') AND safety = 'safe'
-                        THEN physical_bytes ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN cleanup_tier IN ('safe', 'rebuildable') AND safety <> 'safe'
-                          AND NOT (
-                            kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
-                                     'app-launch-item', 'app-preferences', 'app-receipt',
-                                     'ai-session-data', 'offline-media', 'colima-vm',
-                                     'docker-vm', 'ios-backup', 'mail-attachments',
-                                     'message-attachments', 'local-snapshot')
-                            OR storage_role IN ('application', 'app-data', 'agent-data',
-                                                'offline-media', 'system-data', 'user-data')
-                            OR cleanup_tier IN ('blocked', 'dangerous')
-                            OR safety IN ('blocked', 'dangerous')
-                          )
-                        THEN physical_bytes ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN (cleanup_tier = 'review' OR safety = 'review')
-                          AND NOT (
-                            kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
-                                     'app-launch-item', 'app-preferences', 'app-receipt',
-                                     'ai-session-data', 'offline-media', 'colima-vm',
-                                     'docker-vm', 'ios-backup', 'mail-attachments',
-                                     'message-attachments', 'local-snapshot')
-                            OR storage_role IN ('application', 'app-data', 'agent-data',
-                                                'offline-media', 'system-data', 'user-data')
-                            OR cleanup_tier IN ('blocked', 'dangerous')
-                            OR safety IN ('blocked', 'dangerous')
-                          )
-                        THEN physical_bytes ELSE 0 END), 0),
-                    COALESCE(SUM(CASE
-                        WHEN kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
-                                      'app-launch-item', 'app-preferences', 'app-receipt',
-                                      'ai-session-data', 'offline-media', 'colima-vm',
-                                      'docker-vm', 'ios-backup', 'mail-attachments',
-                                      'message-attachments', 'local-snapshot')
-                          OR storage_role IN ('application', 'app-data', 'agent-data',
-                                              'offline-media', 'system-data', 'user-data')
-                          OR cleanup_tier IN ('blocked', 'dangerous')
-                          OR safety IN ('blocked', 'dangerous')
-                        THEN physical_bytes ELSE 0 END), 0)
-             FROM storage_file_index
-             WHERE source_root = ?1",
-            params![source_root, captured_at_millis.min(i64::MAX as u64) as i64,],
-        )?;
+        let totals = indexed_reclaim_totals(transaction, source_root)?;
+        store_index_summary(transaction, source_root, Some(captured_at_millis), &totals)?;
         transaction.execute(
             "INSERT OR REPLACE INTO storage_top_offender (
                 source_root, path, kind, cleanup_tier, physical_bytes,
@@ -6718,6 +6747,8 @@ fn record_generation_growth_deltas(
     Ok(())
 }
 
+const RECLAIM_GENERATION_PREFIX: &str = "reclaim-v2:";
+
 fn materialized_storage_index_generation(connection: &Connection) -> rusqlite::Result<String> {
     connection.query_row(
         "SELECT COUNT(*), COALESCE(MAX(last_scan_millis), 0)
@@ -6726,7 +6757,11 @@ fn materialized_storage_index_generation(connection: &Connection) -> rusqlite::R
         |row| {
             let row_count: i64 = row.get(0)?;
             let max_scan_millis: i64 = row.get(1)?;
-            Ok(format!("{}:{}", row_count.max(0), max_scan_millis.max(0)))
+            Ok(format!(
+                "{RECLAIM_GENERATION_PREFIX}{}:{}",
+                row_count.max(0),
+                max_scan_millis.max(0)
+            ))
         },
     )
 }
@@ -6735,6 +6770,15 @@ fn set_materialized_storage_index_generation(
     connection: &Connection,
     generation: &str,
 ) -> rusqlite::Result<()> {
+    // Situation snapshots merge cached bucket maxima. An old overlapping
+    // estimate would otherwise outlive the corrected materialized totals.
+    connection.execute(
+        "DELETE FROM storage_situation_snapshot WHERE EXISTS (
+            SELECT 1 FROM storage_index_meta
+            WHERE key = 'materialized_storage_index_generation' AND value NOT LIKE ?1
+        )",
+        params![format!("{RECLAIM_GENERATION_PREFIX}%")],
+    )?;
     connection.execute(
         "INSERT OR REPLACE INTO storage_index_meta (key, value)
          VALUES ('materialized_storage_index_generation', ?1)",
@@ -6945,62 +6989,8 @@ fn refresh_materialized_storage_domain_job_for_root(
     connection: &Connection,
     source_root: &str,
 ) -> rusqlite::Result<()> {
-    let aggregate = connection.query_row(
-        "SELECT COUNT(*),
-                COALESCE(SUM(CASE WHEN is_directory <> 0 THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN is_directory = 0 THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(logical_bytes), 0),
-                COALESCE(SUM(physical_bytes), 0),
-                COALESCE(SUM(CASE
-                    WHEN cleanup_tier IN ('safe', 'rebuildable') AND safety = 'safe'
-                    THEN physical_bytes ELSE 0 END), 0),
-                COALESCE(SUM(CASE
-                    WHEN cleanup_tier IN ('safe', 'rebuildable') AND safety <> 'safe'
-                      AND NOT (
-                        kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
-                                 'app-launch-item', 'app-preferences', 'app-receipt',
-                                 'ai-session-data', 'offline-media', 'colima-vm',
-                                 'docker-vm', 'ios-backup', 'mail-attachments',
-                                 'message-attachments', 'local-snapshot')
-                        OR storage_role IN ('application', 'app-data', 'agent-data',
-                                            'offline-media', 'system-data', 'user-data')
-                        OR cleanup_tier IN ('blocked', 'dangerous')
-                        OR safety IN ('blocked', 'dangerous')
-                      )
-                    THEN physical_bytes ELSE 0 END), 0),
-                COALESCE(SUM(CASE
-                    WHEN (cleanup_tier = 'review' OR safety = 'review')
-                      AND NOT (
-                        kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
-                                 'app-launch-item', 'app-preferences', 'app-receipt',
-                                 'ai-session-data', 'offline-media', 'colima-vm',
-                                 'docker-vm', 'ios-backup', 'mail-attachments',
-                                 'message-attachments', 'local-snapshot')
-                        OR storage_role IN ('application', 'app-data', 'agent-data',
-                                            'offline-media', 'system-data', 'user-data')
-                        OR cleanup_tier IN ('blocked', 'dangerous')
-                        OR safety IN ('blocked', 'dangerous')
-                      )
-                    THEN physical_bytes ELSE 0 END), 0),
-                COALESCE(SUM(CASE
-                    WHEN kind IN ('macos-app-bundle', 'app-support-data', 'app-container',
-                                  'app-launch-item', 'app-preferences', 'app-receipt',
-                                  'ai-session-data', 'offline-media', 'colima-vm',
-                                  'docker-vm', 'ios-backup', 'mail-attachments',
-                                  'message-attachments', 'local-snapshot')
-                      OR storage_role IN ('application', 'app-data', 'agent-data',
-                                          'offline-media', 'system-data', 'user-data')
-                      OR cleanup_tier IN ('blocked', 'dangerous')
-                      OR safety IN ('blocked', 'dangerous')
-                    THEN physical_bytes ELSE 0 END), 0),
-                COALESCE(MIN(last_scan_millis), 0),
-                COALESCE(MAX(last_scan_millis), 0),
-                COALESCE(MAX(truncated), 0)
-         FROM storage_file_index
-         WHERE source_root = ?1",
-        params![source_root],
-        materialized_storage_domain_aggregate_from_sql,
-    )?;
+    let aggregate = indexed_reclaim_totals(connection, source_root)?;
+    store_index_summary(connection, source_root, None, &aggregate)?;
     if aggregate.item_count == 0 {
         connection.execute(
             "DELETE FROM storage_domain WHERE source_root = ?1 AND source = 'storage_file_index'",
