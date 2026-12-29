@@ -526,7 +526,7 @@ def release_context(env: dict[str, str]) -> ReleaseContext:
     )
 
 
-@dataclass
+@dataclass(frozen=True)
 class AppcastMetadata:
     version: str
     build: str
@@ -552,7 +552,7 @@ def parse_appcast(data: bytes, feed_url: str | None = None) -> AppcastMetadata:
         return (value or "").strip()
 
     length_raw = enclosure.attrib.get("length", "").strip()
-    if not re.fullmatch(r"[0-9]+", length_raw) or int(length_raw) == 0:
+    if not re.fullmatch(r"0*[1-9][0-9]*", length_raw):
         raise ValueError("Enclosure length must be a positive byte count")
     return AppcastMetadata(
         version=text("sparkle:shortVersionString"),
@@ -588,9 +588,9 @@ def validate_appcast_metadata(
         ),
     )
     validator.require(
-        bool(appcast.enclosure_url) and bool(appcast.ed_signature),
+        bool(appcast.ed_signature),
         f"{label} appcast signed archive",
-        f"archive={appcast.enclosure_url or 'missing'} signature={'present' if appcast.ed_signature else 'missing'}",
+        f"archive={appcast.enclosure_url} signature={'present' if appcast.ed_signature else 'missing'}",
     )
 
 

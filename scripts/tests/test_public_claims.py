@@ -1,4 +1,6 @@
 """Offline release checks against synthetic plist, appcast and privacy fixtures."""
+import ast
+import inspect
 from pathlib import Path
 import plistlib
 import runpy
@@ -12,6 +14,24 @@ CLAIMS = runpy.run_path(str(ROOT / "scripts/validate-public-claims.py"))
 FEED = "https://example.org/releases/appcast.xml"
 
 
+def redundant_url_checks(source):
+    """Report truth checks on the required URL, leaving optional metadata alone."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "bool":
+            tested = node.args
+        elif isinstance(node, ast.BoolOp):
+            tested = node.values[:-1]
+        elif isinstance(node, (ast.If, ast.IfExp)):
+            tested = [node.test]
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            tested = [node.operand]
+        else:
+            continue
+        for value in tested:
+            if isinstance(value, ast.Attribute) and value.attr == "enclosure_url":
+                yield value.lineno
+
+
 def appcast(archive="Aetower.zip", length="42"):
     return (
         f'<rss xmlns:sparkle="{CLAIMS["SPARKLE_NS"]}"><channel><item>'
@@ -23,6 +43,35 @@ def appcast(archive="Aetower.zip", length="42"):
 
 
 class PublicClaimsTests(unittest.TestCase):
+    def test_consumers_trust_parsed_url(self):
+        self.assertEqual(list(redundant_url_checks("bool(item.enclosure_url)\nitem.enclosure_url or '-'")), [1, 2])
+        self.assertFalse(list(redundant_url_checks("bool(item.ed_signature)")))
+        source = (ROOT / "scripts/validate-public-claims.py").read_text()
+        self.assertEqual(list(redundant_url_checks(source)), [])
+
+    def test_parse_archive_length_once(self):
+        source = inspect.getsource(CLAIMS["parse_appcast"])
+        conversions = [
+            node.args[0].id for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "int"
+            and node.args and isinstance(node.args[0], ast.Name)
+        ]
+        self.assertEqual(len(conversions), len(set(conversions)))
+
+    def test_archive_url_required_but_signature_failure_is_reported(self):
+        with self.assertRaisesRegex(ValueError, "Missing release URL"):
+            CLAIMS["parse_appcast"](appcast(""), FEED)
+        unsigned = appcast(length="00042").replace(b'sparkle:edSignature="fixture"', b"")
+        parsed = CLAIMS["parse_appcast"](unsigned, FEED)
+        self.assertEqual(parsed.enclosure_length, 42)
+        validator = CLAIMS["ClaimsValidator"]()
+        unused = Path("unused")
+        ctx = CLAIMS["ReleaseContext"](unused, unused, unused, unused, unused,
+                                       "https://example.org", FEED, None, None, None)
+        CLAIMS["validate_appcast_metadata"](validator, parsed, ctx, "local")
+        self.assertEqual([failure.name for failure in validator.failures], ["local appcast signed archive"])
+        self.assertIn("signature=missing", validator.failures[0].detail)
+
     def test_plist_types(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "Contents/Info.plist"

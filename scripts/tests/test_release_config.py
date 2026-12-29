@@ -64,6 +64,13 @@ class ReleaseConfigTests(unittest.TestCase):
         result = self.execute("package-macos.sh", **enabled, AETOWER_NOTARIZE="1")
         self.assertEqual(result.returncode, 83)
 
+    def test_release_urls_are_required_even_with_a_base(self):
+        config = runpy.run_path(str(SCRIPTS / "check-release-config.py"))
+        self.assertTrue(config["public_feed"](""))
+        for base in (None, "https://example.org/releases/appcast.xml"):
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, "Missing release URL"):
+                config["release_url"]("", relative_to=base)
+
     def test_optional_public_url(self):
         valid = runpy.run_path(str(SCRIPTS / "check-release-config.py"))["public_feed"]
         for url in ["", "https://example.org/feed", "https://example.org:443/@stable?lang=fr#notes"]:
