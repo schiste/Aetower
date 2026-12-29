@@ -354,7 +354,10 @@ enum RepositorySummaryBuilder {
             guard let repoRoot = item.attribution.repoRoot else { return nil }
             return (repoRoot, item)
         }, by: \.0)
-        let footprintsByRoot = Dictionary(uniqueKeysWithValues: report.repoFootprints.map { ($0.repoRoot, $0) })
+        let footprintsByRoot = Dictionary(
+            report.repoFootprints.lazy.map { ($0.repoRoot, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         return report.repositoryInventory.map { inventory in
             let root = inventory.repoRoot

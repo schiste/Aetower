@@ -611,6 +611,114 @@ final class StorageHygieneModelsTests: XCTestCase {
         XCTAssertEqual(display.cache.report.roots, [root])
     }
 
+    private func withRepositoryCache(
+        _ check: (String, StorageHygieneReportModel, URL, [String: Any]) throws -> Void
+    ) throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = support.appendingPathComponent("Repo")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let previous = StorageSupportDirectoryOverride.applicationSupportURL
+        StorageSupportDirectoryOverride.applicationSupportURL = support
+        defer {
+            StorageSupportDirectoryOverride.applicationSupportURL = previous
+            try? FileManager.default.removeItem(at: support)
+        }
+        let template = Self.minimalStorageReportJSON(root: root.path)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(template.utf8)) as? [String: Any])
+        payload["repository_inventory"] = [[
+            "id": "repo", "repo_root": root.path, "repo_name": "Repo", "discovered_root": root.path,
+        ]]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let report = try AetowerJSON.snakeCaseDecoder().decode(StorageHygieneReportModel.self, from: data)
+        StorageHygieneReportCacheStore.save(
+            report: report, rawJSON: String(decoding: data, as: UTF8.self), roots: [root.path], maxDepth: 5, limit: 80
+        )
+        let url = try XCTUnwrap(
+            storageSupportFileURL(fileName: "storage-hygiene-report-cache-v1.json", createDirectory: false)
+        )
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        try check(root.path, report, url, record)
+    }
+
+    func testDuplicateFingerprintCannotVerifyAnOtherwiseDisplayableReport() throws {
+        try withRepositoryCache { root, report, url, record in
+            let audit = { StorageHygieneReportCacheStore.auditRepositoryFingerprints(report: report, roots: [root]) }
+            let initial = audit()
+            XCTAssertEqual(initial.checkedRepositoryCount, 1)
+            XCTAssertFalse(initial.hasChangedRepositories)
+            XCTAssertNil(initial.unavailableReason)
+            var ambiguous = record
+            let fingerprints = try XCTUnwrap(record["repositories"] as? [[String: Any]])
+            ambiguous["repositories"] = fingerprints + fingerprints
+            try JSONSerialization.data(withJSONObject: ambiguous).write(to: url)
+            let rejected = audit()
+            XCTAssertEqual(rejected.checkedRepositoryCount, 0)
+            XCTAssertNotNil(rejected.unavailableReason)
+            guard case .stale = StorageHygieneReportCacheStore.loadIfValid(roots: [root]),
+                  case let .hit(display) = StorageHygieneReportCacheStore.loadForDisplay(roots: [root])
+            else { return XCTFail("Only the separately encoded report is displayable") }
+            XCTAssertTrue(display.isStale)
+            XCTAssertEqual(display.cache.report.repositoryInventory.count, 1)
+        }
+    }
+
+    func testIncompatibleSchemasStayPreviewOnlyWithoutRewritingTheRecord() throws {
+        try withRepositoryCache { root, report, url, record in
+            XCTAssertEqual(record["schemaVersion"] as? Int, 6)
+            for version in [5, 7] {
+                var incompatible = record
+                incompatible["schemaVersion"] = version
+                let bytes = try JSONSerialization.data(withJSONObject: incompatible)
+                try bytes.write(to: url)
+                let audit = StorageHygieneReportCacheStore.auditRepositoryFingerprints(report: report, roots: [root])
+                XCTAssertNotNil(audit.unavailableReason)
+                guard case .stale = StorageHygieneReportCacheStore.loadIfValid(roots: [root]),
+                      case let .hit(display) = StorageHygieneReportCacheStore.loadForDisplay(roots: [root])
+                else { return XCTFail("A different schema requires refresh") }
+                XCTAssertEqual(display.staleReason, "cache schema changed")
+                XCTAssertEqual(try Data(contentsOf: url), bytes)
+            }
+        }
+    }
+
+    func testAmbiguousReportsPreserveLastGoodCacheAndLiveSummariesKeepTheFirstSize() throws {
+        try withRepositoryCache { root, _, url, record in
+            let original = try Data(contentsOf: url)
+            let raw = try XCTUnwrap(record["reportJson"] as? String)
+            let base = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+            let inventory = try XCTUnwrap(base["repository_inventory"] as? [[String: Any]])
+            let sizes: [[String: Any]] = [0, 42].map { size in
+                [
+                    "id": "footprint-\(size)", "repo_root": root, "repo_name": "Repo", "current_size_bytes": size,
+                    "artifact_bytes": size, "item_count": 1, "growth_window": "", "caveats": [],
+                ]
+            }
+            for (key, rows) in [("repository_inventory", inventory + inventory), ("repo_footprints", sizes)] {
+                var payload = base
+                payload[key] = rows
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let live = try AetowerJSON.snakeCaseDecoder().decode(StorageHygieneReportModel.self, from: data)
+                let json = String(decoding: data, as: UTF8.self)
+                try original.write(to: url)
+                StorageHygieneReportCacheStore.save(report: live, rawJSON: json, roots: [root], maxDepth: 5, limit: 80)
+                XCTAssertEqual(try Data(contentsOf: url), original)
+                var corrupt = record
+                corrupt["reportJson"] = json
+                try JSONSerialization.data(withJSONObject: corrupt).write(to: url)
+                guard case .miss = StorageHygieneReportCacheStore.loadForDisplay(roots: [root]) else {
+                    return XCTFail("Ambiguous cached roots must never reach the dashboard")
+                }
+                if key == "repo_footprints" {
+                    let summaries = RepositorySummaryBuilder.staticSummaries(
+                        report: live, scorecardsByRoot: [:], projectForRoot: { _ in nil },
+                        previousSizeByRoot: [:], baselineSizeByRoot: [:], hasBaseline: false
+                    )
+                    XCTAssertEqual(summaries.map(\.currentSizeBytes), [0])
+                }
+            }
+        }
+    }
+
     @MainActor
     func testPartialForensicReportDoesNotPublishVerifiedEstimate() throws {
         let temporarySupportURL = FileManager.default
