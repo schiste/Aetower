@@ -81,6 +81,26 @@ cargo test --locked --manifest-path rust/Cargo.toml -p aetower-mcp -- --test-thr
 cargo test --locked --manifest-path rust/Cargo.toml -p aetower-helper -- --test-threads=1
 ```
 
+### Rust line coverage
+
+Use the LLVM tools from the pinned Rust compiler to measure test binaries
+without changing the build used by the regular gate.
+
+```sh
+rustup component add llvm-tools-preview
+python3 -B scripts/measure-rust-coverage.py
+```
+
+The two feature graphs compile in `rust/target/coverage`. The runner collects
+Cargo's test executables, runs them serially with temporary home directories
+and merges only profiles from that run. It counts instrumented `.rs` files
+under each workspace crate's `src/`, including inline test modules. Dedicated
+test files (`tests/`, `tests.rs`, `*_tests.rs`), doctests, build scripts and
+dependencies are outside that metric. Keep the system temporary directory
+outside any Git worktree so storage fixtures do not inherit repository
+protections. Linux results omit macOS-only code. Use the regular test gate for correctness
+and timing.
+
 ### Swift
 
 Build the Rust bridge before running `AetowerUITests`. This creates
