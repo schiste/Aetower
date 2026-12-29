@@ -1370,3 +1370,10 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - Keep tags and normal dispatch on macos-15. Allow only an explicit manual switch to one standard Intel runner. No matrix or automatic retry.
 
 - The gate failed on the previous workflow and rejects an unlisted runner. Eight dependency policy tests and actionlint passed. Reviewed dispatch defaults, tag behavior, compiler cache architecture keys and unchanged permissions.
+
+### #11 Fleet v2 — approved breaking migration, transport
+
+- FleetService.swift:24,95,253 exposed a legacy plaintext listener and dialed arbitrary Bonjour endpoints. Require a dedicated Keychain credential before advertising, separate v2 discovery and enforce TLS 1.2 PSK AES-GCM on both paths. No legacy fallback.
+- FleetService.swift:166,259 exported and requested data without negotiated membership checks. Verify metadata before application traffic. Close every view's live sessions synchronously on credential replacement. Shared keys confer group access, not device identity.
+
+- The gate rejected the previous transport. A cycle test caught a credential-to-service dependency, now removed. 649 Python cases ran (two platform skips), strict SwiftLint and 13 stubbed Swift lifecycle cases passed. Reviewed stale callbacks, weak owners, bounded framing and key replacement. Real TLS loopback tests are pending macOS.

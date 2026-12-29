@@ -9,6 +9,15 @@ public final class FleetService {
     public private(set) var peers: [FleetPeer] = []
     public private(set) var isEnabled = false
 
+    @ObservationIgnored private var key: FleetKey?
+    private(set) var failure: String?
+    private static let active = NSHashTable<FleetService>.weakObjects()
+
+    static func replaceKey(with key: FleetKey?) throws {
+        for service in active.allObjects { service.stop() }
+        try FleetKey.replace(with: key)
+    }
+
     private var browser: NWBrowser?
     private var listener: NWListener?
     private weak var state: AppState?
@@ -21,7 +30,7 @@ public final class FleetService {
     /// outlived the 5-second poll interval.
     private var activeConnections: [String: NWConnection] = [:]
 
-    private static let serviceType = "_aetower._tcp"
+    private static let serviceType = "_aetower-v2._tcp"
     /// Peers whose lastSeen is older than this are visually marked stale.
     nonisolated static let stalenessThreshold: TimeInterval = 30
 
@@ -52,6 +61,8 @@ public final class FleetService {
         // a rapid stop/start could pass a guard on isEnabled twice and
         // create duplicate listeners, browsers, and timers.
         guard listener == nil else { return }
+        failure = nil
+        Self.active.add(self)
         self.state = state
         startAdvertising(state: state)
         guard let listener else { return }
@@ -69,6 +80,8 @@ public final class FleetService {
     }
 
     public func stop() {
+        Self.active.remove(self)
+        key = nil
         isEnabled = false
         state = nil
         for connection in incoming.values {
@@ -92,7 +105,13 @@ public final class FleetService {
 
     private func startAdvertising(state: AppState) {
         do {
-            let listener = try NWListener(using: .tcp)
+            guard let key = try FleetKey.load() else {
+                stop()
+                failure = "Pair this Mac before enabling Fleet."
+                return
+            }
+            self.key = key
+            let listener = try NWListener(using: key.parameters())
             listener.service = NWListener.Service(type: Self.serviceType)
             listener.newConnectionHandler = { [weak self, weak state, weak listener] connection in
                 Task { @MainActor in
@@ -111,7 +130,9 @@ public final class FleetService {
                     guard let self, let listener, self.listener === listener else { return }
                     switch listenerState {
                     case .ready: self.isEnabled = true
-                    case .failed, .cancelled: self.stop()
+                    case .failed, .cancelled:
+                        self.stop()
+                        self.failure = "Fleet advertising stopped. Check local network access."
                     default: break
                     }
                 }
@@ -120,6 +141,7 @@ public final class FleetService {
             self.listener = listener
         } catch {
             stop()
+            failure = "Could not open secure Fleet sharing. Check Keychain and network access."
         }
     }
 
@@ -145,7 +167,7 @@ public final class FleetService {
             [weak self, weak connection, weak state] data, _, eof, error in
             Task { @MainActor in
                 guard let self, let connection, self.incoming[id] === connection else { return }
-                guard let state, error == nil, let chunk = data else {
+                guard FleetKey.authenticated(connection), let state, error == nil, let chunk = data else {
                     self.closeIncoming(connection)
                     return
                 }
@@ -208,7 +230,7 @@ public final class FleetService {
 
         for result in results {
             guard case let .service(name, _, _, _) = result.endpoint else { continue }
-            let isLocal = name == localName || name.hasPrefix(localName)
+            let isLocal = name == localName
 
             freshEndpoints[name] = result.endpoint
 
@@ -218,7 +240,7 @@ public final class FleetService {
                 updated.append(existing)
             } else {
                 var peer = FleetPeer(id: name, name: name, isLocal: isLocal)
-                if isLocal { syncLocalPeerMetrics(&peer) }
+                if isLocal { syncLocalPeerMetrics(&peer) } else { peer.lastSeen = .distantPast }
                 updated.append(peer)
             }
         }
@@ -251,13 +273,25 @@ public final class FleetService {
                 finishPoll(old, for: peerId)
             }
 
-            let connection = NWConnection(to: endpoint, using: .tcp)
+            guard let key else { return }
+            let connection: NWConnection
+            do {
+                connection = try NWConnection(to: endpoint, using: key.parameters())
+            } catch {
+                stop()
+                failure = "Fleet TLS is unavailable."
+                return
+            }
             activeConnections[peerId] = connection
             connection.stateUpdateHandler = { [weak self, weak connection] connState in
                 Task { @MainActor in
                     guard let self, let connection, self.activeConnections[peerId] === connection else { return }
                     switch connState {
                     case .ready:
+                        guard FleetKey.authenticated(connection) else {
+                            self.finishPoll(connection, for: peerId)
+                            return
+                        }
                         self.requestSnapshot(on: connection, for: peerId)
                     case .failed, .cancelled:
                         self.finishPoll(connection, for: peerId)
