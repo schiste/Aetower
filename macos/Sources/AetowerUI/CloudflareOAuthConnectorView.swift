@@ -17,9 +17,8 @@ struct CloudflareOAuthConnectorView: View {
     private let onCredentialChanged: () -> Void
 
     @State private var credentialSource: ProviderCredentialSource = .none
-    @State private var isConnecting = false
-    @State private var isRegistering = false
-    @State private var statusMessage: String?
+    @State private var phase: OAuthConnectorPhase = .idle
+    @State private var oauthTask: Task<Void, Never>?
     @State private var authSession: ASWebAuthenticationSession?
     @State private var presentationProvider = CloudflareOAuthPresentationProvider()
 
@@ -83,7 +82,7 @@ struct CloudflareOAuthConnectorView: View {
                     } label: {
                         Label("Register OAuth client", systemImage: "plus.circle")
                     }
-                    .disabled(isConnecting || isRegistering)
+                    .disabled(phase.isBusy)
                 }
 
                 Button {
@@ -91,9 +90,9 @@ struct CloudflareOAuthConnectorView: View {
                 } label: {
                     Label("Connect Cloudflare", systemImage: "cloud")
                 }
-                .disabled(isConnecting || isRegistering)
+                .disabled(phase.isBusy)
 
-                if isConnecting || isRegistering {
+                if phase.isBusy {
                     ProgressView()
                         .controlSize(.small)
                 }
@@ -104,11 +103,12 @@ struct CloudflareOAuthConnectorView: View {
                     } label: {
                         Label("Disconnect OAuth", systemImage: "xmark.circle")
                     }
+                    .disabled(phase.isDisconnecting)
                 }
             }
             .controlSize(.small)
 
-            if let statusMessage {
+            if let statusMessage = phase.message {
                 Text(statusMessage)
                     .font(AetowerDesign.Typography.metadata)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
@@ -122,10 +122,21 @@ struct CloudflareOAuthConnectorView: View {
         }
         .onAppear(perform: reloadCredentialSource)
         .onDisappear {
-            authSession?.cancel()
-            authSession = nil
-            isConnecting = false
-            isRegistering = false
+            phase.cancel()
+            cancelAuthorization()
+        }
+    }
+
+    private func cancelAuthorization() {
+        authSession?.cancel()
+        authSession = nil
+        oauthTask?.cancel()
+        oauthTask = nil
+    }
+
+    private func fail(_ message: String, for attempt: UUID) {
+        if phase.fail(message, for: attempt) {
+            oauthTask = nil
         }
     }
 
@@ -145,16 +156,12 @@ struct CloudflareOAuthConnectorView: View {
         SettingsStore.normalizedCloudflareOAuthRedirectURI(redirectURI)
     }
 
-    private var scopes: [String] {
-        normalizedScopesText
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-    }
-
     private func connect() {
+        guard !phase.isBusy else { return }
         let appliedClientID = normalizedClientID
         let appliedAccountID = normalizedAccountID
         let appliedScopesText = normalizedScopesText
+        let requestedScopes = appliedScopesText.split(whereSeparator: \.isWhitespace).map(String.init)
         let appliedRedirectURI = normalizedRedirectURI
         accountID = appliedAccountID
         clientID = appliedClientID
@@ -162,16 +169,17 @@ struct CloudflareOAuthConnectorView: View {
         redirectURI = appliedRedirectURI
 
         guard !appliedClientID.isEmpty else {
-            statusMessage = "Set a Cloudflare OAuth client ID first."
+            phase.validationFailed("Set a Cloudflare OAuth client ID first.")
             return
         }
         guard let callbackScheme = URL(string: appliedRedirectURI)?.scheme,
               !callbackScheme.isEmpty
         else {
-            statusMessage = "Set a valid Cloudflare OAuth redirect URI first."
+            phase.validationFailed("Set a valid Cloudflare OAuth redirect URI first.")
             return
         }
 
+        guard let attempt = phase.begin(.openBrowser) else { return }
         onConfigurationApplied(
             appliedAccountID,
             appliedClientID,
@@ -184,7 +192,7 @@ struct CloudflareOAuthConnectorView: View {
             let authURL = try client.authorizationURL(
                 clientID: appliedClientID,
                 redirectURI: appliedRedirectURI,
-                scopes: scopes,
+                scopes: requestedScopes,
                 state: pkce.state,
                 codeChallenge: pkce.codeChallenge
             )
@@ -193,51 +201,55 @@ struct CloudflareOAuthConnectorView: View {
                 callbackScheme: callbackScheme,
                 clientID: appliedClientID,
                 redirectURI: appliedRedirectURI,
-                requestedScopes: scopes,
+                requestedScopes: requestedScopes,
                 pkce: pkce,
-                client: client
+                client: client,
+                attempt: attempt
             )
         } catch {
-            statusMessage = error.localizedDescription
-            isConnecting = false
+            fail(error.localizedDescription, for: attempt)
         }
     }
 
     private func registerClient() {
+        guard !phase.isBusy else { return }
         let appliedAccountID = normalizedAccountID
         let appliedScopesText = normalizedScopesText
+        let requestedScopes = appliedScopesText.split(whereSeparator: \.isWhitespace).map(String.init)
         let appliedRedirectURI = normalizedRedirectURI
         accountID = appliedAccountID
         scopesText = appliedScopesText
         redirectURI = appliedRedirectURI
 
         guard !appliedAccountID.isEmpty else {
-            statusMessage = "Set a Cloudflare account ID first."
+            phase.validationFailed("Set a Cloudflare account ID first.")
             return
         }
         guard URL(string: appliedRedirectURI)?.scheme?.isEmpty == false else {
-            statusMessage = "Set a valid Cloudflare OAuth redirect URI first."
+            phase.validationFailed("Set a valid Cloudflare OAuth redirect URI first.")
             return
         }
         guard let apiToken = apiTokenProvider()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !apiToken.isEmpty
         else {
-            statusMessage = "Set a Cloudflare API token first."
+            phase.validationFailed("Set a Cloudflare API token first.")
             return
         }
 
-        isRegistering = true
-        statusMessage = "Registering Cloudflare OAuth client."
-        Task { @MainActor in
-            defer { isRegistering = false }
+        guard let attempt = phase.begin(.registerClient) else { return }
+        oauthTask = Task { @MainActor in
+            guard phase.owns(attempt) else { return }
             do {
                 let registeredClientID = try await CloudflareOAuthPKCEClient.live
                     .registerOAuthClient(
                         accountID: appliedAccountID,
                         apiToken: apiToken,
                         redirectURI: appliedRedirectURI,
-                        scopes: scopes
+                        scopes: requestedScopes
                     )
+                try Task.checkCancellation()
+                guard try phase.receive(.success("Registered Cloudflare OAuth client."), for: attempt) else { return }
+                oauthTask = nil
                 clientID = registeredClientID
                 onConfigurationApplied(
                     appliedAccountID,
@@ -245,9 +257,8 @@ struct CloudflareOAuthConnectorView: View {
                     appliedScopesText,
                     appliedRedirectURI
                 )
-                statusMessage = "Registered Cloudflare OAuth client."
             } catch {
-                statusMessage = error.localizedDescription
+                fail(error.localizedDescription, for: attempt)
             }
         }
     }
@@ -259,44 +270,42 @@ struct CloudflareOAuthConnectorView: View {
         redirectURI: String,
         requestedScopes: [String],
         pkce: CloudflareOAuthPKCE,
-        client: CloudflareOAuthPKCEClient
+        client: CloudflareOAuthPKCEClient,
+        attempt: UUID
     ) {
-        authSession?.cancel()
-        isConnecting = true
-        statusMessage = "Opening Cloudflare authorization."
+        guard phase.owns(attempt) else { return }
         let session = ASWebAuthenticationSession(
             url: url,
             callbackURLScheme: callbackScheme
         ) { callbackURL, error in
             Task { @MainActor in
+                guard case .working(let current, .starting(.openBrowser)) = phase, current == attempt else { return }
                 authSession = nil
                 if let error {
-                    statusMessage = error.localizedDescription
-                    isConnecting = false
+                    fail(error.localizedDescription, for: attempt)
                     return
                 }
                 guard let callbackURL else {
-                    statusMessage = "Cloudflare OAuth returned no callback URL."
-                    isConnecting = false
+                    fail("Cloudflare OAuth returned no callback URL.", for: attempt)
                     return
                 }
-                await handleCallback(
+                handleCallback(
                     callbackURL,
                     clientID: clientID,
                     redirectURI: redirectURI,
                     requestedScopes: requestedScopes,
                     pkce: pkce,
-                    client: client
+                    client: client,
+                    attempt: attempt
                 )
             }
         }
         session.presentationContextProvider = presentationProvider
         session.prefersEphemeralWebBrowserSession = false
         authSession = session
-        if !session.start() {
+        if !session.start(), phase.owns(attempt) {
             authSession = nil
-            isConnecting = false
-            statusMessage = "Cloudflare OAuth browser session could not start."
+            fail("Cloudflare OAuth browser session could not start.", for: attempt)
         }
     }
 
@@ -306,48 +315,58 @@ struct CloudflareOAuthConnectorView: View {
         redirectURI: String,
         requestedScopes: [String],
         pkce: CloudflareOAuthPKCE,
-        client: CloudflareOAuthPKCEClient
-    ) async {
+        client: CloudflareOAuthPKCEClient,
+        attempt: UUID
+    ) {
         let callback = CloudflareOAuthPKCEClient.parseCallbackURL(callbackURL)
         guard callback.state == pkce.state else {
-            statusMessage = "Cloudflare OAuth state did not match."
-            isConnecting = false
+            fail("Cloudflare OAuth state did not match.", for: attempt)
             return
         }
         if let error = callback.error {
-            statusMessage = callback.errorDescription ?? "Cloudflare OAuth failed: \(error)."
-            isConnecting = false
+            fail(callback.errorDescription ?? "Cloudflare OAuth failed: \(error).", for: attempt)
             return
         }
         guard let code = callback.code, !code.isEmpty else {
-            statusMessage = "Cloudflare OAuth returned no authorization code."
-            isConnecting = false
+            fail("Cloudflare OAuth returned no authorization code.", for: attempt)
             return
         }
 
-        statusMessage = "Exchanging Cloudflare authorization code."
         do {
-            let token = try await client.exchangeCode(
-                clientID: clientID,
-                code: code,
-                redirectURI: redirectURI,
-                codeVerifier: pkce.codeVerifier
-            )
-            try await store(token, requestedScopes: requestedScopes, client: client)
+            guard try phase.receive(.exchange, for: attempt) else { return }
         } catch {
-            statusMessage = error.localizedDescription
+            fail(error.localizedDescription, for: attempt)
+            return
         }
-        isConnecting = false
+        oauthTask = Task { @MainActor in
+            guard phase.owns(attempt) else { return }
+            do {
+                let token = try await client.exchangeCode(
+                    clientID: clientID,
+                    code: code,
+                    redirectURI: redirectURI,
+                    codeVerifier: pkce.codeVerifier
+                )
+                try Task.checkCancellation()
+                guard phase.owns(attempt) else { return }
+                try await store(token, requestedScopes: requestedScopes, client: client, attempt: attempt)
+            } catch {
+                fail(error.localizedDescription, for: attempt)
+            }
+        }
     }
 
     private func store(
         _ token: CloudflareOAuthAccessToken,
         requestedScopes: [String],
-        client: CloudflareOAuthPKCEClient
+        client: CloudflareOAuthPKCEClient,
+        attempt: UUID
     ) async throws {
         let capturedAtMillis = ProviderOAuthCredential.currentMillis()
         let expiresAtMillis = try token.expiresAtMillis(capturedAtMillis: capturedAtMillis)
         let identity = try? await client.fetchUserIdentity(accessToken: token.accessToken)
+        try Task.checkCancellation()
+        guard phase.owns(attempt) else { return }
         let credential = ProviderOAuthCredential(
             accessToken: token.accessToken,
             refreshToken: token.refreshToken,
@@ -358,44 +377,40 @@ struct CloudflareOAuthConnectorView: View {
         )
         let stored = ProviderCredentialStore().storeOAuthCredential(credential, for: .cloudflare)
         guard stored else {
-            statusMessage = "Could not store Cloudflare OAuth token in Keychain."
+            fail("Could not store Cloudflare OAuth token in Keychain.", for: attempt)
             return
         }
-        statusMessage = identity.map { "Connected to Cloudflare as \($0)." }
+        let message = identity.map { "Connected to Cloudflare as \($0)." }
             ?? "Connected to Cloudflare."
+        try phase.receive(.success(message), for: attempt)
+        oauthTask = nil
         reloadCredentialSource()
         onCredentialChanged()
     }
 
     private func disconnect() {
-        authSession?.cancel()
-        authSession = nil
-        isConnecting = true
-        statusMessage = "Disconnecting Cloudflare OAuth."
-        let accessToken = ProviderCredentialStore()
-            .oauthCredential(for: .cloudflare)?
-            .accessToken
+        guard let attempt = phase.begin(.disconnect(provider: "Cloudflare")) else { return }
+        cancelAuthorization()
+        let store = ProviderCredentialStore()
+        let accessToken = store.oauthCredential(for: .cloudflare)?.accessToken
         let clientID = normalizedClientID
+        store.clearOAuthCredential(for: .cloudflare)
+        reloadCredentialSource()
+        onCredentialChanged()
 
+        // Revocation targets the captured token even if the connector disappears.
+        // Never clear a replacement credential when this request completes.
         Task { @MainActor in
-            defer {
-                ProviderCredentialStore().clearOAuthCredential(for: .cloudflare)
-                reloadCredentialSource()
-                onCredentialChanged()
-                isConnecting = false
-            }
-            guard let accessToken, !accessToken.isEmpty, !clientID.isEmpty else {
-                statusMessage = "Cloudflare OAuth disconnected."
-                return
-            }
             do {
-                try await CloudflareOAuthPKCEClient.live.revoke(
-                    accessToken: accessToken,
-                    clientID: clientID
-                )
-                statusMessage = "Cloudflare OAuth disconnected."
+                if let accessToken, !accessToken.isEmpty, !clientID.isEmpty {
+                    try await CloudflareOAuthPKCEClient.live.revoke(
+                        accessToken: accessToken,
+                        clientID: clientID
+                    )
+                }
+                try phase.receive(.success("Cloudflare OAuth disconnected."), for: attempt)
             } catch {
-                statusMessage = "Cloudflare OAuth cleared locally; revoke failed: \(error.localizedDescription)"
+                fail("Cloudflare OAuth cleared locally; revoke failed: \(error.localizedDescription)", for: attempt)
             }
         }
     }
