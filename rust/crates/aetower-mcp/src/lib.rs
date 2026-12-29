@@ -1105,14 +1105,18 @@ struct ProcessActionCommandResult {
     stderr: String,
 }
 
+#[cfg(test)]
+type TestOperatorConfirmation = fn(&str) -> Result<(), String>;
+
 #[derive(Debug, Clone, Default)]
 struct ProcessActionRequestContext {
     action_id: Option<String>,
     reason: Option<String>,
     expected_targets: Vec<ProcessActionTargetIdentity>,
     restore_nice_value: Option<i32>,
-    privileged_helper_approved: bool,
-    require_operator_confirmation: bool,
+    retry_requested: bool,
+    #[cfg(test)]
+    test_confirmation: Option<TestOperatorConfirmation>,
 }
 
 const PROCESS_ACTION_APPROVAL_TTL: Duration = Duration::from_secs(120);
@@ -1221,8 +1225,8 @@ struct ProcessActionReasonEnvelope {
     #[serde(default)]
     expected_targets: Vec<ProcessActionTargetIdentity>,
     restore_nice_value: Option<i32>,
-    #[serde(default)]
-    privileged_helper_approved: bool,
+    #[serde(default, rename = "privileged_helper_approved")]
+    retry_requested: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -3297,11 +3301,11 @@ mod tests {
         }
     }
 
-    struct ProcessSnapshotSource {
+    pub(super) struct ProcessSnapshotSource {
         snapshot: SystemSnapshot,
     }
 
-    fn stable_process_action_target(
+    pub(super) fn stable_process_action_target(
         pid: u32,
         executable_path: &str,
     ) -> ProcessActionTargetIdentity {
@@ -3314,7 +3318,10 @@ mod tests {
         }
     }
 
-    fn stable_process_snapshot_source(pid: u32, executable_path: &str) -> ProcessSnapshotSource {
+    pub(super) fn stable_process_snapshot_source(
+        pid: u32,
+        executable_path: &str,
+    ) -> ProcessSnapshotSource {
         ProcessSnapshotSource {
             snapshot: SystemSnapshot {
                 sequence: 1,
@@ -5917,6 +5924,7 @@ mod tests {
         let pid = child.id();
         let source = stable_process_snapshot_source(pid, "/bin/sleep");
         let context = ProcessActionRequestContext {
+            test_confirmation: Some(|_| Ok(())),
             expected_targets: vec![stable_process_action_target(pid, "/bin/sleep")],
             ..ProcessActionRequestContext::default()
         };
@@ -5952,6 +5960,7 @@ mod tests {
         let pid = child.id();
         let source = stable_process_snapshot_source(pid, "/bin/sh");
         let context = ProcessActionRequestContext {
+            test_confirmation: Some(|_| Ok(())),
             expected_targets: vec![stable_process_action_target(pid, "/bin/sh")],
             ..ProcessActionRequestContext::default()
         };
@@ -5989,6 +5998,7 @@ mod tests {
             "suspend",
             false,
             ProcessActionRequestContext {
+                test_confirmation: Some(|_| Ok(())),
                 expected_targets: vec![stable_process_action_target(pid, "/bin/sleep")],
                 ..ProcessActionRequestContext::default()
             },
@@ -6003,6 +6013,7 @@ mod tests {
             "resume",
             false,
             ProcessActionRequestContext {
+                test_confirmation: Some(|_| Ok(())),
                 expected_targets: vec![stable_process_action_target(pid, "/bin/sleep")],
                 ..ProcessActionRequestContext::default()
             },
