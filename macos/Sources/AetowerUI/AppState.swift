@@ -634,6 +634,11 @@ public final class AppState {
 
     @ObservationIgnored
     private let bridge: EngineBridge
+    private let bridgeRequests = BridgeRequests()
+    private let historyWorker = BridgeReadQueue("history")
+    private let inspectionWorker = BridgeReadQueue("inspection")
+    private let samplingWorker = BridgeReadQueue("sampling")
+    private let telemetryWorker = BridgeReadQueue("telemetry")
     @ObservationIgnored
     private let permissionCoordinator: PermissionCoordinator
     private let processActionController: ProcessActionController
@@ -1023,6 +1028,10 @@ public final class AppState {
         appResignedActiveTask.cancel()
         recentlyFinishedTask.cancel()
         cancelHistoryRequests()
+        bridgeRequests.cancelAll()
+        entityAnalysisLoadingKeys.removeAll()
+        resourceHoldersIsLoading = false
+        if telemetryVerificationStatus == "Verifying..." { telemetryVerificationStatus = nil }
         selfMemoryAttributionTask?.cancel()
         selfMemoryAttributionTask = nil
         selfMemoryAttributionIsLoading = false
@@ -1812,6 +1821,7 @@ public final class AppState {
         let telemetryEndpoint = SettingsStore.normalizedTelemetryEndpoint(settings.telemetryEndpoint)
         self.telemetryEnabled = settings.telemetryEnabled
         self.telemetryEndpoint = telemetryEndpoint
+        bridgeRequests.cancel(.telemetry)
         telemetryVerificationStatus = nil
         bridge.configureTelemetry(
             endpoint: telemetryEndpoint,
@@ -1828,19 +1838,20 @@ public final class AppState {
     public func verifyTelemetryExport(_ settings: SettingsStore) {
         applyIntegrationSettings(settings)
         telemetryVerificationStatus = "Verifying..."
+        let worker = telemetryWorker
         let bridge = self.bridge
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.verifyTelemetryExport()
-            await MainActor.run {
-                guard let self else { return }
-                if let result, !result.isEmpty {
-                    self.telemetryVerificationStatus = "Verification failed: \(result)"
-                    self.lastError = result
-                } else {
-                    self.telemetryVerificationStatus = "Verification succeeded."
-                }
-                self.loadDiagnostics(force: true)
+        bridgeRequests.replace(.telemetry) { [weak self] in
+            guard let result = await worker.read({
+                bridge.verifyTelemetryExport()
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            if let result, !result.isEmpty {
+                self.telemetryVerificationStatus = "Verification failed: \(result)"
+                self.lastError = result
+            } else {
+                self.telemetryVerificationStatus = "Verification succeeded."
             }
+            self.loadDiagnostics(force: true)
         }
     }
 
@@ -2775,54 +2786,57 @@ public final class AppState {
         setEntityAnalysisLoading(entityID, kind: .processTree, isLoading: true)
         setEntityAnalysisLoading(entityID, kind: .anomalyExplanation, isLoading: true)
 
+        let worker = inspectionWorker
         let bridge = self.bridge
-        Task(priority: .utility) { [weak self] in
-            let processTreeResult = bridge.entityProcessTreeJSON(entityId: entityID)
-            let anomalyResult = bridge.explainAnomaliesJSON(entityIds: [entityID], limit: 1, windowMinutes: 20)
-            await MainActor.run {
-                guard let self else { return }
-                self.entityProcessTreeReports[entityID] = self.decodeJsonQueryResult(
-                    processTreeResult,
-                    as: EntityProcessTreeReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    entityID,
-                    kind: .processTree,
-                    result: processTreeResult,
-                    fallback: "Process-tree analysis is unavailable for this entity."
-                )
-                self.entityAnomalyExplanations[entityID] = self.decodeJsonQueryResult(
-                    anomalyResult,
-                    as: [AnomalyExplanationReport].self
-                )?.first
-                self.finishEntityAnalysis(
-                    entityID,
-                    kind: .anomalyExplanation,
-                    result: anomalyResult,
-                    fallback: "Anomaly explanation is unavailable for this entity."
-                )
-            }
+        bridgeRequests.replace(.analysis(entityAnalysisKey(entityID, kind: .processTree))) { [weak self] in
+            guard let (processTreeResult, anomalyResult) = await worker.read({
+                let processTreeResult = bridge.entityProcessTreeJSON(entityId: entityID)
+                let anomalyResult = bridge.explainAnomaliesJSON(entityIds: [entityID], limit: 1, windowMinutes: 20)
+                return (processTreeResult, anomalyResult)
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.entityProcessTreeReports[entityID] = self.decodeJsonQueryResult(
+                processTreeResult,
+                as: EntityProcessTreeReportModel.self
+            )
+            self.finishEntityAnalysis(
+                entityID,
+                kind: .processTree,
+                result: processTreeResult,
+                fallback: "Process-tree analysis is unavailable for this entity."
+            )
+            self.entityAnomalyExplanations[entityID] = self.decodeJsonQueryResult(
+                anomalyResult,
+                as: [AnomalyExplanationReport].self
+            )?.first
+            self.finishEntityAnalysis(
+                entityID,
+                kind: .anomalyExplanation,
+                result: anomalyResult,
+                fallback: "Anomaly explanation is unavailable for this entity."
+            )
         }
     }
 
     func runEntityMemoryBreakdown(entityID: String, topRegions: UInt32 = 8) {
+        let worker = inspectionWorker
         let bridge = self.bridge
         setEntityAnalysisLoading(entityID, kind: .memoryBreakdown, isLoading: true)
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.memoryBreakdownJSON(entityId: entityID, topRegions: topRegions)
-            await MainActor.run {
-                guard let self else { return }
-                self.entityMemoryBreakdowns[entityID] = self.decodeJsonQueryResult(
-                    result,
-                    as: EntityMemoryBreakdownReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    entityID,
-                    kind: .memoryBreakdown,
-                    result: result,
-                    fallback: "Memory breakdown could not be collected."
-                )
-            }
+        bridgeRequests.replace(.analysis(entityAnalysisKey(entityID, kind: .memoryBreakdown))) { [weak self] in
+            guard let result = await worker.read({
+                bridge.memoryBreakdownJSON(entityId: entityID, topRegions: topRegions)
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.entityMemoryBreakdowns[entityID] = self.decodeJsonQueryResult(
+                result,
+                as: EntityMemoryBreakdownReportModel.self
+            )
+            self.finishEntityAnalysis(
+                entityID,
+                kind: .memoryBreakdown,
+                result: result,
+                fallback: "Memory breakdown could not be collected."
+            )
         }
     }
 
@@ -2831,27 +2845,28 @@ public final class AppState {
         durationSeconds: UInt32 = 5,
         topStacks: UInt32 = EntityProfileReportModel.visibleStackLimit
     ) {
+        let worker = samplingWorker
         let bridge = self.bridge
         setEntityAnalysisLoading(entityID, kind: .profile, isLoading: true)
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.profileEntityJSON(
-                entityId: entityID,
-                durationSeconds: durationSeconds,
-                topStacks: topStacks
+        bridgeRequests.replace(.analysis(entityAnalysisKey(entityID, kind: .profile))) { [weak self] in
+            guard let result = await worker.read({
+                bridge.profileEntityJSON(
+                    entityId: entityID,
+                    durationSeconds: durationSeconds,
+                    topStacks: topStacks
+                )
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.entityProfiles[entityID] = self.decodeJsonQueryResult(
+                result,
+                as: EntityProfileReportModel.self
             )
-            await MainActor.run {
-                guard let self else { return }
-                self.entityProfiles[entityID] = self.decodeJsonQueryResult(
-                    result,
-                    as: EntityProfileReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    entityID,
-                    kind: .profile,
-                    result: result,
-                    fallback: "Sampled profile could not be collected."
-                )
-            }
+            self.finishEntityAnalysis(
+                entityID,
+                kind: .profile,
+                result: result,
+                fallback: "Sampled profile could not be collected."
+            )
         }
     }
 
@@ -2860,27 +2875,28 @@ public final class AppState {
         durationSeconds: UInt32 = 5,
         topStacks: UInt32 = 6
     ) {
+        let worker = samplingWorker
         let bridge = self.bridge
         setEntityAnalysisLoading(entityID, kind: .wakeupAttribution, isLoading: true)
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.wakeupAttributionJSON(
-                entityId: entityID,
-                durationSeconds: durationSeconds,
-                topStacks: topStacks
+        bridgeRequests.replace(.analysis(entityAnalysisKey(entityID, kind: .wakeupAttribution))) { [weak self] in
+            guard let result = await worker.read({
+                bridge.wakeupAttributionJSON(
+                    entityId: entityID,
+                    durationSeconds: durationSeconds,
+                    topStacks: topStacks
+                )
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.entityWakeupAttributions[entityID] = self.decodeJsonQueryResult(
+                result,
+                as: WakeupAttributionReportModel.self
             )
-            await MainActor.run {
-                guard let self else { return }
-                self.entityWakeupAttributions[entityID] = self.decodeJsonQueryResult(
-                    result,
-                    as: WakeupAttributionReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    entityID,
-                    kind: .wakeupAttribution,
-                    result: result,
-                    fallback: "Wakeup attribution could not be collected."
-                )
-            }
+            self.finishEntityAnalysis(
+                entityID,
+                kind: .wakeupAttribution,
+                result: result,
+                fallback: "Wakeup attribution could not be collected."
+            )
         }
     }
 
@@ -2892,6 +2908,7 @@ public final class AppState {
             return
         }
 
+        let worker = inspectionWorker
         let bridge = self.bridge
         selfMemoryAttributionTask?.cancel()
         selfMemoryAttributionIsLoading = true
@@ -2899,7 +2916,9 @@ public final class AppState {
         selfMemoryAttributionTask = Task(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }
             let started = CFAbsoluteTimeGetCurrent()
-            let result = bridge.selfMemoryAttributionJSON(topRegions: topRegions)
+            guard let result = await worker.read({
+                bridge.selfMemoryAttributionJSON(topRegions: topRegions)
+            }), !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled, let self else { return }
                 self.selfMemoryAttributionTask = nil
@@ -3198,13 +3217,16 @@ public final class AppState {
     /// default path is a lightweight metadata inventory; deep mode explicitly
     /// enriches entries with code-signing data.
     func runPersistenceScan(deep: Bool = false) {
+        let worker = inspectionWorker
         let bridge = self.bridge
         persistenceScanTask?.cancel()
         persistenceScanIsLoading = true
         persistenceScanError = nil
         persistenceScanTask = Task(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }
-            let result = deep ? bridge.persistenceDeepScanJSON() : bridge.persistenceScanJSON()
+            guard let result = await worker.read({
+                deep ? bridge.persistenceDeepScanJSON() : bridge.persistenceScanJSON()
+            }), !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled, let self else { return }
                 self.persistenceScanTask = nil
@@ -5107,49 +5129,51 @@ public final class AppState {
     }
 
     func runProcessInspection(pid: UInt32) {
+        let worker = inspectionWorker
         let bridge = self.bridge
         setEntityAnalysisLoading(processAnalysisKey(pid), kind: .processInspect, isLoading: true)
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.processInspectJSON(pid: pid)
-            await MainActor.run {
-                guard let self else { return }
-                self.processInspections[pid] = self.decodeJsonQueryResult(
-                    result,
-                    as: ProcessInspectionReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    self.processAnalysisKey(pid),
-                    kind: .processInspect,
-                    result: result,
-                    fallback: "Process inspection could not be collected."
-                )
-            }
+        bridgeRequests.replace(.analysis(entityAnalysisKey(processAnalysisKey(pid), kind: .processInspect))) { [weak self] in
+            guard let result = await worker.read({
+                bridge.processInspectJSON(pid: pid)
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.processInspections[pid] = self.decodeJsonQueryResult(
+                result,
+                as: ProcessInspectionReportModel.self
+            )
+            self.finishEntityAnalysis(
+                self.processAnalysisKey(pid),
+                kind: .processInspect,
+                result: result,
+                fallback: "Process inspection could not be collected."
+            )
         }
     }
 
     func runProcessOpenResources(pid: UInt32, limit: UInt32 = 80) {
+        let worker = inspectionWorker
         let bridge = self.bridge
         setEntityAnalysisLoading(processAnalysisKey(pid), kind: .processResources, isLoading: true)
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.processOpenResourcesJSON(pid: pid, limit: limit)
-            await MainActor.run {
-                guard let self else { return }
-                self.processOpenResources[pid] = self.decodeJsonQueryResult(
-                    result,
-                    as: ProcessOpenResourcesReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    self.processAnalysisKey(pid),
-                    kind: .processResources,
-                    result: result,
-                    fallback: "Open files and sockets could not be collected."
-                )
-            }
+        bridgeRequests.replace(.analysis(entityAnalysisKey(processAnalysisKey(pid), kind: .processResources))) { [weak self] in
+            guard let result = await worker.read({
+                bridge.processOpenResourcesJSON(pid: pid, limit: limit)
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.processOpenResources[pid] = self.decodeJsonQueryResult(
+                result,
+                as: ProcessOpenResourcesReportModel.self
+            )
+            self.finishEntityAnalysis(
+                self.processAnalysisKey(pid),
+                kind: .processResources,
+                result: result,
+                fallback: "Open files and sockets could not be collected."
+            )
         }
     }
 
     /// Target of a reverse resource-holder lookup.
-    enum ResourceHolderQuery {
+    enum ResourceHolderQuery: Sendable {
         case port(UInt32)
         case file(String)
     }
@@ -5158,54 +5182,55 @@ public final class AppState {
     /// A successful lookup that finds nothing decodes to an empty holder list
     /// (not an error); only a malformed/failed query sets resourceHoldersError.
     func runResourceHolders(_ query: ResourceHolderQuery) {
+        let worker = inspectionWorker
         let bridge = self.bridge
         resourceHoldersIsLoading = true
         resourceHoldersError = nil
-        Task(priority: .utility) { [weak self] in
-            let result: JsonQueryResult
-            switch query {
-            case let .port(port):
-                result = bridge.resourceHoldersByPortJSON(port: port)
-            case let .file(path):
-                result = bridge.resourceHoldersByFileJSON(path: path)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.resourceHolders = self.decodeJsonQueryResult(
-                    result,
-                    as: ResourceHoldersReportModel.self
-                )
-                self.resourceHoldersIsLoading = false
-                if self.resourceHolders == nil {
-                    self.resourceHoldersError =
-                        result.errorMessage ?? "Could not look up resource holders."
+        bridgeRequests.replace(.holders) { [weak self] in
+            guard let result = await worker.read({
+                switch query {
+                case let .port(port):
+                    return bridge.resourceHoldersByPortJSON(port: port)
+                case let .file(path):
+                    return bridge.resourceHoldersByFileJSON(path: path)
                 }
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.resourceHolders = self.decodeJsonQueryResult(
+                result,
+                as: ResourceHoldersReportModel.self
+            )
+            self.resourceHoldersIsLoading = false
+            if self.resourceHolders == nil {
+                self.resourceHoldersError =
+                    result.errorMessage ?? "Could not look up resource holders."
             }
         }
     }
 
     func runProcessSample(pid: UInt32, durationSeconds: UInt32 = 3, topStacks: UInt32 = 6) {
+        let worker = samplingWorker
         let bridge = self.bridge
         setEntityAnalysisLoading(processAnalysisKey(pid), kind: .processSample, isLoading: true)
-        Task(priority: .utility) { [weak self] in
-            let result = bridge.processSampleJSON(
-                pid: pid,
-                durationSeconds: durationSeconds,
-                topStacks: topStacks
+        bridgeRequests.replace(.analysis(entityAnalysisKey(processAnalysisKey(pid), kind: .processSample))) { [weak self] in
+            guard let result = await worker.read({
+                bridge.processSampleJSON(
+                    pid: pid,
+                    durationSeconds: durationSeconds,
+                    topStacks: topStacks
+                )
+            }), !Task.isCancelled else { return }
+            guard let self else { return }
+            self.processSamples[pid] = self.decodeJsonQueryResult(
+                result,
+                as: ProcessSampleReportModel.self
             )
-            await MainActor.run {
-                guard let self else { return }
-                self.processSamples[pid] = self.decodeJsonQueryResult(
-                    result,
-                    as: ProcessSampleReportModel.self
-                )
-                self.finishEntityAnalysis(
-                    self.processAnalysisKey(pid),
-                    kind: .processSample,
-                    result: result,
-                    fallback: "Process sample could not be collected."
-                )
-            }
+            self.finishEntityAnalysis(
+                self.processAnalysisKey(pid),
+                kind: .processSample,
+                result: result,
+                fallback: "Process sample could not be collected."
+            )
         }
     }
 
@@ -5323,29 +5348,37 @@ public final class AppState {
         let rangeMillis = UInt64(historyWindowSeconds * 1000)
         let startMillis = endMillis >= rangeMillis ? endMillis - rangeMillis : 0
         let bridge = self.bridge
+        let worker = historyWorker
+        let pageLimit = historyInitialPageSize
         let request = historyLoadPhase.refresh()
         historyLoadTask?.cancel()
         historyLoadTask = Task(priority: .utility) { [weak self] in
             let loadStarted = CFAbsoluteTimeGetCurrent()
-            let summaryResult = bridge.historyRangeSummaryResult(startMillis: startMillis, endMillis: endMillis)
-            guard !Task.isCancelled else { return }
+            guard let summaryResult = await worker.read({
+                bridge.historyRangeSummaryResult(startMillis: startMillis, endMillis: endMillis)
+            }), !Task.isCancelled else { return }
             let summary = summaryResult.summary
             let pageResult: HistoryPageLoadResult
             let pageDecodeDurationMillis: Double
             if summaryResult.errorMessage == nil, let summary, summary.rangeCount > 0 {
                 let pageLoadStarted = CFAbsoluteTimeGetCurrent()
-                pageResult = bridge.loadHistoryPageResult(
-                    startMillis: startMillis,
-                    endMillis: endMillis,
-                    beforeMillisExclusive: nil,
-                    limit: self?.historyInitialPageSize ?? 48
-                )
+                guard let page = await worker.read({
+                    bridge.loadHistoryPageResult(
+                        startMillis: startMillis,
+                        endMillis: endMillis,
+                        beforeMillisExclusive: nil,
+                        limit: pageLimit
+                    )
+                }), !Task.isCancelled else { return }
+                pageResult = page
                 pageDecodeDurationMillis = (CFAbsoluteTimeGetCurrent() - pageLoadStarted) * 1000.0
             } else {
                 pageResult = HistoryPageLoadResult(snapshots: [], errorMessage: nil)
                 pageDecodeDurationMillis = 0
             }
-            let snapshots = pageResult.snapshots.sorted { $0.capturedAtMillis < $1.capturedAtMillis }
+            guard let snapshots = await worker.read({
+                pageResult.snapshots.sorted { $0.capturedAtMillis < $1.capturedAtMillis }
+            }), !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, !Task.isCancelled, self.historyLoadPhase.owns(request) else { return }
                 let durationMillis = (CFAbsoluteTimeGetCurrent() - loadStarted) * 1000.0
@@ -5415,19 +5448,30 @@ public final class AppState {
         let startMillis = historyRangeStartMillis
         let endMillis = historyRangeEndMillis
         let bridge = self.bridge
+        let worker = historyWorker
+        let pageLimit = historyLoadMorePageSize
+        let previous = historySnapshots
         historyLoadTask?.cancel()
         historyLoadTask = Task(priority: .utility) { [weak self] in
             let pageLoadStarted = CFAbsoluteTimeGetCurrent()
             let loadStarted = CFAbsoluteTimeGetCurrent()
-            let pageResult = bridge.loadHistoryPageResult(
-                startMillis: startMillis,
-                endMillis: endMillis,
-                beforeMillisExclusive: oldestMillis,
-                limit: self?.historyLoadMorePageSize ?? 96
-            )
+            guard let pageResult = await worker.read({
+                bridge.loadHistoryPageResult(
+                    startMillis: startMillis,
+                    endMillis: endMillis,
+                    beforeMillisExclusive: oldestMillis,
+                    limit: pageLimit
+                )
+            }), !Task.isCancelled else { return }
             let pageDecodeDurationMillis = (CFAbsoluteTimeGetCurrent() - pageLoadStarted) * 1000.0
             let olderSnapshots = pageResult.snapshots
-            guard !Task.isCancelled else { return }
+            guard let (combined, addedCount) = await worker.read({
+                guard pageResult.errorMessage == nil else { return (previous, 0) }
+                let existing = Set(previous.map(\.sequence))
+                let uniqueOlder = olderSnapshots.filter { !existing.contains($0.sequence) }
+                let ordered = (uniqueOlder + previous).sorted { $0.capturedAtMillis < $1.capturedAtMillis }
+                return (ordered, uniqueOlder.count)
+            }), !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, !Task.isCancelled, self.historyLoadPhase.owns(request) else { return }
                 let durationMillis = (CFAbsoluteTimeGetCurrent() - loadStarted) * 1000.0
@@ -5440,10 +5484,7 @@ public final class AppState {
                     self.historyLoadTask = nil
                     return
                 }
-                let existing = Set(self.historySnapshots.map(\.sequence))
-                let uniqueOlder = olderSnapshots.filter { !existing.contains($0.sequence) }
-                self.historySnapshots.insert(contentsOf: uniqueOlder, at: 0)
-                self.historySnapshots.sort { $0.capturedAtMillis < $1.capturedAtMillis }
+                self.historySnapshots = combined
                 self.historyLastLoadDurationMillis = durationMillis
                 let entityCount = self.historySnapshots.reduce(into: 0) { count, sample in
                     count += sample.entities.count
@@ -5458,7 +5499,7 @@ public final class AppState {
                     changeSummaryCount: self.historyUiDiagnostics.changeSummaryCount
                 )
                 let rangeCount = self.historyRangeSummary?.rangeCount ?? 0
-                let appendedUniqueSamples = !uniqueOlder.isEmpty
+                let appendedUniqueSamples = addedCount > 0
                 self.historyHasMore = UInt64(self.historySnapshots.count) < rangeCount
                     && appendedUniqueSamples
                 self.resetHistoryComparisonIfNeeded()
@@ -5473,7 +5514,7 @@ public final class AppState {
                         DiagnosticsField(key: "page_decode_millis", value: String(format: "%.1f", pageDecodeDurationMillis)),
                         DiagnosticsField(key: "loaded_count", value: String(self.historySnapshots.count)),
                         DiagnosticsField(key: "entity_count", value: String(entityCount)),
-                        DiagnosticsField(key: "added_count", value: String(uniqueOlder.count)),
+                        DiagnosticsField(key: "added_count", value: String(addedCount)),
                     ]
                 )
                 let status: String?
@@ -5536,17 +5577,20 @@ public final class AppState {
 
         let normalizedBefore = min(beforeMillis, afterMillis)
         let normalizedAfter = max(beforeMillis, afterMillis)
+        let worker = historyWorker
         let bridge = self.bridge
         historySnapshotDiffIsLoading = true
         historySnapshotDiffError = nil
         historyDiffTask = Task(priority: .utility) { [weak self] in
-            let result = bridge.diffSnapshotsJSON(
-                beforeMillis: normalizedBefore,
-                afterMillis: normalizedAfter,
-                entityIds: [],
-                limit: limit
-            )
-            guard !Task.isCancelled else { return }
+            guard let result = await worker.read({
+                bridge.diffSnapshotsJSON(
+                    beforeMillis: normalizedBefore,
+                    afterMillis: normalizedAfter,
+                    entityIds: [],
+                    limit: limit
+                )
+                guard !Task.isCancelled else { return }
+            }), !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }
                 let currentBefore = self.historyCompareBeforeMillis.map { min($0, self.historyCompareAfterMillis ?? $0) }
