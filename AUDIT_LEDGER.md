@@ -231,3 +231,33 @@ The OTLP gate at `scripts/tests/test_diagnostics_privacy.py` rejected engine lin
 - Swift logging and configuration checks rejected public messages, raw actions and direct reads in 0.172 s. Four controls pass. Two portable XCTest cases include a formerly failing whitespace-only socket override. Nonblank paths, process arguments and notifications stay intact. The UI logs stable identifiers, safe outcomes and private message text.
 - The deployment scan and mocked Pages proxy tests exposed eleven misses and credential forwarding in 0.238 s. Fourteen invalid deployment fixtures are rejected. Thirteen site tests passed including offline packaging. Header filtering preserves validators and response bytes. No live Cloudflare requests. This scan does not identify arbitrary encoded secrets.
 - The combined portable suite ran 139 tests with two Darwin skips. Source quality, reachability, feature checks and diff review passed. No new clone fingerprints against `cef430a`. No new async work, hidden failures or public type changes were identified. Native CI remains a separate verification step.
+
+## Wave 2 · #5 · A · Type safety and ingress validation
+
+Baseline `aefd570`. Traced `serde_json::from_*`, narrowing numeric casts, HTTP body framing, `JSONSerialization`, Swift force unwraps and dynamic casts, OAuth decoding, CLI tools and site JSON consumers. All listed defects have high confidence except where noted. Locations use the crate, AetowerUI or scripts directory as context.
+
+| File and line | Defect, risk and proposed fix |
+| --- | --- |
+| `aetower-core/src/adapters.rs:4255–4367` | High. Independent branches trust the first length even if headers disagree. Chunk length arithmetic precedes bounds checks. Validate framing once per parse and use checked slices within the existing byte budget. |
+| `aetower-core/src/adapters.rs:3654–3738` | High. Chromium commands accept arbitrary JSON and conflate protocol errors and missing numeric data with zero. Decode typed responses after matching the command ID. Preserve optional metrics and notifications. |
+| `aetower-mcp/src/reports/process/inspection.rs:386,403`, `reports/storage/report.rs:4924` | Medium. Platform-specific integer assumptions prevent native Linux typechecks. Use target-correct conversions with Apple-target regression coverage. |
+| `generate-mcp-tools-doc.py:177–202,214–232,319–323,368–389`, `build-site-pages.py:232–250,587–595` | High. CLI inventory, cache entries, examples and FAQ values are used before shape validation. Validate at load and safely embed JSON-LD in HTML. |
+| `validate-public-claims.py:464–476,529–550,578–580,624–643` | High. Coercion accepts malformed plist fields and an invalid length can bypass archive size checks. Enforce metadata types and enclosure constraints. |
+| `compare-runtime.py:96–97`, `measure-runtime.py:56–75,99–105` | Medium. Unchecked sampler shape and identity can mislabel results. Validate PID, sample count and finite readings. |
+| `Chau7AgentLauncher.swift:99–122,159–167,347–371` | High. Foundation bridging accepts booleans as IDs. Fractions truncate and out-of-range values can trap. Validate response IDs and tool results before reporting success. |
+| `LocalMcpClientRegistration.swift:345–362,538–550` | High. Invalid existing server dictionaries can be overwritten as empty. Distinguish missing containers from malformed ones before writes. |
+| `GitHubOAuthDeviceClient.swift:59–64,81–94`, `GitHubOAuthConnectorView.swift:184–196,259–261` | High. Missing semantic checks on tokens, verification URLs and poll intervals allow invalid navigation or delay overflow. Validate at decode and check backoff arithmetic. |
+| `CloudflareOAuthPKCEClient.swift:18–20,144–153`, `CloudflareOAuthConnectorView.swift:353` | High. Unchecked token lifetime conversion and addition can trap. Preserve absent expiry, reject blank tokens and unrepresentable timestamps. |
+| `ProcessResponsiveness.swift:86–93` | Low. Pointer unwrap relies on a nonempty allocation. Prefer bounded text decoding. |
+
+Keep generated UniFFI, genuinely heterogeneous Keychain and JSON guard dictionaries, public IDs, existing navigation policy, byte-preserving download relay and exact build stamps. Static URL literals carry no user input. This repository has no TypeScript project, billing or GraphQL layer. The native compiler, Serde, Swift Decodable, Python AST guards and boundary fixtures are applicable.
+
+Additional #5 ingress findings at `aetower-mcp/src/reports/process.rs:242` and `aetower-helper/src/main.rs:218–223` are high risk. The existing PID guard does not exclude values above the platform PID maximum. Reject unrepresentable IDs before any process action. Restrict Darwin-specific argument queries to Darwin and preserve the unavailable path on unsupported hosts. Check the URL consumed at `validate-public-claims.py:713–724` before reachability operations.
+
+`aetower-mcp/src/tools/descriptors.rs:106,115–119` (high) advertises closed schemas but accepts unknown fields and non-object input. Enforce declared argument shapes without changing public schema. `aetower-mcp/src/transport.rs:395–446`, `lib.rs:1374,1394,3095` (high) can classify an error response as a success. Check correlation, version and envelope shape in the receiving client, preserving existing emitted wire results. Preserve JSON-or-string CLI arguments, operator visibility, checked FFI port conversion, history quarantine and nullable legacy storage columns.
+
+`LocalMcpClientRegistration.swift:543,672` also treats undecodable bytes as empty whitespace. High. Preserve malformed files and report invalid encoding instead.
+
+### #5 backend · B–D · HTTP adapter
+
+`time python3 -B -m unittest scripts/tests/test_adapter_framing.py` flagged eight unchecked length and split framing sites in 0.091 s and passed in 0.093 s. Three new Rust cases failed before the patch, including an overflow. One typed framing decision now handles fixed, chunked and close-delimited bodies. Invalid status, conflicting lengths, unsupported transfer encodings and invalid sizes return errors. Tests cover every two-part split of a chunked body, incomplete frames, repeated equivalent lengths and keep-alive completion. Core passed 73 unit and six integration tests plus strict Clippy. Review preserved the byte ceiling and early completion without waiting for EOF, with no new tasks or swallowed read errors.
