@@ -2,6 +2,7 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+python3 "$ROOT/scripts/check-release-config.py" preflight
 SIGN_IDENTITY="${AETOWER_SIGN_IDENTITY:-}"
 NOTARIZE="${AETOWER_NOTARIZE:-1}"
 NOTARY_PROFILE="${AETOWER_NOTARY_PROFILE:-}"

@@ -79,6 +79,7 @@ package_cache_key() {
             scripts/import-app-icon.sh \
             scripts/normalize-app-icon.py \
             scripts/package-macos.sh \
+            scripts/check-release-config.py \
             scripts/relocate-macos-executable.py \
             scripts/smoke-package.sh \
             scripts/quality-package-smoke.sh \
