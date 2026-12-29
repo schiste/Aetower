@@ -21,7 +21,11 @@ def start_head(stack, url, *, headers=False):
     args = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-I"]
     if headers:
         args.extend(["-D", "-"])
-    process = stack.enter_context(subprocess.Popen([*args, "--", url], stdout=subprocess.PIPE))
+    try:
+        process = stack.enter_context(subprocess.Popen([*args, "--", url], stdout=subprocess.PIPE))
+    except OSError as error:
+        print(f"curl: {error.strerror}", file=sys.stderr)
+        raise SystemExit(127 if isinstance(error, FileNotFoundError) else 126) from error
 
     # ExitStack calls this before Popen closes the pipe and waits for the child.
     def cancel():

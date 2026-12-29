@@ -88,6 +88,15 @@ class DeployedWebsiteTests(unittest.TestCase):
             "website deployed to test-project",
         ])
 
+    def test_missing_curl_keeps_command_not_found_status(self):
+        with tempfile.TemporaryDirectory() as work:
+            result = subprocess.run(
+                [sys.executable, "-B", str(RUNNER), "https://fixture.invalid", "test-project"],
+                cwd=work, env={"PATH": work}, text=True, capture_output=True, timeout=5,
+            )
+        self.assertEqual(result.returncode, 127)
+        self.assertIn("curl:", result.stderr)
+
     def test_early_failure_reaps_batch_and_skips_tripwire(self):
         for mode, code in (("http", 1), ("transport", 28)):
             with self.subTest(mode=mode):
