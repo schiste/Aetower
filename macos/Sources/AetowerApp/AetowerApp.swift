@@ -1,6 +1,5 @@
 import AetowerBridge
 import AetowerUI
-import Sparkle
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
