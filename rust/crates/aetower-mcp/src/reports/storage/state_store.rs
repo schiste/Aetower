@@ -350,6 +350,8 @@ pub(super) struct StorageMeasurementJob {
     pub(super) job_id: String,
     pub(super) job_kind: String,
     pub(super) roots: Vec<PathBuf>,
+    attempt_count: i64,
+    lease_until_millis: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3157,12 +3159,15 @@ impl StorageSizeIndex {
         };
         let now = now_millis.min(i64::MAX as u64) as i64;
         let lease_until = now_millis.saturating_add(lease_millis).min(i64::MAX as u64) as i64;
-        let transaction = connection
-            .unchecked_transaction()
-            .map_err(|error| format!("claim_measurement_job_transaction:{error}"))?;
+        // Reserve the writer before selecting a candidate, including across processes.
+        let transaction = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|error| format!("claim_measurement_job_transaction:{error}"))?;
         let candidate = transaction
             .query_row(
-                "SELECT job_id, job_kind, roots_json
+                "SELECT job_id, job_kind, roots_json, attempt_count
                  FROM storage_measurement_job
                  WHERE (
                     status IN ('pending', 'partial')
@@ -3179,17 +3184,21 @@ impl StorageSizeIndex {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
                     ))
                 },
             )
             .optional()
             .map_err(|error| format!("select_measurement_job:{error}"))?;
-        let Some((job_id, job_kind, roots_json)) = candidate else {
+        let Some((job_id, job_kind, roots_json, previous_attempt)) = candidate else {
             transaction
                 .commit()
                 .map_err(|error| format!("commit_empty_measurement_claim:{error}"))?;
             return Ok(None);
         };
+        let attempt_count = previous_attempt
+            .checked_add(1)
+            .ok_or("measurement attempts exhausted")?;
         let changed = transaction
             .execute(
                 "UPDATE storage_measurement_job
@@ -3231,12 +3240,14 @@ impl StorageSizeIndex {
             job_id,
             job_kind,
             roots,
+            attempt_count,
+            lease_until_millis: lease_until,
         }))
     }
 
     pub(super) fn finish_storage_measurement_job(
         &self,
-        job_id: &str,
+        job: &StorageMeasurementJob,
         success: bool,
         error: Option<&str>,
         now_millis: u64,
@@ -3265,19 +3276,23 @@ impl StorageSizeIndex {
                      last_error = ?5,
                      next_attempt_millis = ?6,
                      lease_until_millis = NULL
-                 WHERE job_id = ?1 AND status = 'running'",
+                 WHERE job_id = ?1 AND status = 'running'
+                   AND attempt_count = ?7 AND lease_until_millis = ?8
+                   AND lease_until_millis > ?3",
                 params![
-                    job_id,
+                    job.job_id,
                     if success { "complete" } else { "pending" },
                     now,
                     if success { 1i64 } else { 0i64 },
                     error,
                     next_attempt,
+                    job.attempt_count,
+                    job.lease_until_millis,
                 ],
             )
             .map_err(|error| format!("finish_measurement_job:{error}"))?;
         if changed != 1 {
-            return Err(format!("measurement job is not running: {job_id}"));
+            return Err("measurement job lease is no longer current".to_owned());
         }
         transaction
             .commit()
@@ -3292,11 +3307,46 @@ impl StorageSizeIndex {
         result: &StorageIncrementalMeasurementResult,
         now_millis: u64,
     ) {
-        if let Err(error) =
-            self.record_incremental_measurement_job_checked(roots, dirty_paths, result, now_millis)
-        {
+        if let Err(error) = self.record_incremental_measurement_job_checked(
+            roots,
+            dirty_paths,
+            result,
+            now_millis,
+            None,
+        ) {
             self.record_write_error(format!("record_incremental_measurement_job:{error}"));
         }
+    }
+
+    pub(super) fn finish_incremental_measurement_job(
+        &self,
+        claim: &StorageMeasurementJob,
+        result: &StorageIncrementalMeasurementResult,
+        now_millis: u64,
+    ) -> Result<(), String> {
+        self.record_incremental_measurement_job_checked(
+            &claim.roots,
+            &result.dirty_paths,
+            result,
+            now_millis,
+            Some(claim),
+        )
+    }
+
+    fn has_pending_measurements(
+        connection: &Connection,
+        roots: &[PathBuf],
+    ) -> rusqlite::Result<bool> {
+        let mut statement =
+            connection.prepare("SELECT path FROM storage_dirty_path WHERE status = 'dirty'")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if roots.is_empty() || roots.iter().any(|root| path_is_under_root(&path, root)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn record_incremental_measurement_job_checked(
@@ -3305,6 +3355,7 @@ impl StorageSizeIndex {
         dirty_paths: &[String],
         result: &StorageIncrementalMeasurementResult,
         now_millis: u64,
+        claim: Option<&StorageMeasurementJob>,
     ) -> Result<(), String> {
         let Some(connection) = self.connection.as_ref() else {
             return Err(self.status.clone());
@@ -3324,14 +3375,25 @@ impl StorageSizeIndex {
         let dirty_paths_json = serde_json::to_string(recorded_dirty_paths)
             .map_err(|error| format!("encode_measurement_job_dirty_paths:{error}"))?;
         let root_key = storage_situation_roots_key(roots);
-        let status = if result.continuation_pending {
+        // Enqueue never replaces a lease. Recheck for new dirty paths under
+        // the same writer reservation that settles the current attempt.
+        let transaction = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|error| format!("settle_measurement_transaction:{error}"))?;
+        let continuation = result.continuation_pending
+            || (claim.is_some()
+                && Self::has_pending_measurements(&transaction, roots)
+                    .map_err(|error| format!("settle_measurement_queue:{error}"))?);
+        let status = if continuation {
             "pending"
         } else if result.partial {
             "partial"
         } else {
             "complete"
         };
-        let last_error = if result.continuation_pending {
+        let last_error = if continuation {
             result
                 .last_error
                 .as_deref()
@@ -3349,7 +3411,49 @@ impl StorageSizeIndex {
                 .saturating_add(STORAGE_MEASUREMENT_RETRY_DELAY_MILLIS)
                 .min(i64::MAX as u64) as i64
         };
-        connection
+        let measured_path_count = result.measured_path_count.min(i64::MAX as u64) as i64;
+        let measured_directory_count = result.measured_directory_count.min(i64::MAX as u64) as i64;
+        let measured_file_count = result.measured_file_count.min(i64::MAX as u64) as i64;
+        let measured_bytes = result.measured_bytes.min(i64::MAX as u64) as i64;
+        let partial = result.partial || continuation;
+        if let Some(job) = claim {
+            let changed = transaction
+                .execute(
+                    "UPDATE storage_measurement_job
+                 SET status = ?2, updated_at_millis = ?3, completed_at_millis = ?4,
+                     partial = ?5, last_error = ?6, next_attempt_millis = ?7,
+                     dirty_paths_json = ?8, measured_path_count = ?9,
+                     measured_directory_count = ?10, measured_file_count = ?11,
+                     measured_bytes = ?12, lease_until_millis = NULL
+                 WHERE job_id = ?1 AND status = 'running'
+                   AND attempt_count = ?13 AND lease_until_millis = ?14
+                   AND lease_until_millis > ?3",
+                    params![
+                        job.job_id,
+                        status,
+                        now,
+                        completed_at,
+                        partial,
+                        last_error,
+                        next_attempt,
+                        dirty_paths_json,
+                        measured_path_count,
+                        measured_directory_count,
+                        measured_file_count,
+                        measured_bytes,
+                        job.attempt_count,
+                        job.lease_until_millis,
+                    ],
+                )
+                .map_err(|error| format!("finish_incremental_measurement_job:{error}"))?;
+            if changed != 1 {
+                return Err("measurement job lease is no longer current".to_owned());
+            }
+            return transaction
+                .commit()
+                .map_err(|error| format!("commit_incremental_measurement_job:{error}"));
+        }
+        transaction
             .execute(
                 "INSERT INTO storage_measurement_job (
                 job_id, job_kind, status, source, root_key, roots_json, dirty_paths_json,
@@ -3377,7 +3481,8 @@ impl StorageSizeIndex {
                 partial = excluded.partial,
                 last_error = excluded.last_error,
                 next_attempt_millis = excluded.next_attempt_millis,
-                lease_until_millis = NULL",
+                lease_until_millis = NULL
+             WHERE storage_measurement_job.status NOT IN ('running', 'pending', 'partial')",
                 params![
                     format!("dirty-subtree-incremental:{root_key}"),
                     status,
@@ -3387,17 +3492,19 @@ impl StorageSizeIndex {
                     result.started_at_millis.min(i64::MAX as u64) as i64,
                     now,
                     completed_at,
-                    result.measured_path_count.min(i64::MAX as u64) as i64,
-                    result.measured_directory_count.min(i64::MAX as u64) as i64,
-                    result.measured_file_count.min(i64::MAX as u64) as i64,
-                    result.measured_bytes.min(i64::MAX as u64) as i64,
-                    if result.partial { 1i64 } else { 0i64 },
+                    measured_path_count,
+                    measured_directory_count,
+                    measured_file_count,
+                    measured_bytes,
+                    partial,
                     last_error.as_deref(),
                     next_attempt,
                 ],
             )
-            .map(|_| ())
-            .map_err(|error| format!("upsert_incremental_measurement_job:{error}"))
+            .map_err(|error| format!("upsert_incremental_measurement_job:{error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("commit_incremental_measurement_job:{error}"))
     }
 
     pub(super) fn latest_measurement_job_debug(
@@ -6688,7 +6795,8 @@ fn record_deferred_materialized_storage_backfill(
             partial = 1,
             last_error = excluded.last_error,
             next_attempt_millis = 0,
-            lease_until_millis = NULL",
+            lease_until_millis = NULL
+         WHERE storage_measurement_job.status NOT IN ('running', 'pending', 'partial')",
         params![
             now_millis.min(i64::MAX as u64) as i64,
             format!(

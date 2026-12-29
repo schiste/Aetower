@@ -2406,14 +2406,25 @@ fn storage_measurement_job_claims_leases_and_retries_after_expiry() {
             .expect("respect active lease")
             .is_none()
     );
-    let reclaimed = storage_index
-        .claim_next_storage_measurement_job(151, 50)
+    assert!(
+        storage_index
+            .finish_storage_measurement_job(&claimed, true, None, 150)
+            .is_err()
+    );
+    let peer = StorageSizeIndex::open_in_directory_for_test(&index_dir);
+    let reclaimed = peer
+        .claim_next_storage_measurement_job(150, 51)
         .expect("claim expired lease")
         .expect("expired job is recoverable");
     assert_eq!(reclaimed.job_id, "lease-job");
-
-    storage_index
-        .finish_storage_measurement_job("lease-job", false, Some("worker_retry"), 200)
+    for success in [true, false] {
+        assert!(
+            storage_index
+                .finish_storage_measurement_job(&claimed, success, None, 149)
+                .is_err()
+        );
+    }
+    peer.finish_storage_measurement_job(&reclaimed, false, Some("worker_retry"), 200)
         .expect("requeue failed measurement job");
     assert!(
         storage_index
@@ -2422,12 +2433,12 @@ fn storage_measurement_job_claims_leases_and_retries_after_expiry() {
             .is_none()
     );
     let retry = storage_index
-        .claim_next_storage_measurement_job(1_700, 50)
+        .claim_next_storage_measurement_job(1_700, 101)
         .expect("claim delayed retry")
         .expect("retry is available");
     assert_eq!(retry.job_id, "lease-job");
     storage_index
-        .finish_storage_measurement_job("lease-job", true, None, 1_800)
+        .finish_storage_measurement_job(&retry, true, None, 1_800)
         .expect("complete measurement job");
 
     let connection = Connection::open(index_dir.join(STORAGE_INDEX_FILE_NAME))
@@ -2446,6 +2457,132 @@ fn storage_measurement_job_claims_leases_and_retries_after_expiry() {
 
     let _ = fs::remove_dir_all(root);
     let _ = fs::remove_dir_all(index_dir);
+}
+
+#[test]
+fn storage_measurement_job_claim_is_exclusive_across_ten_connections() -> Result<(), String> {
+    let guard = storage_index_test_guard();
+    let index = StorageSizeIndex::open_in_directory_for_test(&guard.directory);
+    let roots = [guard.directory.join("watched")];
+    let queued = StorageIncrementalMeasurementResult {
+        continuation_pending: true,
+        ..Default::default()
+    };
+    index.record_incremental_measurement_job(&roots, &[], &queued, 100);
+    let barrier = std::sync::Barrier::new(10);
+    let peers = (0..10)
+        .map(|_| StorageSizeIndex::open_in_directory_for_test(&guard.directory))
+        .collect::<Vec<_>>();
+    let winners = thread::scope(|scope| {
+        let workers = peers
+            .into_iter()
+            .map(|peer| {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    peer.claim_next_storage_measurement_job(1_600, 50)
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut winners = 0;
+        for worker in workers {
+            let result = worker.join().map_err(|_| "measurement claim panicked")??;
+            winners += usize::from(result.is_some());
+        }
+        Ok::<_, String>(winners)
+    })?;
+    assert_eq!(winners, 1);
+    Ok(())
+}
+
+#[test]
+fn storage_measurement_job_requeues_late_events_without_stealing_a_lease() -> Result<(), String> {
+    let guard = storage_index_test_guard();
+    let index = StorageSizeIndex::open_in_directory_for_test(&guard.directory);
+    let peer = StorageSizeIndex::open_in_directory_for_test(&guard.directory);
+    let roots = [guard.directory.join("watched")];
+    let queued = StorageIncrementalMeasurementResult {
+        continuation_pending: true,
+        ..Default::default()
+    };
+    let complete = StorageIncrementalMeasurementResult::default();
+    index.record_incremental_measurement_job(&roots, &[], &queued, 100);
+    peer.record_incremental_measurement_job(&roots, &[], &queued, 200);
+    let first = index
+        .claim_next_storage_measurement_job(1_600, 50)?
+        .ok_or("retry postponed")?;
+    peer.record_incremental_measurement_job(&roots, &[], &queued, 1_620);
+    assert!(
+        peer.claim_next_storage_measurement_job(1_640, 50)?
+            .is_none()
+    );
+    assert!(
+        index
+            .finish_incremental_measurement_job(&first, &complete, 1_650)
+            .is_err()
+    );
+    peer.record_incremental_measurement_job(&roots, &[], &queued, 1_650);
+    let second = peer
+        .claim_next_storage_measurement_job(1_650, 50)?
+        .ok_or("lease lost")?;
+    for stale_result in [&complete, &queued] {
+        assert!(
+            index
+                .finish_incremental_measurement_job(&first, stale_result, 1_649)
+                .is_err()
+        );
+    }
+
+    // Work arrived after the current drain's final queue check.
+    index.record_filesystem_events(
+        &[StorageFilesystemEventRecord {
+            path: Some(roots[0].join("late").display().to_string()),
+            event_id: Some(11),
+            ..Default::default()
+        }],
+        &roots,
+        1_660,
+    );
+    index.record_incremental_measurement_job(&roots, &[], &queued, 1_660);
+    peer.finish_incremental_measurement_job(&second, &complete, 1_675)?;
+    let pending = index.latest_measurement_job_debug(&roots);
+    assert_eq!(pending.latest_status.as_deref(), Some("pending"));
+    assert!(pending.latest_partial);
+    assert!(
+        index
+            .claim_next_storage_measurement_job(3_174, 50)?
+            .is_none()
+    );
+    let retry = index
+        .claim_next_storage_measurement_job(storage_now_millis(), 30_000)?
+        .ok_or("late dirty work lost")?;
+    super::incremental::run_claimed_storage_measurement_job(&index, retry.clone())?;
+    assert_eq!(
+        peer.latest_measurement_job_debug(&roots)
+            .latest_status
+            .as_deref(),
+        Some("complete")
+    );
+
+    let sql = must_ok(
+        Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME)),
+        "open job database",
+    );
+    must_ok(
+        sql.execute("DELETE FROM storage_measurement_job", []),
+        "remove completed job",
+    );
+    assert!(
+        index
+            .finish_incremental_measurement_job(&retry, &queued, storage_now_millis())
+            .is_err()
+    );
+    assert!(
+        peer.latest_measurement_job_debug(&roots)
+            .latest_status
+            .is_none()
+    );
+    Ok(())
 }
 
 #[test]
