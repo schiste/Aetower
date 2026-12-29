@@ -21,8 +21,10 @@ names, branch names, Docker metadata, browser tab metadata, diagnostics, and
 history summaries.
 
 Monitoring runs locally. Telemetry, reputation checks, repository integrations,
-connected agents and shared exports can send data elsewhere. Fleet serves the
-current host and process snapshot without peer authentication or encryption.
+connected agents and shared exports can send data elsewhere. Fleet v2 sends
+the host and process snapshot over TLS to anyone with the pairing code.
+Bonjour names remain visible. Disable plaintext Fleet on older Macs before
+[upgrading the whole group](../SECURITY.md#fleet-pairing).
 Use it only on a trusted network. Sparkle can check for updates automatically.
 See [Privacy](../PRIVACY.md) for what each feature sends.
 

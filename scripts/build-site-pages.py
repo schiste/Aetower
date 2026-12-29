@@ -152,7 +152,7 @@ PAGE_FAQS: dict[str, list[tuple[str, str]]] = {
         (
             "Does anything leave my Mac?",
             "Direct downloads configured with Sparkle enable automatic update checks. "
-            "Fleet can share a host and process snapshot with reachable clients. "
+            "Fleet v2 shares a host and process snapshot over TLS with pairing code holders. Disable plaintext Fleet on older releases. "
             "Telemetry, repository integrations, VirusTotal lookups and connected agents "
             "can also send data. Review the privacy notice before enabling them.",
         ),

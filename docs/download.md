@@ -59,9 +59,10 @@ notarized build. Do not bypass Gatekeeper for a public preview artifact.
 
 Aetower observes local system and process metadata so it can explain runtime
 pressure. Direct downloads configured with Sparkle can check for updates
-automatically. Integrations can share data. In particular, Fleet serves a
-host and process snapshot to reachable clients without authentication or
-encryption. Enable it only on a trusted network.
+automatically. Integrations can share data. Fleet v2 shares a host and
+process snapshot over TLS with pairing code holders. Disable plaintext Fleet on
+older releases. [Upgrade and pair every Mac](../SECURITY.md#fleet-pairing)
+before enabling Fleet on a trusted network.
 
 Default public-preview behavior:
 
