@@ -18,16 +18,18 @@ import ast
 import os
 import plistlib
 import re
+import runpy
 import sys
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
+release_url = runpy.run_path(str(ROOT / "scripts/check-release-config.py"))["release_url"]
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 EXPECTED_HISTORY_RETENTION_DAYS = 7
 EXPECTED_PLATFORM = "arm64"
@@ -274,7 +276,11 @@ def check_outbound_defaults(validator: ClaimsValidator) -> None:
         "off by default: " + ", ".join(toggles) if not missing else "missing false defaults: " + ", ".join(missing),
     )
     validator.require(
-        "?? (legacySensitive ? .full : .redacted)" in source
+        "self.exportPrivacyTier = Self.persistedExportPrivacyTier(defaults: defaults)" in source
+        and "guard let raw = stored as? String else { return .redacted }" in source
+        and "return ExportPrivacyTier(rawValue: raw) ?? .redacted" in source
+        and "includeSensitiveExportsKey) as? Bool ?? false" in source
+        and "return legacySensitive ? .full : .redacted" in source
         and "githubOAuthClientIDKey) ?? \"\"" in source
         and "cloudflareOAuthClientIDKey) ?? \"\"" in source,
         "default outbound credentials empty",
@@ -461,19 +467,24 @@ class ReleaseContext:
     expected_min_system: str | None
 
 
-def plist_value(metadata: dict[str, Any], key: str) -> str | None:
+def plist_value(metadata: dict[str, object], key: str) -> str | None:
     value = metadata.get(key)
-    return str(value) if value is not None else None
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise ValueError(f"{key} must be a nonempty string")
+    return value
 
 
 def app_metadata(app_dir: Path) -> dict[str, str | None]:
     plist_path = app_dir / "Contents/Info.plist"
     with plist_path.open("rb") as handle:
         plist = plistlib.load(handle)
+    if not isinstance(plist, dict):
+        raise ValueError("Info.plist must be a dictionary")
+    feed = plist_value(plist, "SUFeedURL")
     return {
         "version": plist_value(plist, "CFBundleShortVersionString"),
         "build": plist_value(plist, "CFBundleVersion"),
-        "feed_url": plist_value(plist, "SUFeedURL"),
+        "feed_url": release_url(feed) if feed else None,
         "min_system": plist_value(plist, "LSMinimumSystemVersion"),
     }
 
@@ -507,8 +518,8 @@ def release_context(env: dict[str, str]) -> ReleaseContext:
         appcast_path=appcast_path,
         appcast_dir=appcast_dir,
         source_dir=source_dir,
-        public_base_url=public_base_url.rstrip("/"),
-        appcast_url=appcast_url,
+        public_base_url=release_url(public_base_url.rstrip("/")),
+        appcast_url=release_url(appcast_url),
         expected_version=expected_version,
         expected_build=expected_build,
         expected_min_system=expected_min_system,
@@ -522,11 +533,11 @@ class AppcastMetadata:
     min_system: str
     hardware: str
     enclosure_url: str
-    enclosure_length: int | None
+    enclosure_length: int
     ed_signature: str
 
 
-def parse_appcast(data: bytes) -> AppcastMetadata:
+def parse_appcast(data: bytes, feed_url: str | None = None) -> AppcastMetadata:
     root = ET.fromstring(data)
     ns = {"sparkle": SPARKLE_NS}
     item = root.find("./channel/item")
@@ -541,13 +552,15 @@ def parse_appcast(data: bytes) -> AppcastMetadata:
         return (value or "").strip()
 
     length_raw = enclosure.attrib.get("length", "").strip()
+    if not re.fullmatch(r"[0-9]+", length_raw) or int(length_raw) == 0:
+        raise ValueError("Enclosure length must be a positive byte count")
     return AppcastMetadata(
         version=text("sparkle:shortVersionString"),
         build=text("sparkle:version"),
         min_system=text("sparkle:minimumSystemVersion"),
         hardware=text("sparkle:hardwareRequirements"),
-        enclosure_url=enclosure.attrib.get("url", "").strip(),
-        enclosure_length=int(length_raw) if length_raw.isdigit() else None,
+        enclosure_url=release_url(enclosure.attrib.get("url", "").strip(), relative_to=feed_url),
+        enclosure_length=int(length_raw),
         ed_signature=enclosure.attrib.get(f"{{{SPARKLE_NS}}}edSignature", "").strip(),
     )
 
@@ -621,7 +634,7 @@ def check_local_release_artifacts(
         return
     metadata = app_metadata(context.app_dir)
     validator.require(
-        bool(metadata["version"]) and bool(metadata["build"]) and str(metadata["feed_url"] or "").startswith("https://"),
+        bool(metadata["version"]) and bool(metadata["build"]) and bool(metadata["feed_url"]),
         "local app release metadata",
         f"version={metadata['version']} build={metadata['build']} feed={metadata['feed_url']}",
     )
@@ -631,16 +644,14 @@ def check_local_release_artifacts(
     if not validator.require(context.appcast_path.is_file(), "local appcast exists", str(context.appcast_path)):
         return
     try:
-        appcast = parse_appcast(context.appcast_path.read_bytes())
+        appcast = parse_appcast(context.appcast_path.read_bytes(), context.appcast_url)
     except Exception as error:  # noqa: BLE001 - report exact validation failure.
         validator.fail("local appcast parse", str(error))
         return
     validate_appcast_metadata(validator, appcast, context, "local")
 
-    archive_path = context.appcast_dir / Path(appcast.enclosure_url).name
-    length_ok = archive_path.is_file() and (
-        appcast.enclosure_length is None or archive_path.stat().st_size == appcast.enclosure_length
-    )
+    archive_path = context.appcast_dir / Path(urlsplit(appcast.enclosure_url).path).name
+    length_ok = archive_path.is_file() and archive_path.stat().st_size == appcast.enclosure_length
     validator.require(
         length_ok,
         "local appcast archive exists",
@@ -699,7 +710,7 @@ def check_published_release_assets(
 ) -> None:
     try:
         appcast_data = fetch_url(context.appcast_url, timeout)
-        appcast = parse_appcast(appcast_data)
+        appcast = parse_appcast(appcast_data, context.appcast_url)
     except Exception as error:  # noqa: BLE001 - report exact validation failure.
         validator.fail("published appcast reachable", f"{context.appcast_url} ({error})")
         return
@@ -741,8 +752,13 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     env = load_release_env(Path(args.release_env_file))
-    context = release_context(env)
     validator = ClaimsValidator()
+    try:
+        context = release_context(env)
+    except (ValueError, plistlib.InvalidFileException, OSError) as error:
+        validator.fail("release metadata", str(error))
+        validator.print_summary()
+        return 1
 
     check_history_retention(validator)
     check_mcp_default_tool_safety(validator)
