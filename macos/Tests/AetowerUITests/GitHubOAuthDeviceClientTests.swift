@@ -97,6 +97,48 @@ final class GitHubOAuthDeviceClientTests: XCTestCase {
         )
     }
 
+    func testRejectsMalformedDeviceCodesBeforeNavigation() async throws {
+        for body in [
+            #"{"device_code":"a","user_code":"b","verification_uri":"file:///tmp/item","expires_in":900}"#,
+            #"{"device_code":"a","user_code":"b","verification_uri":"https://other.test","expires_in":900}"#,
+            #"{"device_code":"a","user_code":"","verification_uri":"https://github.com","expires_in":900}"#,
+            #"{"device_code":"a","user_code":"b","verification_uri":"https://github.com","expires_in":0}"#,
+            #"{"device_code":"a","user_code":"b","verification_uri":"https://github.com","expires_in":900,"interval":9223372036854775807}"#,
+        ] {
+            let client = GitHubOAuthDeviceClient { try Self.httpResponse(request: $0, body: body) }
+            do {
+                _ = try await client.requestDeviceCode(clientID: "test", scopes: [])
+                XCTFail("Accepted invalid device response")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.hasPrefix("GitHub returned an invalid"))
+            }
+        }
+    }
+
+    func testConfiguredHostAndOptionalPollingInterval() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://enterprise.test:8443"))
+        let client = GitHubOAuthDeviceClient(githubBaseURL: origin) { request in
+            try Self.httpResponse(
+                request: request,
+                body: #"{"device_code":"a","user_code":"b","verification_uri":"https://enterprise.test:8443/login","expires_in":900}"#
+            )
+        }
+        let code = try await client.requestDeviceCode(clientID: "test", scopes: [])
+        XCTAssertEqual(code.verificationURI.host, origin.host)
+        XCTAssertEqual(code.interval, 5)
+    }
+
+    func testPollBackoffAndBlankToken() async throws {
+        XCTAssertThrowsError(try GitHubOAuthDeviceCode.delayNanoseconds(0))
+        XCTAssertThrowsError(try GitHubOAuthDeviceCode.slowerInterval(current: .max, suggested: nil))
+        XCTAssertThrowsError(try GitHubOAuthDeviceCode.slowerInterval(current: 5, suggested: .max))
+        XCTAssertEqual(try GitHubOAuthDeviceCode.slowerInterval(current: 5, suggested: nil), 10)
+        XCTAssertEqual(try GitHubOAuthDeviceCode.slowerInterval(current: 5, suggested: 12), 12)
+        let client = GitHubOAuthDeviceClient { try Self.httpResponse(request: $0, body: #"{"access_token":" "}"#) }
+        let result = try await client.pollAccessToken(clientID: "test", deviceCode: "code")
+        guard case .failed = result else { return XCTFail("An empty token must not authorize") }
+    }
+
     func testFetchesUserIdentityWithBearerToken() async throws {
         let recorder = OAuthRequestRecorder()
         let client = GitHubOAuthDeviceClient(

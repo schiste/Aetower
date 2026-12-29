@@ -14,7 +14,7 @@ struct GitHubOAuthConnectorView: View {
     @State private var credentialSource: ProviderCredentialSource = .none
     @State private var isConnecting = false
     @State private var userCode: String?
-    @State private var verificationURI: String?
+    @State private var verificationURI: URL?
     @State private var statusMessage: String?
     @State private var oauthTask: Task<Void, Never>?
 
@@ -61,11 +61,7 @@ struct GitHubOAuthConnectorView: View {
                 }
 
                 if showsDisconnectButton && credentialSource == .oauth {
-                    Button {
-                        disconnect()
-                    } label: {
-                        Label("Disconnect OAuth", systemImage: "xmark.circle")
-                    }
+                    Button("Disconnect OAuth", systemImage: "xmark.circle", action: disconnect)
                 }
             }
             .controlSize(.small)
@@ -87,7 +83,7 @@ struct GitHubOAuthConnectorView: View {
                     }
                 }
                 .controlSize(.small)
-                Text("Enter the code at \(verificationURI).")
+                Text("Enter the code at \(verificationURI.absoluteString).")
                     .font(AetowerDesign.Typography.metadata)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
             }
@@ -181,10 +177,11 @@ struct GitHubOAuthConnectorView: View {
         clientID: String,
         deviceCode: GitHubOAuthDeviceCode
     ) async throws {
-        var interval = max(1, deviceCode.interval)
+        var interval = deviceCode.interval
         let expiresAt = Date().addingTimeInterval(TimeInterval(deviceCode.expiresIn))
         while !Task.isCancelled, Date() < expiresAt {
-            try await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+            let delay = try GitHubOAuthDeviceCode.delayNanoseconds(interval)
+            try await Task.sleep(nanoseconds: delay)
             let result = try await client.pollAccessToken(
                 clientID: clientID,
                 deviceCode: deviceCode.deviceCode
@@ -193,7 +190,7 @@ struct GitHubOAuthConnectorView: View {
             case .pending:
                 statusMessage = "Waiting for GitHub authorization."
             case let .slowDown(newInterval):
-                interval = max(interval + 5, newInterval ?? interval + 5)
+                interval = try GitHubOAuthDeviceCode.slowerInterval(current: interval, suggested: newInterval)
                 statusMessage = "GitHub asked Aetower to slow down polling."
             case let .authorized(token):
                 try await store(token, client: client)
@@ -256,8 +253,7 @@ struct GitHubOAuthConnectorView: View {
     }
 
     private func openDeviceURL() {
-        let uri = verificationURI ?? "https://github.com/login/device"
-        guard let url = URL(string: uri) else { return }
-        NSWorkspace.shared.open(url)
+        guard let verificationURI else { return }
+        NSWorkspace.shared.open(verificationURI)
     }
 }
