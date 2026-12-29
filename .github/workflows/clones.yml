@@ -4,12 +4,17 @@ permissions:
   contents: read
 jobs:
   clones:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-      - run: brew install jscpd
+      - name: Install locked comparison tool
+        working-directory: tools/duplication
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: python3 -B -m unittest scripts.tests.test_source_duplication
       - run: python3 -B scripts/check-source-duplication.py
       - run: bash scripts/check-clones.sh "$BASE"
         env:

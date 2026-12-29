@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -49,3 +50,21 @@ fn after() {}
         args = run.call_args.args[0]
         self.assertEqual(args[args.index("--min-tokens") + 1], "60")
         self.assertEqual(args[args.index("--threshold") + 1], "2")
+
+    def test_pinned_portable_runner(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/clones.yml").read_text()
+        for required in ("runs-on: ubuntu-24.04", "npm ci --ignore-scripts",
+                         "scripts/check-source-duplication.py", 'scripts/check-clones.sh "$BASE"',
+                         "github.event.pull_request.base.sha", "fetch-depth: 0"):
+            self.assertIn(required, workflow)
+        tool = root / "tools/duplication"
+        version = json.loads((tool / "package.json").read_text())["dependencies"]["jscpd"]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        packages = json.loads((tool / "package-lock.json").read_text())["packages"]
+        self.assertEqual(packages["node_modules/jscpd"]["version"], version)
+        self.assertIn("node_modules/jscpd-linux-x64-gnu", packages)
+        for path, details in packages.items():
+            if path:
+                self.assertTrue(details["resolved"].startswith("https://registry.npmjs.org/"))
+                self.assertTrue(details["integrity"].startswith("sha512-"))
