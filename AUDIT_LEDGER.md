@@ -946,3 +946,19 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - The gate detected duplicate producers in 0.249 s. An isolated run showed six redundant invocations and accepted a stale PKG without an installer identity. A second red fixture caught four mixed or corrupted archive cases. The public wrapper now delegates all eight producers to one build, or none when preparing. It validates the selected artifacts, immutable ZIP and source aliases, and both source checksums before staging. Standalone automatic selection and local test flags remain available.
 - Ten current tests passed in 0.707 s. ShellCheck 0.11.0 at warning level, POSIX syntax and the quality guard passed. The full script suite ran 504 cases with two Darwin skips. Reviewed early exits, flag precedence, default paths and matrix failures. No credentials, real signing or deployment used. The existing hardcoded app path in the downstream payload script still needs alignment for custom directories.
+
+### Release follow-up · A · Shared paths, metadata and cleanup
+
+- `scripts/package-macos-pkg.sh:15–37`, `package-macos-dmg.sh:15–22` and `generate-homebrew-cask.sh:13–20` duplicate version reads with inconsistent empty-field handling. High. Read and check the same bundle metadata before any producer uses it.
+- `package-macos.sh:12,49–51,190,297` accepts a distribution directory yet writes to fixed paths. `prepare-release-payload.sh:11–24,46–53,69–97` reads a different bundle after staging begins. High. Verify app identity and version before staging. Constrain replacement to named products and require the matrix and payload to agree.
+- `scripts/ci-local.sh:302`, `package-macos.sh:104` and `quality-package-smoke.sh:20` implement different deletion retries. Medium. Use one scoped helper preserving smoke's single attempt. Exercise retry limits, broken symlinks, refusal of unsafe roots and propagation of failed restoration.
+
+### Release follow-up · A · Source and smoke products
+
+- `generate-source-archive.sh:16,38–51` discards the entire output directory, masks archive failures in a pipeline, publishes absolute local paths and ignores the selected distribution directory. High. Generate the immutable archive and its alias in scratch space, check both commands and publish only four named source products. `prepare-release-payload.sh:46,110–113` must overlay just those four names and preserve mirrored history.
+- `smoke-package.sh:5,34–36` and `quality-package-smoke.sh:5–6,84–88` verify or restore `dist` while a packaging override can now build elsewhere. High. Keep smoke isolated to its established products so a green check cannot refer to an older app. Confirm with a fake packager.
+
+### Release follow-up · B–D · Shared paths, metadata and cleanup
+
+- The metadata check failed in 0.397 s on three readers, the path check in 0.111 s on fixed paths, and cleanup in 0.010 s on three separate implementations. The shared reader validates both version fields once even with two installers. The build refuses conflicting replacement targets and Applications directories, including resolved aliases. The payload checks overlaps, installer selection, ZIP and bundle identity before mirroring. The smoke fixture first reproduced a rebuild against the wrong app. Both entry paths now pass their fixed product names explicitly.
+- Five metadata tests, 28 adjacent release checks and five bounded cleanup and smoke tests passed. Exact snapshots ran 509 and 515 script tests respectively, each with two platform skips. Reviewed early exits inside shell conditionals, dangling links and fixture-only cleanup. The single-attempt smoke cache now checks each failed restore command. ShellCheck at warning severity passed on every shell script and both hooks. Source archive work is tracked separately below.
