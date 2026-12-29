@@ -95,13 +95,14 @@ done || FAILURES=1
 
 # --- integrity: cask sha256 must match the immutable archive it points at ---
 CASK="$OUT/homebrew/Casks/aetower.rb"
-CASK_VERSION="$(grep -E '^\s*version ' "$CASK" | head -1 | cut -d'"' -f2)"
-CASK_SHA="$(grep -E '^\s*sha256 ' "$CASK" | head -1 | cut -d'"' -f2)"
+# shellcheck source=scripts/cask-metadata.sh
+. "$ROOT/scripts/cask-metadata.sh"
+read_cask_metadata "$CASK" || FAILURES=1
 CASK_ZIP="$OUT/releases/Aetower-$(printf '%s' "$CASK_VERSION" | tr ',' '-').zip"
-if [ -n "$CASK_SHA" ] && [ -f "$CASK_ZIP" ]; then
+if [ -n "$CASK_SHA256" ] && [ -f "$CASK_ZIP" ]; then
     ACTUAL_SHA="$(shasum -a 256 "$CASK_ZIP" | awk '{print $1}')"
-    if [ "$ACTUAL_SHA" != "$CASK_SHA" ]; then
-        printf 'SHA256 MISMATCH %s: cask=%s local=%s\n' "$(basename "$CASK_ZIP")" "$CASK_SHA" "$ACTUAL_SHA" >&2
+    if [ "$ACTUAL_SHA" != "$CASK_SHA256" ]; then
+        printf 'SHA256 MISMATCH %s: cask=%s local=%s\n' "$(basename "$CASK_ZIP")" "$CASK_SHA256" "$ACTUAL_SHA" >&2
         FAILURES=1
     fi
 else

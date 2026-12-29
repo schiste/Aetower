@@ -191,22 +191,17 @@ verify_homebrew_cask() {
     ruby -c "$HOMEBREW_CASK_PATH" >/dev/null 2>&1 \
         || fail "Homebrew cask is not valid Ruby: $HOMEBREW_CASK_PATH"
 
+    # shellcheck source=scripts/cask-metadata.sh
+    . "$ROOT/scripts/cask-metadata.sh"
+    read_cask_metadata "$HOMEBREW_CASK_PATH" || exit 1
     EXPECTED_VERSION="$BASE_VERSION,$BASE_BUILD_NUMBER"
-    CASK_VERSION="$(
-        sed -n 's/^[[:space:]]*version "\(.*\)".*$/\1/p' "$HOMEBREW_CASK_PATH" \
-            | /usr/bin/head -n 1
-    )"
     [ "$CASK_VERSION" = "$EXPECTED_VERSION" ] \
         || fail "Homebrew cask version mismatch: $CASK_VERSION != $EXPECTED_VERSION"
 
     ARCHIVE_PATH="$APPCAST_DIR/Aetower-$BASE_VERSION-$BASE_BUILD_NUMBER.zip"
     EXPECTED_SHA="$(sha256_file "$ARCHIVE_PATH")"
-    CASK_SHA="$(
-        sed -n 's/^[[:space:]]*sha256 "\(.*\)".*$/\1/p' "$HOMEBREW_CASK_PATH" \
-            | /usr/bin/head -n 1
-    )"
-    [ "$CASK_SHA" = "$EXPECTED_SHA" ] \
-        || fail "Homebrew cask sha mismatch: $CASK_SHA != $EXPECTED_SHA"
+    [ "$CASK_SHA256" = "$EXPECTED_SHA" ] \
+        || fail "Homebrew cask sha mismatch: $CASK_SHA256 != $EXPECTED_SHA"
 
     contains_literal "$HOMEBREW_CASK_PATH" "auto_updates true" \
         || fail "Homebrew cask must declare auto_updates true because Sparkle owns in-app updates"
