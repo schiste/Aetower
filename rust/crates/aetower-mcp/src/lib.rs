@@ -47,7 +47,7 @@ use reports::history::build_snapshot_diff_report_with_diagnostics;
 use reports::history::{
     build_history_data_quality_report, build_history_efficiency_diagnostics,
     build_history_store_health, build_reboot_report, build_snapshot_diff_report,
-    investigation_history_diff, load_history_quality_points, load_history_snapshots,
+    investigation_history_diff, load_history_quality_points, load_investigation_endpoints,
     older_page_cursor, select_investigation_entity_ids,
 };
 pub use reports::persistence::{persistence_deep_scan_json, persistence_scan_json};
@@ -5312,7 +5312,7 @@ mod tests {
                 .collect(),
         };
 
-        let snapshots = load_history_snapshots(&source, 0, 5_000, 10)
+        let snapshots = load_history_quality_points(&source, 0, 5_000, 10)
             .unwrap_or_else(|error| panic!("load history: {error}"));
 
         assert_eq!(
@@ -5327,6 +5327,54 @@ mod tests {
             .map(|snapshot| snapshot.captured_at_millis)
             .collect::<BTreeSet<_>>();
         assert_eq!(unique_timestamps.len(), snapshots.len());
+    }
+
+    #[test]
+    fn investigation_endpoints_match_stable_sort_and_adjacent_dedup() -> Result<(), String> {
+        // Distinct payloads expose which member of a timestamp/sequence tie survives.
+        for mut pattern in 0..4_u32.pow(5) {
+            let source = PagingHistorySource {
+                snapshots: (0..5)
+                    .map(|index| {
+                        let pair = pattern % 4;
+                        pattern /= 4;
+                        let mut row =
+                            test_history_snapshot(u64::from(pair / 2) * 10, u64::from(pair % 2));
+                        row.host.memory_total_bytes = index;
+                        row
+                    })
+                    .collect(),
+            };
+            let mut reference = source.load_history_page(0, 10, None, 5)?;
+            reference.sort_by_key(|row| row.captured_at_millis);
+            reference.dedup_by_key(|row| (row.captured_at_millis, row.sequence));
+            let endpoints = load_investigation_endpoints(&source, 0, 10, 5)?;
+            let payload = |row: &SystemSnapshot| row.host.memory_total_bytes;
+            assert_eq!(endpoints.len(), reference.len().min(2));
+            assert_eq!(
+                endpoints.first().map(payload),
+                reference.first().map(payload)
+            );
+            assert_eq!(endpoints.last().map(payload), reference.last().map(payload));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn investigation_endpoints_keep_page_budget_and_surface_failures() -> Result<(), String> {
+        let source = PagingHistorySource {
+            snapshots: (1..=600)
+                .map(|id| test_history_snapshot(id * 10, id))
+                .collect(),
+        };
+        let endpoints = load_investigation_endpoints(&source, 0, 6_000, 512)?;
+        assert_eq!(
+            endpoints.iter().map(|row| row.sequence).collect::<Vec<_>>(),
+            [89, 600]
+        );
+        assert!(load_investigation_endpoints(&source, 0, 1, 512)?.is_empty());
+        assert!(load_investigation_endpoints(&HistoryBrokenSource, 0, 10, 512).is_err());
+        Ok(())
     }
 
     fn paging_history_server(count: u64) -> AetowerMcpServer {

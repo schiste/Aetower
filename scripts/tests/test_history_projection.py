@@ -13,12 +13,23 @@ def compact(source):
 
 
 def check_page_budget(source):
+    code = compact(source)
     if not re.search(
-        r"letpage_limit=\(max_snapshots-rows\.len\(\)\)\.min\(256\)asu32;"
+        r"letpage_limit=(?:remaining|\(max_snapshots-rows\.len\(\)\))\.min\(256\)asu32;"
         r"letpage=load\(before_cursor,page_limit\)\?;",
-        compact(source),
+        code,
     ):
         raise AssertionError("request at most the remaining snapshot budget on each page")
+    if "letpage_limit=remaining." in code and "remaining-=1;" not in code:
+        raise AssertionError("count all visited snapshots against the remaining budget")
+
+
+def check_investigation_loader(source, tool):
+    if "load_investigation_endpoints(" not in tool or "load_history_snapshots(" in tool:
+        raise AssertionError("keep only the two investigation endpoints")
+    loader = compact(source.split("fn load_investigation_endpoints(")[1].split("\n}")[0])
+    if "visit_history_pages(" not in loader or "collect_history_pages(" in loader:
+        raise AssertionError("select investigation endpoints as history pages arrive")
 
 
 def check_quality_loader(handler):
@@ -41,6 +52,16 @@ def check_reboot_loader(source):
 
 
 class HistoryProjectionTests(unittest.TestCase):
+    def test_investigation_endpoints(self):
+        check_investigation_loader(
+            (SRC / "reports/history.rs").read_text(),
+            (SRC / "tools/snapshot.rs").read_text(),
+        )
+
+    def test_rejects_all_investigation_snapshots(self):
+        with self.assertRaisesRegex(AssertionError, "two investigation endpoints"):
+            check_investigation_loader("", "load_history_snapshots(source, start, end, limit)")
+
     def test_reboot_projection(self):
         check_reboot_loader((SRC / "reports/history.rs").read_text())
 
