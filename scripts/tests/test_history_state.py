@@ -49,7 +49,17 @@ class SettingsResetTests(unittest.TestCase):
         for operation in ("resetToDefaultsChecked", "clearHistoryChecked", "clearDiagnosticsChecked"):
             self.assertIn(operation + "(", source)
         apply = source.split("func applyIntegrationAndTelemetrySettings(", 1)[1].split("\n    }", 1)[0]
-        self.assertLess(apply.index("storeManualToken("), apply.index(".apply(to: settings)"))
+        self.assertRegex(apply, r"(?s)try credentialDraft\.save\(.*\.apply\(to: settings\)")
+
+    def test_draft_writes_use_current_revision(self):
+        for name in ("SettingsView.swift", "ProjectsView.swift"):
+            source = (UI / name).read_text()
+            with self.subTest(path=name):
+                self.assertIsNone(re.search(r'\.store(?:ManualToken|BinaryReputationKey)\((?!"")', source))
+                self.assertIn("credentialDraft.save(", source)
+        store = (UI / "SettingsStore.swift").read_text()
+        self.assertTrue("CredentialDraft.invalidateAll()" in store, "reset must invalidate live connector leases")
+        self.assertTrue("authority.revision" in store, "reject a stale credential draft")
 
     def test_reset_fixture_uses_injected_secrets(self):
         fixture = (UI.parents[1] / "Tests/AetowerUITests/SettingsStoreTests.swift").read_text()
