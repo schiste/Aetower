@@ -13,7 +13,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 ## Wave 2 · Harden trust and architectural boundaries
 
-- [ ] #11 Configuration hygiene and secret isolation — green
+- [x] #11 Configuration hygiene and secret isolation — green · local gates complete, native CI pending
 - [ ] #5 Type safety and boundary validation — green
 - [ ] #12 Redundant defensive checks and silent defaults — green
 - [ ] #14 Architectural layer boundaries — red
@@ -218,3 +218,16 @@ The OTLP gate at `scripts/tests/test_diagnostics_privacy.py` rejected engine lin
 ### #11 backend · B–D · MCP
 
 `scripts/tests/test_mcp_config.py` rejected three path reads in 0.082 s and the two HOME reads in 0.180 s after expanding coverage. Final gate passed in 0.106 s. Three config tests, an isolated credential redaction test, formatting, reachability, Apple-target typechecking and strict Clippy passed. Cross-check used the external SQLite switch and did not verify native linkage. Nonempty path bytes, ledger precedence, optional defaults and scan ordering are preserved. Credential recognition in generic process environment values is heuristic. No change to process access rights, RPC shape or launchd writes.
+
+### #11 backend · B–D · Adapters and release tooling
+
+- The adapter guard rejected eight live sites in 0.149 s and passed in 0.083 s. The Chromium disclosure regression went from red to green. All 101 focused Rust tests and strict Clippy passed. Apple-target Rust checks for FFI and core used external C library declarations. They do not prove native linking. Original errors drive retries and direct caller results. Only displayed and retained details changed.
+- Release logging tests caught six exposures in 0.081 s. Release preflight and installer controls rejected five and ten invalid settings respectively before remediation tests went green. Eight tests cover documented defaults, overrides, safe feeds and failures. The validator participates in the smoke cache key. Shell syntax passed. No packaging, signing or external account operations were attempted. The check covers known secret parameter names. Public URLs still require human review for arbitrary opaque values.
+- The example gate rejected the inline password at `distribution.md:70` in 0.099 s. Two controls now pass in 0.108 s with a fake notary tool. Interactive setup keeps the password outside argv. The optional fourth argument remains for existing callers and carries the original process-list risk.
+
+### #11 frontend · B–D
+
+- Restricted JSON fallback, preference resolution and unfiltered bundle metadata failed before patching in 0.146 s and 0.098 s. Six controls passed in 0.081 s. Invalid stored tiers now fail closed. Explicit full and genuine legacy settings retain their behavior. The same validated capture feeds each support file. Swift 6 parsing, portable Foundation fixture tests and metadata checks passed. AppKit integration awaits macOS.
+- Swift logging and configuration checks rejected public messages, raw actions and direct reads in 0.172 s. Four controls pass. Two portable XCTest cases include a formerly failing whitespace-only socket override. Nonblank paths, process arguments and notifications stay intact. The UI logs stable identifiers, safe outcomes and private message text.
+- The deployment scan and mocked Pages proxy tests exposed eleven misses and credential forwarding in 0.238 s. Fourteen invalid deployment fixtures are rejected. Thirteen site tests passed including offline packaging. Header filtering preserves validators and response bytes. No live Cloudflare requests. This scan does not identify arbitrary encoded secrets.
+- The combined portable suite ran 139 tests with two Darwin skips. Source quality, reachability, feature checks and diff review passed. No new clone fingerprints against `cef430a`. No new async work, hidden failures or public type changes were identified. Native CI remains a separate verification step.
