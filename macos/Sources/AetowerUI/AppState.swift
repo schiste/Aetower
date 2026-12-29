@@ -529,6 +529,7 @@ public final class AppState {
     private(set) var browserTabAutomationSummary: BrowserAutomationCollectionSummary?
     private(set) var browserTabAutomationError: String?
     private(set) var recentlyFinished: [FinishedProcessModel] = []
+    @ObservationIgnored private let recentlyFinishedTask = AppStateTask()
     /// Entity ids matched by the active bounded advanced filter; nil = no filter.
     private(set) var advancedFilterEntityIds: Set<String>?
     private(set) var advancedFilterError: String?
@@ -959,6 +960,7 @@ public final class AppState {
         workspaceActivationTask.cancel()
         appBecameActiveTask.cancel()
         appResignedActiveTask.cancel()
+        recentlyFinishedTask.cancel()
         cancelHistoryRequests()
         selfMemoryAttributionTask?.cancel()
         selfMemoryAttributionTask = nil
@@ -1063,47 +1065,21 @@ public final class AppState {
     /// not alive now is "finished", carrying its most recent observed metrics.
     public func refreshRecentlyFinished(windowMinutes: UInt64 = 5) {
         let bridge = self.bridge
-        let current = self.snapshot
-        Task(priority: .utility) { [weak self] in
-            let endMillis = current.capturedAtMillis
-            let windowMillis = windowMinutes * 60_000
-            let startMillis = endMillis > windowMillis ? endMillis - windowMillis : 0
-            let history = bridge.loadHistoryRange(startMillis: startMillis, endMillis: endMillis)
-
-            let alivePids = Set(
-                current.entities.flatMap { entity in
-                    entity.components.compactMap(\.processId)
-                }
+        let endMillis = snapshot.capturedAtMillis
+        let startMillis = windowMinutes > endMillis / 60_000 ? 0 : endMillis - windowMinutes * 60_000
+        let alivePIDs = Set(snapshot.entities.lazy.flatMap { $0.components }.compactMap(\.processId))
+        recentlyFinishedTask.fetch(owner: self, operation: {
+            return await TimelineHistory.recentlyFinished(
+                bridge: bridge, startMillis: startMillis, endMillis: endMillis, alivePIDs: alivePIDs
             )
-
-            var lastSeen: [UInt32: FinishedProcessModel] = [:]
-            for snap in history {
-                for entity in snap.entities {
-                    for component in entity.components where component.kind != .adapterContext {
-                        guard let pid = component.processId else { continue }
-                        if let existing = lastSeen[pid], existing.lastSeenMillis >= snap.capturedAtMillis {
-                            continue
-                        }
-                        lastSeen[pid] = FinishedProcessModel(
-                            pid: pid,
-                            name: component.title,
-                            entityName: entity.displayName,
-                            lastCpuPercent: component.cpuPercent,
-                            lastMemoryBytes: component.memoryBytes,
-                            user: component.user,
-                            startTimeMillis: component.startTimeMillis,
-                            lastSeenMillis: snap.capturedAtMillis
-                        )
-                    }
-                }
+        }) { state, result in
+            switch result {
+            case .success(let processes):
+                state.recentlyFinished = processes
+            case .failure:
+                NSLog("Aetower could not refresh the recently finished process list")
+                state.recentlyFinished = []
             }
-
-            let finished = lastSeen.values
-                .filter { !alivePids.contains($0.pid) }
-                .sorted { $0.lastSeenMillis > $1.lastSeenMillis }
-                .prefix(25)
-            let result = Array(finished)
-            await MainActor.run { self?.recentlyFinished = result }
         }
     }
 
@@ -1582,6 +1558,8 @@ public final class AppState {
             return false
         }
         cancelHistoryRequests()
+        recentlyFinishedTask.cancel()
+        recentlyFinished = []
         historySnapshots = []
         historyLoadPhase = .settled(status: nil, error: "Persisted history was cleared.")
         historyRangeSummary = nil
