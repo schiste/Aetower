@@ -1,8 +1,9 @@
 use std::{
-    io::{Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use aetower_core::{BenchmarkConfig, run_benchmark};
@@ -47,7 +48,6 @@ fn run_telemetry_smoke() -> Result<(), String> {
         .local_addr()
         .map_err(|error| format!("telemetry smoke local addr failed: {error}"))?;
 
-    let collector = thread::spawn(move || run_loopback_collector(listener, listen_addr));
     let endpoint = format!("http://{listen_addr}/v1/metrics");
     let exporter = TelemetryExporter::new(OtlpConfig {
         endpoint: endpoint.clone(),
@@ -55,10 +55,9 @@ fn run_telemetry_smoke() -> Result<(), String> {
         enabled: false,
     });
 
-    exporter.verify_export(&synthetic_snapshot(), &synthetic_lag_metrics())?;
-    let receipt = collector
-        .join()
-        .map_err(|_| "telemetry smoke collector thread panicked".to_owned())??;
+    let receipt = collect_loopback_export(listener, listen_addr, || {
+        exporter.verify_export(&synthetic_snapshot(), &synthetic_lag_metrics())
+    })?;
 
     let summary = json!({
         "endpoint": endpoint,
@@ -141,25 +140,67 @@ struct CollectorReceipt {
     metric_count: usize,
 }
 
+fn collect_loopback_export(
+    listener: TcpListener,
+    address: SocketAddr,
+    export: impl FnOnce() -> Result<(), String>,
+) -> Result<CollectorReceipt, String> {
+    let cancelled = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let collector = scope.spawn(|| run_loopback_collector(listener, address, &cancelled));
+        let result = export();
+        if result.is_err() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        let receipt = collector.join();
+        result?;
+        receipt.map_err(|_| "telemetry smoke collector thread panicked".to_owned())?
+    })
+}
+
+fn poll_loopback<T>(
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    mut operation: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::other("telemetry export cancelled"));
+        }
+        if Instant::now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match operation() {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
 fn run_loopback_collector(
     listener: TcpListener,
     address: SocketAddr,
+    cancelled: &AtomicBool,
 ) -> Result<CollectorReceipt, String> {
+    // The smoke exporter has a four-second global timeout. Bound the full
+    // receive phase even if it fails before connecting or midway through a body.
+    let deadline = Instant::now() + Duration::from_secs(5);
     listener
-        .set_nonblocking(false)
+        .set_nonblocking(true)
         .map_err(|error| format!("telemetry smoke listener setup failed: {error}"))?;
-    let (mut stream, _) = listener
-        .accept()
+    let (mut stream, _) = poll_loopback(cancelled, deadline, || listener.accept())
         .map_err(|error| format!("telemetry smoke accept failed on {address}: {error}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|error| format!("telemetry smoke read timeout failed: {error}"))?;
+        .set_nonblocking(true)
+        .map_err(|error| format!("telemetry smoke stream setup failed: {error}"))?;
 
     let mut buffer = Vec::with_capacity(16 * 1024);
     let header_end = loop {
         let mut chunk = [0u8; 4096];
-        let read = stream
-            .read(&mut chunk)
+        let read = poll_loopback(cancelled, deadline, || stream.read(&mut chunk))
             .map_err(|error| format!("telemetry smoke read failed: {error}"))?;
         if read == 0 {
             return Err("telemetry smoke collector received an empty request".to_owned());
@@ -213,8 +254,7 @@ fn run_loopback_collector(
     let body_start = header_end + 4;
     while buffer.len().saturating_sub(body_start) < content_length {
         let mut chunk = [0u8; 4096];
-        let read = stream
-            .read(&mut chunk)
+        let read = poll_loopback(cancelled, deadline, || stream.read(&mut chunk))
             .map_err(|error| format!("telemetry smoke body read failed: {error}"))?;
         if read == 0 {
             break;
@@ -349,5 +389,45 @@ fn synthetic_lag_metrics() -> RuntimeLagMetrics {
         input_max_latency_millis: 2.4,
         input_sample_count: 12,
         ..RuntimeLagMetrics::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpStream;
+
+    #[test]
+    fn export_failure_before_connect_releases_listener() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let start = Instant::now();
+        let result = collect_loopback_export(listener, address, || Err("encode failed".into()));
+        assert_eq!(result.unwrap_err(), "encode failed");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        let _rebound = TcpListener::bind(address)?;
+        Ok(())
+    }
+
+    #[test]
+    fn stalled_request_can_be_cancelled_before_the_peer_closes() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let mut peer = TcpStream::connect(address)?;
+        peer.write_all(b"POST / HTTP/1.1\r\nContent-Length: 42\r\n\r\n{")?;
+        let start = Instant::now();
+        let result = collect_loopback_export(listener, address, || Err("write failed".into()));
+        assert_eq!(result.unwrap_err(), "write failed");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        Ok(())
+    }
+
+    #[test]
+    fn unresponsive_collector_times_out_without_cancellation() {
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let result = poll_loopback(&AtomicBool::new(false), deadline, || {
+            Err::<(), _>(io::Error::from(ErrorKind::WouldBlock))
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
     }
 }
