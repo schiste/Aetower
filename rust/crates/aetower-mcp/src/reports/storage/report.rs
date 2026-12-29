@@ -1525,10 +1525,13 @@ fn annotate_items_source_control(items: &mut [StorageHygieneItem]) {
     for (repo_root, indexed_paths) in grouped {
         let relative_paths: Vec<String> =
             indexed_paths.iter().map(|(_, path)| path.clone()).collect();
-        let tracked = git_tracked_path_set(Path::new(&repo_root), &relative_paths);
-        let ignored = git_ignored_path_set(Path::new(&repo_root), &relative_paths);
-        let status_map = git_status_path_map(Path::new(&repo_root), &relative_paths);
-        let repo_dirty = git_repository_has_active_changes(Path::new(&repo_root));
+        let repo_root = Path::new(&repo_root);
+        let ((tracked, ignored), status_map) = repository_artifacts::join_git_reads(
+            || repository_artifacts::git_path_sets(repo_root, &relative_paths),
+            || git_status_path_map(repo_root, &relative_paths),
+        );
+        // Both status commands can take the optional index lock. Keep them serial.
+        let repo_dirty = git_repository_has_active_changes(repo_root);
         for (index, relative_path) in indexed_paths {
             let status = if let Some(status) = status_map.get(&relative_path) {
                 status.as_str()
