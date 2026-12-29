@@ -51,6 +51,7 @@ export default {
       response = await fetch(originUrl, {
         method: request.method,
         headers: originHeaders,
+        signal: request.signal,
         redirect: "follow", // absorb Pages-internal redirects; never leak a pages.dev Location
       });
     } catch {
@@ -62,28 +63,69 @@ export default {
     }
 
     if (cache && response.status === 200) {
-      // Key by the INCOMING url (a bare GET) so the match() lookups above —
-      // which use the incoming request and its Range/conditional headers —
-      // hit this entry.
-      try {
-        await cache.put(new Request(request.url), response.clone());
-      } catch {
-        reportFailure("store");
-        return withMarker(response);
-      }
-      // Re-match the original request for cold 206/304 responses. On failure,
-      // use the same intact body as a direct, uncached Pages response.
-      try {
-        const stored = await cache.match(request);
-        if (stored) return withMarker(stored);
-      } catch {
-        reportFailure("revalidate");
+      const conditional = ["range", "if-none-match", "if-modified-since"]
+        .some((name) => request.headers.has(name));
+      const write = store(cache, request.url, response, ctx);
+      if (!conditional && keepAlive(ctx, write)) return withMarker(response);
+
+      // Only cold range and conditional requests need the stored response.
+      // Preserve the exact origin bytes until a successful re-match, since
+      // a second fetch of a mutable release alias could serve a different file.
+      if (await write && conditional) {
+        try {
+          const stored = await cache.match(request);
+          if (stored) {
+            const hit = withMarker(stored);
+            discard(response, ctx);
+            return hit;
+          }
+        } catch {
+          reportFailure("revalidate");
+        }
       }
     }
 
     return withMarker(response);
   },
 };
+
+async function store(cache, url, response, ctx) {
+  let copy;
+  try {
+    copy = response.clone();
+    // Store the full release under the public URL without request headers.
+    await cache.put(new Request(url), copy);
+    return true;
+  } catch {
+    reportFailure("store");
+    return false;
+  } finally {
+    // Cache API failures and preview-host no-ops may leave a readable branch.
+    discard(copy, ctx);
+  }
+}
+
+function discard(response, ctx) {
+  const body = response?.body;
+  if (!body || body.locked) return;
+  // A single tee cancellation can stay pending until its sibling finishes.
+  // The client must be able to receive that sibling immediately.
+  const cancellation = Promise.resolve()
+    .then(() => body.cancel())
+    .catch(() => reportFailure("cancel"));
+  keepAlive(ctx, cancellation);
+}
+
+function keepAlive(ctx, task) {
+  if (typeof ctx?.waitUntil !== "function") return false;
+  try {
+    ctx.waitUntil(task);
+    return true;
+  } catch {
+    reportFailure("schedule");
+    return false;
+  }
+}
 
 function withMarker(response) {
   // fetch()/cache.match() responses have immutable headers; re-wrap (the
