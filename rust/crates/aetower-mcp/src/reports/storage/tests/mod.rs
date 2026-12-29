@@ -9450,16 +9450,7 @@ fn create_indexed_git_repo(repo: &Path) {
     if let Err(error) = fs::create_dir_all(repo) {
         panic!("create indexed git repo dir: {error}");
     }
-    run_git(repo, &["init"]);
-    let _ = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .arg("checkout")
-        .arg("-b")
-        .arg("main")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    run_git(repo, &["init", "--template=", "-b", "main"]);
 }
 
 fn write_complete_agent_contracts(repo: &Path) {
@@ -9546,9 +9537,7 @@ fn git_add_all(repo: &Path) {
 }
 
 fn run_git(repo: &Path, args: &[&str]) {
-    let status = match Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let status = match repo::fixture_git_command(repo)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

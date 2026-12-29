@@ -1264,3 +1264,16 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - The trigger guard rejected the old workflow in 0.104 s. The new guard and a three-commit Git fixture passed in 0.324 s. Negative controls cover PR and branch triggers, missing or malformed bases, the head itself and an unknown commit. Manual dispatch and both tag paths pass the selected base into the guard and pre-push input.
 - One Ubuntu job now checks PR source changes and supersedes earlier heads of the same PR. The full Mac gate runs only for tags and deliberate integration dispatches. Manual runs share a concurrency group, preserving the active build. Verification of a merged revision requires that dispatch.
 - Actionlint 1.7.12 including ShellCheck passed. Thirteen fast test cases, reachability, layer checks, the working tree guard, whitespace and 641 script cases including two Darwin skips passed locally. Reviewed event inputs, quoting, access scope, blocking checks and the absence of changes to local hooks.
+
+## Integrated review · Git fixture and inventory isolation
+
+### A · Inherited repository settings
+
+- `rust/crates/aetower-mcp/src/reports/storage/repo.rs:1062–1066,1994–2002` and `tests/mod.rs:9453–9462,9542–9559` inherited Git hook environment settings for both inventory reads and fixture changes. High confidence. An inherited GIT_INDEX_FILE can redirect a fixture's add and GIT_DIR can override the selected repository. Clear Git's repository-local environment in the common builder. Isolate fixture configuration, templates and hooks. Keep ordinary user ignore rules for production reads.
+- The three lifecycle cases passed with local sockets enabled. Sandbox-only runs denied socket writes with EPERM in the command tests. Verify the change with a disposable external index and a real 4,096-file pipe test outside that restriction.
+
+### B–D · Keep Git work inside the selected directory
+
+- The gate failed in 0.137 s on inherited GIT_DIR. An actual run with GIT_INDEX_FILE pointed to an absent scratch file created that outside index even though all three original tests passed. Repeating it on the patch left the file absent. All eight lifecycle and overlap cases passed.
+- Clear the repository-local variables listed by Git. Both fixture builders now disable global and system configuration, hooks and templates. Set the test branch on init so failure is observed. No global process environment changes or user Git configuration edits.
+- All 386 automatic MCP cases passed in isolated storage with one manual harness ignored. Linux and Apple target strict Clippy, rustfmt, working-tree review and reachability passed. The review found no change to user-facing paths, installed configuration or Git output parsing.
