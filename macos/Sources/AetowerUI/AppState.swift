@@ -5662,14 +5662,13 @@ public final class AppState {
         historySnapshotDiffIsLoading = true
         historySnapshotDiffError = nil
         historyDiffTask = Task(priority: .utility) { [weak self] in
-            guard let result = await worker.read({
+            guard let result = await worker.read({ () -> JsonQueryResult in
                 bridge.diffSnapshotsJSON(
                     beforeMillis: normalizedBefore,
                     afterMillis: normalizedAfter,
                     entityIds: [],
                     limit: limit
                 )
-                guard !Task.isCancelled else { return }
             }), !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }

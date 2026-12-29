@@ -22,6 +22,12 @@ def blocking(source):
             yield (before.count("\n") + 1, match.group())
 
 
+def discarded_reads(source):
+    for match in re.finditer(r"await\s+worker\.read\(\{(.*?)\}\)", source, re.S):
+        if CALLS.search(match[1]) and re.search(r"\breturn\s*\}", match[1]):
+            yield source.count("\n", 0, match.start()) + 1
+
+
 class BridgeReadsTests(unittest.TestCase):
     def test_ui_bridge_calls_run_on_utility_executor(self):
         state = (UI / "AppState.swift").read_text()
@@ -36,3 +42,17 @@ class BridgeReadsTests(unittest.TestCase):
         after = "await worker.read({ ok() }), !Task.isCancelled else { return }\nbridge.processInspectJSON("
         self.assertTrue(list(blocking(after)))
         self.assertTrue(list(blocking("Task(priority: .utility) { bridge.processSampleJSON(pid: pid) }")))
+
+    def test_worker_must_return_the_bridge_value(self):
+        state = (UI / "AppState.swift").read_text()
+        self.assertEqual(list(discarded_reads(state)), [])
+        diff = state.split("private func refreshHistorySnapshotDiff(", 1)[1].split("\n    }", 1)[0]
+        self.assertRegex(diff, r"worker\.read\(\{\s*\(\) -> JsonQueryResult in\s+bridge\.diffSnapshotsJSON\(")
+        self.assertIn("}), !Task.isCancelled else { return }", diff)
+        self.assertIn("currentBefore == normalizedBefore, currentAfter == normalizedAfter", diff)
+
+    def test_cancellation_after_read_is_outside_the_value_closure(self):
+        call = "bridge.diffSnapshotsJSON()"
+        guard = "guard !Task.isCancelled else { return }"
+        self.assertEqual(list(discarded_reads(f"await worker.read({{ {call}\n{guard} }})")), [1])
+        self.assertEqual(list(discarded_reads(f"await worker.read({{ {call} }})\n{guard}")), [])
