@@ -112,7 +112,29 @@ impl ToolDescriptor {
         })
     }
 
+    fn validate_arguments(&self, arguments: &Value) -> Result<(), Value> {
+        // Some clients use null for a handler with no arguments.
+        if arguments.is_null() && matches!(self.handler, ToolHandler::NoArgs(_)) {
+            return Ok(());
+        }
+        let fields = arguments
+            .as_object()
+            .ok_or_else(|| jsonrpc_error(-32602, "invalid tool arguments: expected an object"))?;
+        // The handler's serde type checks values and applies its existing defaults.
+        if fields
+            .keys()
+            .any(|key| !self.properties.iter().any(|property| property.name == key))
+        {
+            return Err(jsonrpc_error(
+                -32602,
+                "invalid tool arguments: unknown property",
+            ));
+        }
+        Ok(())
+    }
+
     fn call(&self, server: &AetowerMcpServer, arguments: Value) -> ToolResult {
+        self.validate_arguments(&arguments)?;
         match self.handler {
             ToolHandler::Args(handler) => handler(server, arguments),
             ToolHandler::NoArgs(handler) => handler(server),
