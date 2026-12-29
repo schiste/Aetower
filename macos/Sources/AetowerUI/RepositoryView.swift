@@ -1922,7 +1922,10 @@ public struct RepositoryView: View {
             repositoryAttentionSummary(repository)
         case .storage:
             repositoryStorageSignals(repository)
-                .task(id: repository.root) {
+                .task(id: RepositoryReadWindow.DetailID(
+                    root: repository.root, revision: state.repositoryDetailRevision
+                )) {
+                    guard !state.repositoryDetailLoadingRoots.contains(repository.root) else { return }
                     state.loadRepositoryStorageDetail(repoRoot: repository.root)
                 }
             repositoryStorageDetailSection(repository)
