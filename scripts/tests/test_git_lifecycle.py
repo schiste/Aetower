@@ -14,7 +14,26 @@ def check_git_lifecycle(source):
         raise AssertionError(f"repo.rs:{lines} use reports::command::capture for Git pipes and process cleanup")
 
 
+def check_isolation(source, fixtures):
+    helper = source.partition("fn git_command(")[2].split("\n}", 1)[0]
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_COUNT"):
+        if f'"{key}"' not in helper or ".env_remove(" not in helper:
+            raise AssertionError(f"Git subprocess inherits {key}")
+    if 'Command::new("git")' in fixtures or "repo::fixture_git_command(" not in fixtures:
+        raise AssertionError("fixture bypasses isolated Git command")
+
+
 class GitLifecycleTests(unittest.TestCase):
+    def test_repository_isolation(self):
+        source = SOURCE.read_text()
+        fixtures = (SOURCE.parent / "tests/mod.rs").read_text()
+        check_isolation(source, fixtures)
+        with self.assertRaisesRegex(AssertionError, "GIT_INDEX_FILE"):
+            check_isolation(source.replace('"GIT_INDEX_FILE"', '""'), fixtures)
+        with self.assertRaisesRegex(AssertionError, "bypasses"):
+            check_isolation(source, 'Command::new("git")')
+
     def test_source(self):
         check_git_lifecycle(SOURCE.read_text())
 

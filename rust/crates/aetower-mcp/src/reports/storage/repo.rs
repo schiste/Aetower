@@ -1061,7 +1061,38 @@ fn split_git_remote_key(remote_key: &str) -> GitRemoteParts {
 
 fn git_command(repo_root: &Path) -> Command {
     let mut git = Command::new("git");
+    // A hook can export settings that override -C and select its own index.
+    // Keep this list aligned with git rev-parse --local-env-vars.
+    for name in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        git.env_remove(name);
+    }
     git.arg("-C").arg(repo_root);
+    git
+}
+
+#[cfg(test)]
+pub(super) fn fixture_git_command(repo_root: &Path) -> Command {
+    let mut git = git_command(repo_root);
+    git.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_TEMPLATE_DIR")
+        .args(["-c", "core.hooksPath=/dev/null"]);
     git
 }
 
@@ -1991,12 +2022,12 @@ mod git_lifecycle_tests {
                 std::env::temp_dir().join(format!("aetower-git-{name}-{}", std::process::id()));
             fs::create_dir(&path).expect("create isolated Git fixture");
             let repo = Self(path);
-            repo.run(&["init", "--quiet"]);
+            repo.run(&["init", "--quiet", "--template="]);
             repo
         }
 
         fn run(&self, args: &[&str]) {
-            let mut git = git_command(&self.0);
+            let mut git = fixture_git_command(&self.0);
             git.args(args);
             let output = command::capture(git, None, Duration::from_secs(5)).expect("fixture Git");
             assert!(output.status.success(), "git {args:?}: {output:?}");
