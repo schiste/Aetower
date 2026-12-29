@@ -13,6 +13,9 @@ def check(source, request, tool):
     execution = source.split("fn build_process_action_with_context(", 1)[-1].split("pub fn process_action_json(", 1)[0]
     if "OperatorGrant::confirm(" not in execution or ".dispatch(" not in execution:
         raise AssertionError("require native consent in both execution paths")
+    granted = execution.partition("OperatorGrant::confirm(")[2]
+    if "let before_states = grant.execution_baseline(" not in granted.partition(".dispatch(")[0]:
+        raise AssertionError("sample the Undo priority after confirmation")
     if source.count("run_process_action_command(") != 2 or "fn dispatch(self," not in source:
         raise AssertionError("consume the grant once")
     for marker in ("run_process_action_command(", "match Command::new(&helper_path)", "run_authorized_process_action("):

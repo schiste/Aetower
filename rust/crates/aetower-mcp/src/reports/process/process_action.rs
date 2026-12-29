@@ -54,9 +54,10 @@ pub(crate) fn build_process_action_with_context(
         .as_ref()
         .and_then(|snapshot| process_component_context(snapshot, pid));
     let action_id = normalized_action_id(request_context.action_id.as_deref(), pid);
-    let target_identities = process_action_target_identities(snapshot.as_ref(), &plan.target_pids);
-    let blast_radius = process_action_blast_radius(&plan);
     let before_states = collect_process_action_target_states(&plan.target_pids);
+    let mut target_identities =
+        process_action_target_identities(snapshot.as_ref(), &plan.target_pids, &before_states);
+    let blast_radius = process_action_blast_radius(&plan);
     let mut safety_notes = Vec::new();
     if request_context.retry_requested {
         safety_notes.push(
@@ -118,12 +119,18 @@ pub(crate) fn build_process_action_with_context(
     }
 
     let grant = OperatorGrant::confirm(pid, &plan, &target_identities, &request_context)?;
+    let before_states = grant.execution_baseline(collect_process_action_target_states)?;
     let DispatchOutcome {
         success,
         command_result,
         failure_message,
         privileged_helper_status,
     } = grant.dispatch(data_source)?;
+    for identity in &mut target_identities {
+        identity.nice_value = before_states
+            .get(&identity.pid)
+            .and_then(|state| state.nice);
+    }
     if should_delay_process_action_verification(&plan.normalized_action, success) {
         std::thread::sleep(std::time::Duration::from_millis(
             PROCESS_ACTION_VERIFICATION_DELAY_MILLIS,
@@ -301,13 +308,13 @@ fn apply_restore_nice_value(
 fn process_action_target_identities(
     snapshot: Option<&SystemSnapshot>,
     target_pids: &[u32],
+    states: &BTreeMap<u32, ProcessActionTargetState>,
 ) -> Vec<ProcessActionTargetIdentity> {
     target_pids
         .iter()
         .copied()
         .map(|pid| {
             let context = snapshot.and_then(|snapshot| process_component_context(snapshot, pid));
-            let state = process_action_target_state(pid);
             ProcessActionTargetIdentity {
                 pid,
                 start_time_millis: context
@@ -318,7 +325,7 @@ fn process_action_target_identities(
                     .as_ref()
                     .and_then(|context| context.executable_path.clone()),
                 display_name: context.as_ref().map(|context| context.display_name.clone()),
-                nice_value: state.nice,
+                nice_value: states.get(&pid).and_then(|state| state.nice),
             }
         })
         .collect()
@@ -559,6 +566,23 @@ impl<'a> OperatorGrant<'a> {
             #[cfg(target_os = "macos")]
             native_starts,
         })
+    }
+
+    // The operator may have spent up to two minutes deciding. Take one
+    // baseline for Undo and verification just before the final identity check.
+    fn execution_baseline(
+        &self,
+        sample: impl FnOnce(&[u32]) -> BTreeMap<u32, ProcessActionTargetState>,
+    ) -> Result<BTreeMap<u32, ProcessActionTargetState>, String> {
+        let states = sample(&self.plan.target_pids);
+        for pid in &self.plan.target_pids {
+            if !states.get(pid).is_some_and(|state| state.visible) {
+                return Err(format!(
+                    "Target PID {pid} is no longer visible after confirmation."
+                ));
+            }
+        }
+        Ok(states)
     }
 
     fn revalidate(&self, source: &dyn AetowerMcpDataSource) -> Result<(), String> {
@@ -1515,6 +1539,35 @@ mod consent_tests {
         assert!(grant.revalidate(&replacement).is_err());
         grant.started -= PROCESS_ACTION_APPROVAL_TTL;
         assert!(grant.revalidate(&original).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn undo_uses_priority_at_execution_instead_of_preview() -> Result<(), String> {
+        let plan = process_action_plan(None, 42, "lower-priority")?;
+        let mut target = stable_process_action_target(42, "/fixture");
+        target.nice_value = Some(3);
+        let identities = [target];
+        let request = ProcessActionRequestContext {
+            test_confirmation: Some(|_| Ok(())),
+            ..Default::default()
+        };
+        let grant = OperatorGrant::confirm(42, &plan, &identities, &request)?;
+        let states = grant.execution_baseline(|_| {
+            BTreeMap::from([(
+                42,
+                ProcessActionTargetState {
+                    nice: Some(6),
+                    status: None,
+                    visible: true,
+                },
+            )])
+        })?;
+        assert_eq!(
+            process_action_preview_outcomes(&plan.target_pids, &states)[0].nice_before,
+            Some(6)
+        );
+        assert!(grant.execution_baseline(|_| BTreeMap::new()).is_err());
         Ok(())
     }
 
