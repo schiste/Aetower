@@ -609,3 +609,25 @@ Baseline `1c75d56`. Read-only ownership review under `rust/crates/aetower-mcp/sr
 ### #2 · B–D · Window lifetimes
 
 The window gate found a discarded observer, cancellation-insensitive startup and unconditional stop in 0.147 s. Both checks passed in 0.073 s. The app delegate now owns shutdown and a package-scoped window set. Three Swift 6 tests cover duplicate appearances, first-window close, cadence changes, last-window stop, restart and termination during delay. Parsing, source reachability, quality and diff checks passed. MCP still stops on app termination. There is no new published export.
+
+### #2 · B–D · macOS network, capture and browser settings
+
+- Fleet gates failed on three defects in 0.124 s, four new checks passed in 0.136 s. Twelve Fleet checks and nine offline Swift tests with Network and AppState doubles cover visibility, replacement, peer removal, send failure and deallocation. Cleanup clears the exact callback identity before cancellation.
+- The Chrome capture gate failed in 0.091 s, synthetic control in 0.103 s, green in 0.083 s. The second gate caught nine runtime and registration locations in 0.098 s, green in 0.087 s. A shared nonblocking poll loop closes descriptors, applies 16 MiB per stream and terminates the owned process group before reaping on timeout or cancellation. Nine portable tests including 512 KiB per stream, ignored TERM and inherited writers, and three wrapper probes passed. Reviewed separate output, whitespace, nonzero exit and timeout wording. Darwin spawn declarations require macOS CI.
+- The settings check caught six issues in 0.129 s and passed in 0.122 s. Two portable Swift cancellation tests exercised both success and failure after cancellation plus pre-cancelled work. An extracted publication path typechecked in Swift 6 with a stub workspace. An in-memory revision invalidates pending writes even after another window resets an empty endpoint to empty. Configuration storage keys and published signatures are unchanged.
+
+### #2 · A · Additional publication paths
+
+`AppState.swift:3243–3271,5602–5605` also finishes cancelled ownership refreshes and checks diagnostics cancellation only before the actor hop. High risk of an old publisher mutating a replacement task. Test cancellation on the main actor before writing either result.
+
+### #2 · B–D · App tasks, filesystem events and verification correction
+
+- First AppState gate found 20 hazards (0.117 s) and then two more exits in 0.110 s. Green 0.142 s including synthetic cases. Four Swift cases and 26 related checks pass. An isolated mock harness tested actual start, stop, activation, policy, fetch and maintenance against a blocked bridge. Observation typechecked but the Linux library could only link the harness with its Observation attributes removed. Cadence changes keep the independent schedule, and cancelled operations cannot clear new tasks on the main actor.
+- FSEvents checks rejected all three issues in 0.092 s and passed in 0.099 s. Seven portable cases with CoreServices doubles covered failed startup, exact release order and callback after teardown. No callback now needs the monitor pointer.
+- The combined suite caught the new command runner reading environment values outside the startup configuration module after #162 merged. Approval review blocked #163. The unchanged environment gate reproduced this in 0.219 s. Correction `cafaa91` uses the startup snapshot for child processes. Nine checks passed in 0.458 s plus six command tests including PATH discovery. A combined 327-case script run passed with two platform skips.
+
+### #2 · A · Website and release Worker
+
+The site shell and generated pages are static. `site/index.html:32–45` contains JSON-LD only. `infra/release-router/src/worker.js:49–84` omits client abort propagation and tees a cold-cache response before awaiting a cache write. The original branch can buffer a full release and go unread on successful re-match, or the clone can be abandoned on failure. High resource risk. Forward the signal, stream ordinary requests while caching under the event lifetime, dispose unused branches and retain cold-range, conditional and direct-fallback semantics. Avoid awaiting a single tee cancellation before returning the other branch.
+
+The independent fix in PR #164 passed 316 isolated script cases with two platform skips before merging. After integrating that corrected configuration, the updated #163 candidate `086434f` passed 318 isolated cases with two skips. Both snapshots passed production duplication and reachability checks.
