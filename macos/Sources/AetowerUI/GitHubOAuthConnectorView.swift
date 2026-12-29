@@ -12,10 +12,7 @@ struct GitHubOAuthConnectorView: View {
     private let onCredentialChanged: () -> Void
 
     @State private var credentialSource: ProviderCredentialSource = .none
-    @State private var isConnecting = false
-    @State private var userCode: String?
-    @State private var verificationURI: URL?
-    @State private var statusMessage: String?
+    @State private var phase: OAuthConnectorPhase = .idle
     @State private var oauthTask: Task<Void, Never>?
 
     init(
@@ -53,9 +50,9 @@ struct GitHubOAuthConnectorView: View {
                 } label: {
                     Label("Connect GitHub", systemImage: "person.crop.circle.badge.checkmark")
                 }
-                .disabled(isConnecting)
+                .disabled(phase.isBusy)
 
-                if isConnecting {
+                if phase.isBusy {
                     ProgressView()
                         .controlSize(.small)
                 }
@@ -66,18 +63,18 @@ struct GitHubOAuthConnectorView: View {
             }
             .controlSize(.small)
 
-            if let userCode, let verificationURI {
+            if case .working(_, .waiting(let userCode, let verificationURI, _)) = phase {
                 HStack(spacing: AetowerDesign.Spacing.sm) {
                     Text(userCode)
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(AetowerDesign.Ink.primary)
                     Button {
-                        copyUserCode()
+                        copyUserCode(userCode)
                     } label: {
                         Label("Copy", systemImage: "doc.on.doc")
                     }
                     Button {
-                        openDeviceURL()
+                        NSWorkspace.shared.open(verificationURI)
                     } label: {
                         Label("Open", systemImage: "safari")
                     }
@@ -88,7 +85,7 @@ struct GitHubOAuthConnectorView: View {
                     .foregroundStyle(AetowerDesign.Ink.secondary)
             }
 
-            if let statusMessage {
+            if let statusMessage = phase.message {
                 Text(statusMessage)
                     .font(AetowerDesign.Typography.metadata)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
@@ -104,9 +101,9 @@ struct GitHubOAuthConnectorView: View {
         }
         .onAppear(perform: reloadCredentialSource)
         .onDisappear {
+            phase.cancel()
             oauthTask?.cancel()
             oauthTask = nil
-            isConnecting = false
         }
     }
 
@@ -118,98 +115,99 @@ struct GitHubOAuthConnectorView: View {
         SettingsStore.normalizedOAuthScopes(scopesText)
     }
 
-    private var scopes: [String] {
-        normalizedScopesText
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-    }
-
     private func connect() {
+        guard !phase.isBusy else { return }
         let appliedClientID = normalizedClientID
         let appliedScopesText = normalizedScopesText
+        let requestedScopes = appliedScopesText.split(whereSeparator: \.isWhitespace).map(String.init)
         clientID = appliedClientID
         scopesText = appliedScopesText
 
         guard !appliedClientID.isEmpty else {
-            statusMessage = "Set a GitHub OAuth client ID first."
+            phase.validationFailed("Set a GitHub OAuth client ID first.")
             return
         }
 
+        guard let attempt = phase.begin(.requestDeviceCode) else { return }
         onConfigurationApplied(appliedClientID, appliedScopesText)
-        oauthTask?.cancel()
-        isConnecting = true
-        userCode = nil
-        verificationURI = nil
-        statusMessage = "Requesting GitHub device code."
-        let requestedScopes = scopes
         let client = GitHubOAuthDeviceClient.live
 
         oauthTask = Task { @MainActor in
-            defer {
-                isConnecting = false
-                oauthTask = nil
-            }
+            guard phase.owns(attempt) else { return }
             do {
                 let deviceCode = try await client.requestDeviceCode(
                     clientID: appliedClientID,
                     scopes: requestedScopes
                 )
-                guard !Task.isCancelled else { return }
-                userCode = deviceCode.userCode
-                verificationURI = deviceCode.verificationURI
-                statusMessage = "Waiting for GitHub authorization."
-                openDeviceURL()
+                try Task.checkCancellation()
+                guard try phase.receive(.deviceCode(deviceCode.userCode, deviceCode.verificationURI), for: attempt)
+                else { return }
+                NSWorkspace.shared.open(deviceCode.verificationURI)
                 try await poll(
                     client: client,
                     clientID: appliedClientID,
-                    deviceCode: deviceCode
+                    deviceCode: deviceCode,
+                    attempt: attempt
                 )
             } catch is CancellationError {
-                statusMessage = nil
+                guard phase.owns(attempt) else { return }
+                phase.cancel()
+                oauthTask = nil
             } catch {
-                statusMessage = error.localizedDescription
+                fail(error.localizedDescription, for: attempt)
             }
+        }
+    }
+
+    private func fail(_ message: String, for attempt: UUID) {
+        if phase.fail(message, for: attempt) {
+            oauthTask = nil
         }
     }
 
     private func poll(
         client: GitHubOAuthDeviceClient,
         clientID: String,
-        deviceCode: GitHubOAuthDeviceCode
+        deviceCode: GitHubOAuthDeviceCode,
+        attempt: UUID
     ) async throws {
         var interval = deviceCode.interval
         let expiresAt = Date().addingTimeInterval(TimeInterval(deviceCode.expiresIn))
-        while !Task.isCancelled, Date() < expiresAt {
+        while Date() < expiresAt {
             let delay = try GitHubOAuthDeviceCode.delayNanoseconds(interval)
             try await Task.sleep(nanoseconds: delay)
+            guard phase.owns(attempt) else { return }
             let result = try await client.pollAccessToken(
                 clientID: clientID,
                 deviceCode: deviceCode.deviceCode
             )
+            try Task.checkCancellation()
+            guard phase.owns(attempt) else { return }
             switch result {
             case .pending:
-                statusMessage = "Waiting for GitHub authorization."
+                try phase.receive(.polling(slowed: false), for: attempt)
             case let .slowDown(newInterval):
                 interval = try GitHubOAuthDeviceCode.slowerInterval(current: interval, suggested: newInterval)
-                statusMessage = "GitHub asked Aetower to slow down polling."
+                try phase.receive(.polling(slowed: true), for: attempt)
             case let .authorized(token):
-                try await store(token, client: client)
+                try await store(token, client: client, attempt: attempt)
                 return
             case let .denied(message), let .expired(message), let .failed(message):
-                statusMessage = message
+                fail(message, for: attempt)
                 return
             }
         }
-        if !Task.isCancelled {
-            statusMessage = "GitHub device code expired."
-        }
+        fail("GitHub device code expired.", for: attempt)
     }
 
     private func store(
         _ token: GitHubOAuthAccessToken,
-        client: GitHubOAuthDeviceClient
+        client: GitHubOAuthDeviceClient,
+        attempt: UUID
     ) async throws {
         let identity = try? await client.fetchUserIdentity(accessToken: token.accessToken)
+        try Task.checkCancellation()
+        guard phase.owns(attempt) else { return }
         let credential = ProviderOAuthCredential(
             accessToken: token.accessToken,
             scopes: token.scopes,
@@ -218,42 +216,38 @@ struct GitHubOAuthConnectorView: View {
         )
         let stored = ProviderCredentialStore().storeOAuthCredential(credential, for: .github)
         guard stored else {
-            statusMessage = "Could not store GitHub OAuth token in Keychain."
+            fail("Could not store GitHub OAuth token in Keychain.", for: attempt)
             return
         }
-        userCode = nil
-        verificationURI = nil
-        statusMessage = identity.map { "Connected to GitHub as \($0)." }
+        let message = identity.map { "Connected to GitHub as \($0)." }
             ?? "Connected to GitHub."
+        try phase.receive(.success(message), for: attempt)
+        oauthTask = nil
         reloadCredentialSource()
         onCredentialChanged()
     }
 
     private func disconnect() {
+        guard let attempt = phase.begin(.disconnect(provider: "GitHub")) else { return }
         oauthTask?.cancel()
         oauthTask = nil
-        isConnecting = false
-        userCode = nil
-        verificationURI = nil
         ProviderCredentialStore().clearOAuthCredential(for: .github)
+        do {
+            try phase.receive(.success("GitHub OAuth disconnected."), for: attempt)
+        } catch {
+            phase.fail(error.localizedDescription, for: attempt)
+        }
         reloadCredentialSource()
         onCredentialChanged()
-        statusMessage = "GitHub OAuth disconnected."
     }
 
     private func reloadCredentialSource() {
         credentialSource = ProviderCredentialStore().credentialSource(for: .github)
     }
 
-    private func copyUserCode() {
-        guard let userCode else { return }
+    private func copyUserCode(_ userCode: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(userCode, forType: .string)
-    }
-
-    private func openDeviceURL() {
-        guard let verificationURI else { return }
-        NSWorkspace.shared.open(verificationURI)
     }
 }
