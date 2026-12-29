@@ -97,33 +97,32 @@ final class RepositoryGitHubProviderTests: XCTestCase {
         XCTAssertLessThanOrEqual(first.duration(to: last), .milliseconds(15))
     }
 
-    func testGitHubProviderClientReportsAuthNeededWhenRepositoryIsHidden() async throws {
-        let client = RepositoryGitHubProviderClient(
-            baseURL: try XCTUnwrap(URL(string: "https://api.github.test")),
-            transport: { request in
-                try Self.httpResponse(
-                    request: request,
-                    statusCode: 404,
-                    body: #"{"message":"Not Found"}"#
-                )
-            }
-        )
-
-        let status = await client.fetchStatus(
-            RepositoryGitHubStatusRequest(
-                owner: "owner",
-                repo: "private",
-                currentBranch: nil,
-                currentHead: nil,
-                token: nil
-            ),
-            nowMillis: 456
-        )
-
-        XCTAssertEqual(status.status, "auth_needed")
-        XCTAssertEqual(status.latestCheckState, "unavailable")
-        XCTAssertEqual(status.capturedAtMillis, 456)
-        XCTAssertTrue(status.warnings.first?.contains("authentication") == true)
+    func testGuestAndAuthenticatedRequestsAgreeOnHeaderAndHiddenRepository() async throws {
+        let cases: [(token: String?, header: String?)] = [
+            (nil, nil), ("", nil), (" \n\t", nil), ("  fixture\n", "Bearer fixture"),
+        ]
+        for (token, header) in cases {
+            let client = RepositoryGitHubProviderClient(transport: { request in
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), header)
+                if request.httpMethod == "POST" {
+                    XCTAssertEqual(request.url?.path, "/repos/owner/private/actions/runs/42/rerun")
+                    return try Self.httpResponse(request: request, statusCode: 204, body: "")
+                }
+                return try Self.httpResponse(request: request, statusCode: 404, body: #"{"message":"Not Found"}"#)
+            })
+            let status = await client.fetchStatus(
+                RepositoryGitHubStatusRequest(
+                    owner: "owner", repo: "private", currentBranch: nil, currentHead: nil, token: token
+                ),
+                nowMillis: 456
+            )
+            XCTAssertEqual(status.status, header == nil ? "auth_needed" : "unavailable")
+            XCTAssertEqual(status.latestCheckState, "unavailable")
+            XCTAssertEqual(status.capturedAtMillis, 456)
+            XCTAssertEqual(status.warnings.first?.contains("authentication"), header == nil)
+            let failure = await client.rerunWorkflow(owner: "owner", repo: "private", runId: 42, token: token)
+            XCTAssertNil(failure)
+        }
     }
 
     private static func mockResponse(for request: URLRequest) throws -> (Data, HTTPURLResponse) {
