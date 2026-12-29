@@ -5,6 +5,10 @@ public struct FleetView: View {
     var state: AppState
     var settings: SettingsStore
     @State private var fleet = FleetService()
+    private let pairing = FleetPairing.shared
+    @State private var draft = ""
+    @State private var revealed = ""
+    @State private var confirmForget = false
     @State private var isVisible = false
 
     public init(state: AppState, settings: SettingsStore) {
@@ -16,7 +20,7 @@ public struct FleetView: View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
             header
             Divider()
-            if !settings.fleetEnabled && !fleet.isEnabled {
+            if !settings.fleetEnabled || !pairing.ready || fleet.failure != nil {
                 setupFirstView
             } else {
                 fleetContent
@@ -25,6 +29,8 @@ public struct FleetView: View {
         }
         .onAppear {
             isVisible = true
+            pairing.refresh()
+            if !pairing.ready { settings.fleetEnabled = false }
             if settings.fleetEnabled {
                 fleet.start(state: state)
             }
@@ -32,6 +38,9 @@ public struct FleetView: View {
         .onDisappear {
             isVisible = false
             fleet.stop()
+        }
+        .onChange(of: fleet.failure) { _, message in
+            if message != nil { settings.fleetEnabled = false }
         }
         .onChange(of: settings.fleetEnabled) { _, isEnabled in
             guard isVisible else { return }
@@ -59,6 +68,7 @@ public struct FleetView: View {
             } label: {
                 AetowerBadge(statusLabel, systemImage: statusSystemImage, tone: statusTone)
             }
+            .disabled(!pairing.ready && !settings.fleetEnabled)
             .buttonStyle(.plain)
             .animation(AetowerDesign.Motion.quick, value: fleet.isEnabled)
         }
@@ -86,7 +96,7 @@ public struct FleetView: View {
 
     private var statusCopy: String {
         if fleet.isEnabled {
-            return "Reachable clients can read this Mac’s host and process snapshot without authentication or encryption."
+            return "Anyone with the pairing code can read this Mac’s host and process snapshot over TLS."
         }
         if settings.fleetEnabled {
             return "Fleet is enabled in settings and waiting for local advertising to start."
@@ -112,7 +122,7 @@ public struct FleetView: View {
                 ) {
                     setupCard(
                         "Network discovery",
-                        detail: "Bonjour advertises this Mac. Any client that can reach the TCP listener can request a snapshot.",
+                        detail: "Bonjour makes this Mac visible. Only members with the pairing code can read snapshots.",
                         systemImage: "network",
                         tone: AetowerDesign.Tone.network
                     )
@@ -132,29 +142,105 @@ public struct FleetView: View {
 
                 GroupBox("Before enabling") {
                     VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
-                        warningLine("Use only on a trusted network. Fleet shares data without authentication or encryption.")
-                        privacyLine("Clients can read a snapshot without installing Aetower.")
+                        warningLine("Use only on a trusted network. Protect the pairing code like a password.")
+                        privacyLine("Anyone with the code can read snapshots or impersonate a group member.")
                         privacyLine("This choice is saved. Turn Fleet off before switching networks.")
                         privacyLine("Opening this view again resumes sharing if Fleet is enabled.")
                     }
                     .padding(.top, AetowerDesign.Spacing.xs)
                 }
 
+                pairingControls
+                if let failure = fleet.failure { warningLine(failure) }
                 Button {
                     settings.fleetEnabled = true
                 } label: {
                     Label("Enable local Fleet", systemImage: "antenna.radiowaves.left.and.right")
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(!pairing.ready || !revealed.isEmpty)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(AetowerDesign.Spacing.xxl)
         }
     }
 
+    private var visiblePeers: [FleetService.FleetPeer] {
+        fleet.peers.filter { $0.isLocal || $0.lastSeen != .distantPast }
+    }
+
+    private var pairingControls: some View {
+        GroupBox("Pair this Mac") {
+            VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
+                if let issue = pairing.issue { warningLine(issue) }
+                if pairing.ready || pairing.unreadable {
+                    if !revealed.isEmpty {
+                        Text("Share this code privately with trusted Macs. It disappears after two minutes.")
+                        Text(revealed)
+                            .font(AetowerDesign.Typography.body.monospaced())
+                            .textSelection(.enabled)
+                            .privacySensitive()
+                            .accessibilityHidden(true)
+                        Button("Hide code") { revealed = "" }
+                    } else if pairing.ready {
+                        Text("Pairing code saved in Keychain.")
+                    }
+                    Button("Forget pairing code", role: .destructive) { confirmForget = true }
+                        .confirmationDialog("Remove this Mac’s code?", isPresented: $confirmForget) {
+                            Button("Forget code", role: .destructive) {
+                                settings.fleetEnabled = false
+                                pairing.save(nil)
+                            }
+                        } message: {
+                            Text("Other Macs keep their copies. To revoke access, create a new code and pair all remaining Macs again.")
+                        }
+                } else {
+                    Text("Upgrade every Mac. Create one code and enter it on the others over a private channel.")
+                    Button("Create pairing code") {
+                        do {
+                            let key = try FleetKey.generate()
+                            settings.fleetEnabled = false
+                            pairing.save(key)
+                            if pairing.ready { revealed = key.code }
+                        } catch {
+                            pairing.issue = "Could not generate a pairing code."
+                        }
+                    }
+                    SecureField("Code from another Mac", text: $draft)
+                        .privacySensitive()
+                    Button("Join Fleet") {
+                        do {
+                            let key = try FleetKey(code: draft)
+                            settings.fleetEnabled = false
+                            pairing.save(key)
+                        } catch {
+                            pairing.issue = "Enter the complete code generated by Fleet."
+                        }
+                        draft = ""
+                    }
+                    .disabled(draft.isEmpty)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onChange(of: pairing.ready) { _, ready in
+            draft = ""
+            if !ready { revealed = "" }
+        }
+        .task(id: revealed.isEmpty) {
+            guard !revealed.isEmpty else { return }
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            revealed = ""
+        }
+        .onDisappear {
+            draft = ""
+            revealed = ""
+        }
+    }
+
     @ViewBuilder
     private var fleetContent: some View {
-        if fleet.peers.isEmpty {
+        if visiblePeers.isEmpty {
             VStack(spacing: AetowerDesign.Spacing.md) {
                 advertisingStatus
                 ContentUnavailableView(
@@ -194,7 +280,7 @@ public struct FleetView: View {
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, AetowerDesign.Spacing.lg)
 
-                    ForEach(fleet.peers) { peer in
+                    ForEach(visiblePeers) { peer in
                         PeerRow(peer: peer)
                             .padding(.horizontal, AetowerDesign.Spacing.sm)
                     }
@@ -221,7 +307,7 @@ public struct FleetView: View {
                         .font(AetowerDesign.Typography.metadataStrong)
                         .foregroundStyle(AetowerDesign.Ink.primary)
                     Text(fleet.isEnabled
-                        ? "Nearby Macs running Aetower with Fleet enabled can discover this Mac and request the current snapshot."
+                        ? "Nearby devices can discover this Mac. Reading snapshots requires the pairing code."
                         : "The remembered setting is on, but peers cannot discover this Mac until the listener is ready.")
                         .font(AetowerDesign.Typography.caption)
                         .foregroundStyle(AetowerDesign.Ink.secondary)
@@ -371,6 +457,49 @@ private struct PeerConfidence {
             label = "Stale"
             color = AetowerDesign.Status.warning
             help = "Peer identity remains visible, but Aetower has not refreshed its snapshot in over 30 seconds."
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class FleetPairing {
+    static let shared = FleetPairing(load: FleetKey.load, replace: FleetService.replaceKey(with:))
+    private let load: @MainActor () throws -> FleetKey?
+    private let replace: @MainActor (FleetKey?) throws -> Void
+
+    init(load: @escaping @MainActor () throws -> FleetKey?,
+         replace: @escaping @MainActor (FleetKey?) throws -> Void) {
+        self.load = load
+        self.replace = replace
+    }
+
+    private(set) var ready = false
+    private(set) var unreadable = false
+    var issue: String?
+
+    func refresh() {
+        do {
+            ready = try load() != nil
+            unreadable = false
+            issue = nil
+        } catch {
+            ready = false
+            unreadable = true
+            issue = "Could not read the pairing code. Unlock Keychain and reopen Fleet."
+        }
+    }
+
+    func save(_ key: FleetKey?) {
+        do {
+            try replace(key)
+            ready = key != nil
+            unreadable = false
+            issue = nil
+        } catch {
+            ready = false
+            unreadable = true
+            issue = "Keychain could not update the pairing code. Sharing stopped."
         }
     }
 }
