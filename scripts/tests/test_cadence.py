@@ -21,8 +21,11 @@ def duplicate_floors(text):
 
 class CadenceTests(unittest.TestCase):
     def test_decisions_are_not_repeated(self):
-        for name in ("engine.rs", "config.rs"):
-            code = (CORE / name).read_text()
+        for name, sources in (
+            ("engine", [CORE / "engine.rs", *sorted((CORE / "engine").rglob("*.rs"))]),
+            ("config", [CORE / "config.rs"]),
+        ):
+            code = "\n".join(source.read_text() for source in sources)
             self.assertEqual(list(duplicate_floors(code)), [], f"{name}: consume the normalized policy")
             self.assertFalse(REDUNDANT.search(code), f"{name}: compare using the boolean directly")
 

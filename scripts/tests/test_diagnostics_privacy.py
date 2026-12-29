@@ -19,7 +19,8 @@ class DiagnosticsPrivacyTests(unittest.TestCase):
         self.assertNotRegex('.field("endpoint", "<redacted>")', UNSAFE)
 
     def test_otlp_diagnostics(self):
-        for file in ("aetower-core/src/engine.rs", "aetower-telemetry/src/lib.rs"):
-            code = (CRATES / file).read_text().split("#[cfg(test)]\nmod tests")[0]
+        engine = CRATES / "aetower-core/src/engine.rs"
+        for file in (engine, *engine.with_suffix("").rglob("*.rs"), CRATES / "aetower-telemetry/src/lib.rs"):
+            code = file.read_text().split("#[cfg(test)]\nmod tests")[0]
             lines = [1 + code.count("\n", 0, m.start()) for m in UNSAFE.finditer(code)]
             self.assertFalse(lines, f"{file}:{lines} exposes OTLP configuration")
