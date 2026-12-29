@@ -5542,11 +5542,19 @@ public final class AppState {
         )
         diagnosticsLoadTask?.cancel()
         diagnosticsLoadTask = Task(priority: .utility) { [weak self] in
-            let events = bridge.queryDiagnostics(boundedQuery)
-            let overview = bridge.diagnosticsOverview()
-            let runtimeLagMetrics = bridge.latestRuntimeLagMetrics()
-            let healthWindowEvents = bridge.queryDiagnostics(healthQuery)
-            let sessionLogSummary = shouldAnalyzeSessionLogs ? Result { try SessionLogAnalyzer.analyzeCurrentProcess(lastMinutes: 6) } : nil
+            guard let (snapshot, sessionLogSummary) = await DiagnosticsReads.load(
+                bridge: {
+                    let events = bridge.queryDiagnostics(boundedQuery)
+                    let overview = bridge.diagnosticsOverview()
+                    let lag = bridge.latestRuntimeLagMetrics()
+                    let window = bridge.queryDiagnostics(healthQuery)
+                    return (events, overview, lag, window)
+                },
+                logs: {
+                    shouldAnalyzeSessionLogs ? Result { try SessionLogAnalyzer.analyzeCurrentProcess(lastMinutes: 6) } : nil
+                }
+            ) else { return }
+            let (events, overview, runtimeLagMetrics, healthWindowEvents) = snapshot
             await MainActor.run {
                 guard !Task.isCancelled, let self else { return }
                 self.diagnosticsLoadTask = nil
