@@ -1,0 +1,7 @@
+{
+  "name": "aetower-duplication-check",
+  "private": true,
+  "dependencies": {
+    "jscpd": "5.5.0"
+  }
+}
