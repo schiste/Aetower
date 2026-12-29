@@ -8,6 +8,9 @@ extension AetowerDesign {
         static let tertiaryLabel: HierarchicalShapeStyle = .tertiary
         static let sortIndicator = Font.system(size: 8, weight: .bold)
 
+        static let artifactTitle = Font.subheadline.weight(.semibold)
+        static let detailSpacing: CGFloat = 3
+        static let artifactRow = RoundedRectangle(cornerRadius: 14, style: .continuous)
         static let compactRow = RoundedRectangle(cornerRadius: 10, style: .continuous)
         static let mapClip = RoundedRectangle(cornerRadius: 18, style: .continuous)
         static let tile = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
@@ -42,5 +45,29 @@ struct AetowerStorageSymbol: View {
 
     var body: some View {
         Image(systemName: name).foregroundStyle(tone)
+    }
+}
+
+struct AetowerStorageFlag: View {
+    private let title: LocalizedStringKey
+    private let tone: Color?
+
+    init(_ title: LocalizedStringKey, tone: Color? = nil) {
+        self.title = title
+        self.tone = tone
+    }
+
+    var body: some View {
+        Group {
+            if let tone {
+                Text(title).foregroundStyle(tone)
+            } else {
+                Text(title).foregroundStyle(AetowerDesign.Storage.secondaryLabel)
+            }
+        }
+        .font(AetowerDesign.Typography.metadataStrong)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(tone?.opacity(0.12) ?? AetowerDesign.Surface.badge, in: Capsule())
     }
 }

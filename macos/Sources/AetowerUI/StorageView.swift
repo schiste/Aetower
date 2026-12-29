@@ -6844,13 +6844,13 @@ public struct StorageView: View {
         showScore: Bool = false
     ) -> some View {
         HStack(spacing: AetowerDesign.Spacing.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xxs) {
                 Text(item.displayName)
-                    .font(.caption.weight(.semibold))
+                    .font(AetowerDesign.Typography.caption.weight(.semibold))
                     .lineLimit(1)
                 Text(item.path)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(AetowerDesign.Typography.compactData(size: 10, weight: .regular))
+                    .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let accounting = storageByteAccountingSummary(item) {
@@ -6864,19 +6864,19 @@ public struct StorageView: View {
             cleanupTierBadge(item)
                 .frame(width: 88)
             Text(item.kind)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(AetowerDesign.Typography.metadata)
+                .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 .lineLimit(1)
                 .frame(width: 92)
             if showScore {
                 Text(storageRecommendationScoreLabel(item.recommendationScore))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(AetowerDesign.Typography.metadataStrong)
+                    .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                     .frame(width: 56, alignment: .trailing)
                     .help("Composite reclaim-recommendation score (size x tier x staleness)")
             }
             Text(formatBytes(item.sizeBytes))
-                .font(.caption.weight(.semibold))
+                .font(AetowerDesign.Typography.caption.weight(.semibold))
                 .frame(width: 80, alignment: .trailing)
             storageItemPrimaryAction(item)
                 .buttonStyle(.bordered)
@@ -6886,7 +6886,7 @@ public struct StorageView: View {
         }
         .padding(.horizontal, AetowerDesign.Spacing.sm)
         .padding(.vertical, AetowerDesign.Spacing.xs)
-        .background(AetowerDesign.Surface.rowIdle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(AetowerDesign.Surface.rowIdle, in: AetowerDesign.Storage.compactRow)
     }
 
     private func storageRecommendationScoreLabel(_ score: Double) -> String {
@@ -6932,90 +6932,69 @@ public struct StorageView: View {
     private func artifactRow(_ item: StorageHygieneItemModel) -> some View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
             HStack(alignment: .top, spacing: AetowerDesign.Spacing.md) {
-                Image(systemName: icon(for: item))
-                    .foregroundStyle(tone(for: item))
+                AetowerStorageSymbol(name: icon(for: item), tone: tone(for: item))
                     .frame(width: 22)
 
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                     HStack(spacing: AetowerDesign.Spacing.sm) {
                         Text(item.displayName)
-                            .font(.subheadline.weight(.semibold))
+                            .font(AetowerDesign.Storage.artifactTitle)
                         cleanupTierBadge(item)
                         safetyBadge(item)
                         AetowerBadge(storageRoleLabel(item.storageRole), tone: tone(forCleanupTier: item.cleanupTier))
                         AetowerBadge(gitStatusLabel(item.gitStatus), tone: gitStatusTone(item.gitStatus))
                         if item.stale {
-                            Text("Stale")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(AetowerDesign.Status.warning)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(AetowerDesign.Status.warning.opacity(0.12), in: Capsule())
+                            AetowerStorageFlag("Stale", tone: AetowerDesign.Status.warning)
                         }
                         if item.cold {
-                            Text("Cold")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(AetowerDesign.Status.warning)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(AetowerDesign.Status.warning.opacity(0.12), in: Capsule())
+                            AetowerStorageFlag("Cold", tone: AetowerDesign.Status.warning)
                         }
                         if item.sizeTruncated {
-                            Text("Partial size")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(AetowerDesign.Surface.badge, in: Capsule())
+                            AetowerStorageFlag("Partial size")
                         }
                         if !storageItemIsTrashActionable(item) {
-                            Text("Blocked")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(AetowerDesign.Status.error)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(AetowerDesign.Status.error.opacity(0.12), in: Capsule())
+                            AetowerStorageFlag("Blocked", tone: AetowerDesign.Status.error)
                         }
                     }
 
                     Text(item.path)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.compactData(size: 11, weight: .regular))
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                         .textSelection(.enabled)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     Text(accessSummary(for: item))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
 
                     if !item.cleanupBlockers.isEmpty {
                         Text("Cleanup blocked: \(item.cleanupBlockers.joined(separator: "; "))")
-                            .font(.caption2)
+                            .font(AetowerDesign.Typography.metadata)
                             .foregroundStyle(AetowerDesign.Status.error)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Text(item.reason)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.caption)
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                     Text(item.recommendation)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .font(AetowerDesign.Typography.caption)
+                        .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
                     Text(item.nextStep)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                         .fixedSize(horizontal: false, vertical: true)
                     Label(attributionSummary(for: item), systemImage: "point.3.connected.trianglepath.dotted")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
                         .lineLimit(2)
                     if !item.evidence.isEmpty {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: AetowerDesign.Storage.detailSpacing) {
                             ForEach(item.evidence.prefix(4), id: \.self) { evidence in
                                 Label(evidence, systemImage: "smallcircle.filled.circle")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                                    .font(AetowerDesign.Typography.metadata)
+                                    .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
                                     .lineLimit(2)
                             }
                         }
@@ -7026,10 +7005,10 @@ public struct StorageView: View {
 
                 VStack(alignment: .trailing, spacing: AetowerDesign.Spacing.xs) {
                     Text(formatBytes(item.sizeBytes))
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
+                        .font(AetowerDesign.Typography.metricValue(size: 18, weight: .semibold))
                     Text(ageLabel(item))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.metadata)
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 }
             }
 
@@ -7040,14 +7019,14 @@ public struct StorageView: View {
                 storageItemActionMenu(item)
                 Spacer()
                 Text(item.kind)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(AetowerDesign.Typography.metadata)
+                    .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
         .padding(AetowerDesign.Spacing.md)
-        .background(AetowerDesign.Surface.rowIdle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(AetowerDesign.Surface.rowIdle, in: AetowerDesign.Storage.artifactRow)
     }
 
     private func rootsSection(_ report: StorageHygieneReportModel) -> some View {

@@ -1200,3 +1200,8 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - Running existing quality rules against both extracted children reproduced the 24 and 15 warnings in 0.005 s. Synthetic literals failed as expected. Shared symbols, typography, clip and row shapes and tile fill and border definitions now cover both children. The canvas remains between the gradient and its border. The same page loading state drives the centered progress view.
 - Ten focused checks passed along with Swift parsing, usage, reachability and 634 script cases with two Darwin skips. The scoped quality check reported no issues. Native rendering still requires macOS.
+
+### Combined review · B–D · Artifact and table rows
+
+- The gate reproduced both row warnings and four duplicate badge definitions in 0.008 s. The four flags remain independently visible under the same conditions. The compact and full row sizes, secondary and tertiary text hierarchy, warning and error tones and neutral partial-size fill were retained.
+- Twelve focused checks passed. The full script suite ran 636 tests with two Darwin skips. Swift 6.2.1 typechecked the component, four call patterns, map and Explorer against isolated stand-ins with strict concurrency and warnings as errors. A negative control verified that the simulated sendable Canvas rejects isolated UI state. SDK overload resolution, colors and native rendering still require macOS.
