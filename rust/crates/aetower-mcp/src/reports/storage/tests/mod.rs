@@ -1414,14 +1414,142 @@ fn storage_ownership_dirty_events_invalidate_smallest_boundary() {
         now_millis,
     );
 
+    let latest = index
+        .latest_dirty_millis_by_root([outer.as_path(), repository.as_path()].into_iter())
+        .expect("read dirty paths");
+    assert_eq!(latest.get(outer.as_path()), None);
+    assert_eq!(latest.get(repository.as_path()), Some(&now_millis));
+}
+
+#[test]
+fn storage_ownership_reads_dirty_paths_once_for_nested_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let guard = storage_index_test_guard();
+    let index = StorageSizeIndex::open();
+    let parent = guard.directory.join("workspaces");
+    let child = parent.join("repo");
+    let mut boundaries = Vec::new();
+    for root in [
+        &parent,
+        &child,
+        &child.join("nested"),
+        &parent.join("repo-other"),
+    ] {
+        fs::create_dir_all(root)?;
+        boundaries.push(StorageOwnershipBoundarySpec::fixed(
+            "personal",
+            "fixture",
+            root.clone(),
+        ));
+    }
+    let refresh = |force| {
+        state_store::DIRTY_ROLLUP_READS.set(0);
+        ownership::refresh_ownership_boundaries(
+            &index,
+            &boundaries,
+            &BTreeSet::new(),
+            storage_now_millis(),
+            force,
+        )
+    };
+    let initial = refresh(false)?;
+    assert_eq!(initial.measured_boundary_count, 4);
+    assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 0);
+
+    let sibling = parent.join("repo-other");
+    let sibling_measured = initial
+        .rollups
+        .iter()
+        .find(|rollup| Path::new(&rollup.root_path) == sibling)
+        .ok_or("missing sibling rollup")?
+        .measured_at_millis;
+    let now = storage_now_millis();
+    let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    for (path, timestamp) in [
+        (child.join("nested/file"), now + 10),
+        (child.join("nested"), now + 20),
+        (child.join("nested/older"), now + 1),
+        (sibling, sibling_measured),
+    ] {
+        sql.execute(
+            "INSERT INTO storage_dirty_path(path, source, first_seen_millis, last_seen_millis)
+             VALUES (?1, 'fixture', 1, ?2)",
+            params![path.display().to_string(), i64::try_from(timestamp)?],
+        )?;
+    }
+    let latest = index.latest_dirty_millis_by_root(
+        boundaries
+            .iter()
+            .map(|boundary| boundary.root_path.as_path()),
+    )?;
     assert_eq!(
-        index.latest_dirty_millis_for_boundary(&outer, std::slice::from_ref(&repository)),
-        None
+        latest.get(child.join("nested").as_path()),
+        Some(&(now + 20))
     );
+    assert_eq!(latest.len(), 2);
+
+    let warm = refresh(false)?;
+    assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 1);
     assert_eq!(
-        index.latest_dirty_millis_for_boundary(&repository, &[]),
-        Some(now_millis)
+        (warm.measured_boundary_count, warm.reused_boundary_count),
+        (1, 3)
     );
+    let forced = refresh(true)?;
+    assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 0);
+    assert_eq!(forced.measured_boundary_count, 4);
+    sql.execute("DROP TABLE storage_dirty_path", [])?;
+    assert!(
+        index
+            .latest_dirty_millis_by_root(std::iter::once(parent.as_path()))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn repository_workspace_dirty_reads_are_batched_and_literal()
+-> Result<(), Box<dyn std::error::Error>> {
+    let guard = storage_index_test_guard();
+    let mut roots = vec![];
+    for i in 0..24 {
+        let path = guard.directory.join(format!("project_%{i}"));
+        fs::create_dir_all(&path)?;
+        roots.push(path.display().to_string());
+    }
+    let refresh = |count: usize, force| -> Result<serde_json::Value, String> {
+        state_store::DIRTY_ROLLUP_READS.set(0);
+        let json = repository_workspace_refresh_json(roots[..count].to_vec(), force)?;
+        serde_json::from_str(&json).map_err(|error| error.to_string())
+    };
+    for count in [1, roots.len()] {
+        assert_eq!(refresh(count, true)?["measured_root_count"], count);
+        assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 0);
+        assert_eq!(refresh(count, false)?["reused_root_count"], count);
+        assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 1);
+    }
+
+    let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    for (path, status) in [
+        ("projectX0/file", "dirty"),
+        ("project_%1-suffix/file", "dirty"),
+        ("project_%2/file", "clean"),
+        ("project_%3/file", "dirty"),
+    ] {
+        sql.execute(
+            "INSERT INTO storage_dirty_path(path, source, first_seen_millis, last_seen_millis, status)
+             VALUES (?1, 'fixture', 1, ?2, ?3)",
+            params![
+                guard.directory.join(path).display().to_string(),
+                i64::try_from(storage_now_millis())? + 60_000,
+                status
+            ],
+        )?;
+    }
+    let warm = refresh(roots.len(), false)?;
+    assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 1);
+    assert_eq!(warm["measured_root_count"], 1);
+    assert_eq!(warm["reused_root_count"], 23);
+    Ok(())
 }
 
 #[test]

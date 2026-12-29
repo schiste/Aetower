@@ -304,6 +304,23 @@ pub fn storage_ownership_refresh_json(
     let repository_boundary_roots =
         repository_ownership_boundary_roots(&repository_roots, &cached_repository_roots);
     let boundaries = canonical_storage_ownership_boundaries(&repository_boundary_roots);
+    let response = refresh_ownership_boundaries(
+        &storage_index,
+        &boundaries,
+        &cached_repository_roots,
+        captured_at_millis,
+        force,
+    )?;
+    serde_json::to_string(&response).map_err(|error| error.to_string())
+}
+
+pub(super) fn refresh_ownership_boundaries(
+    storage_index: &StorageSizeIndex,
+    boundaries: &[StorageOwnershipBoundarySpec],
+    cached_repository_roots: &BTreeSet<String>,
+    captured_at_millis: u64,
+    force: bool,
+) -> Result<StorageOwnershipRefreshResponse, String> {
     let active_generation = storage_index.load_active_ownership_generation();
     let current_boundary_ids = boundaries
         .iter()
@@ -329,41 +346,43 @@ pub fn storage_ownership_refresh_json(
         })
         .unwrap_or_default();
 
+    let dirty_by_root = if force || reusable_by_boundary.is_empty() {
+        BTreeMap::new()
+    } else {
+        storage_index.latest_dirty_millis_by_root(
+            boundaries
+                .iter()
+                .map(|boundary| boundary.root_path.as_path()),
+        )?
+    };
     let mut measured_boundary_count = 0u64;
     let mut reused_boundary_count = 0u64;
     let mut rollups = Vec::with_capacity(boundaries.len());
-    for boundary in &boundaries {
-        let cached = reusable_by_boundary
-            .get(boundary.boundary_id.as_str())
-            .copied();
-        let current_identity = fs::symlink_metadata(&boundary.root_path)
-            .ok()
-            .map(|metadata| (metadata.dev(), metadata.ino()));
-        let excluded_roots = storage_ownership_excluded_descendants(boundary, &boundaries);
-        let latest_dirty_millis =
-            storage_index.latest_dirty_millis_for_boundary(&boundary.root_path, &excluded_roots);
-        let cache_is_fresh = cached.is_some_and(|rollup| {
-            current_identity == Some((rollup.filesystem_device, rollup.filesystem_inode))
-                && captured_at_millis.saturating_sub(rollup.measured_at_millis)
-                    < STORAGE_OWNERSHIP_FRESH_MILLIS
-                && latest_dirty_millis
-                    .is_none_or(|dirty_millis| dirty_millis <= rollup.measured_at_millis)
-        });
-        if !force && cache_is_fresh {
-            if let Some(cached) = cached {
-                rollups.push(cached.clone());
-                reused_boundary_count = reused_boundary_count.saturating_add(1);
-            }
+    for boundary in boundaries {
+        if !force
+            && let Some(&cached) = reusable_by_boundary.get(boundary.boundary_id.as_str())
+            && captured_at_millis.saturating_sub(cached.measured_at_millis)
+                < STORAGE_OWNERSHIP_FRESH_MILLIS
+            && dirty_by_root
+                .get(boundary.root_path.as_path())
+                .is_none_or(|&millis| millis <= cached.measured_at_millis)
+            && fs::symlink_metadata(&boundary.root_path).is_ok_and(|metadata| {
+                metadata.dev() == cached.filesystem_device
+                    && metadata.ino() == cached.filesystem_inode
+            })
+        {
+            rollups.push(cached.clone());
+            reused_boundary_count = reused_boundary_count.saturating_add(1);
             continue;
         }
         rollups.push(measure_storage_ownership_boundary(
             boundary,
-            &boundaries,
-            &cached_repository_roots,
+            boundaries,
+            cached_repository_roots,
         ));
         measured_boundary_count = measured_boundary_count.saturating_add(1);
     }
-    validate_storage_ownership_rollups(&boundaries, &rollups)?;
+    validate_storage_ownership_rollups(boundaries, &rollups)?;
     let status = if rollups.iter().all(|rollup| rollup.complete) {
         "complete"
     } else {
@@ -375,7 +394,7 @@ pub fn storage_ownership_refresh_json(
         status,
         &rollups,
     )?;
-    serde_json::to_string(&StorageOwnershipRefreshResponse {
+    Ok(StorageOwnershipRefreshResponse {
         captured_at_millis,
         generation_id: generation.generation_id,
         classifier_version: generation.classifier_version,
@@ -384,7 +403,6 @@ pub fn storage_ownership_refresh_json(
         reused_boundary_count,
         rollups: generation.rollups,
     })
-    .map_err(|error| error.to_string())
 }
 
 pub(super) fn repository_ownership_boundary_roots(

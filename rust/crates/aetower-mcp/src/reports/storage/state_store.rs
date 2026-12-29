@@ -42,6 +42,7 @@ fn storage_index_directory() -> Option<PathBuf> {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static DIRTY_ROLLUP_READS: Cell<usize> = const { Cell::new(0) };
     static STORAGE_INDEX_TEST_DIRECTORY_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
@@ -4869,51 +4870,44 @@ impl StorageSizeIndex {
         by_boundary
     }
 
-    pub(super) fn latest_dirty_millis_for_root(&self, root: &Path) -> Option<u64> {
-        let connection = self.connection.as_ref()?;
-        let root = root.display().to_string();
-        let descendant_prefix = format!("{root}/%");
-        connection
-            .query_row(
-                "SELECT MAX(last_seen_millis)
-                 FROM storage_dirty_path
-                 WHERE status = 'dirty' AND (path = ?1 OR path LIKE ?2)",
-                params![root, descendant_prefix],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .ok()
-            .flatten()
-            .map(|millis| millis.max(0) as u64)
-    }
-
-    pub(super) fn latest_dirty_millis_for_boundary(
+    /// One snapshot for a refresh. The closest matching ancestor owns each dirty
+    /// path, so nested ownership boundaries shield their parents from that event.
+    pub(super) fn latest_dirty_millis_by_root<'a>(
         &self,
-        root: &Path,
-        excluded_roots: &[PathBuf],
-    ) -> Option<u64> {
-        let connection = self.connection.as_ref()?;
-        let root = root.display().to_string();
+        roots: impl Iterator<Item = &'a Path>,
+    ) -> Result<BTreeMap<&'a Path, u64>, String> {
+        let mut latest = BTreeMap::<&Path, u64>::new();
+        let connection = self
+            .connection
+            .as_ref()
+            .ok_or_else(|| self.status.clone())?;
+        let read_error = |error| format!("Failed to read dirty path timestamps: {error}");
+        let roots = roots.collect::<BTreeSet<_>>();
         let mut statement = connection
             .prepare(
                 "SELECT path, last_seen_millis
-                 FROM storage_dirty_path
-                 WHERE status = 'dirty'",
+             FROM storage_dirty_path
+             WHERE status = 'dirty'",
             )
-            .ok()?;
+            .map_err(read_error)?;
+        #[cfg(test)]
+        DIRTY_ROLLUP_READS.set(DIRTY_ROLLUP_READS.get() + 1);
         let rows = statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
-            .ok()?;
-        rows.flatten()
-            .filter(|(path, _)| {
-                path_is_under_root(path, Path::new(&root))
-                    && excluded_roots
-                        .iter()
-                        .all(|excluded| !path_is_under_root(path, excluded))
-            })
-            .map(|(_, millis)| millis.max(0) as u64)
-            .max()
+            .map_err(read_error)?;
+        for row in rows {
+            let (path, millis) = row.map_err(read_error)?;
+            if let Some(&root) = Path::new(&path)
+                .ancestors()
+                .find_map(|ancestor| roots.get(ancestor))
+            {
+                let timestamp = latest.entry(root).or_default();
+                *timestamp = (*timestamp).max(millis.max(0) as u64);
+            }
+        }
+        Ok(latest)
     }
 
     pub(super) fn load_growth_deltas(&self, limit: usize) -> Vec<StorageGrowthDelta> {
