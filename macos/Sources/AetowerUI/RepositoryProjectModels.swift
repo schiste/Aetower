@@ -36,6 +36,13 @@ struct RepositoryProjectModel: Codable, Identifiable, Equatable, Sendable {
         self.updatedAtMillis = updatedAtMillis
     }
 
+    var withoutProviderStatus: Self {
+        var local = self
+        local.githubStatus = nil
+        local.cloudflareStatuses = nil
+        return local
+    }
+
     var isConfigured: Bool {
         !name.isEmpty && !primaryRepoRoot.isEmpty
     }
@@ -813,10 +820,10 @@ enum RepositoryProjectStore {
         let decoder = JSONDecoder()
         if let record = try? decoder.decode(RepositoryProjectStoreRecord.self, from: data) {
             guard record.schemaVersion == schemaVersion else { throw OpenError.unsupportedSchema }
-            return sortedProjects(record.projects)
+            return try scrubProviderStatus(record.projects, bytes: data, at: url)
         }
         if let projects = try? decoder.decode([RepositoryProjectModel].self, from: data) {
-            return sortedProjects(projects)
+            return try scrubProviderStatus(projects, bytes: data, at: url)
         }
         // A newer schema may also have an unfamiliar record shape.
         struct Version: Decodable { let schema_version: UInt64 }
@@ -829,6 +836,35 @@ enum RepositoryProjectStore {
         return []
     }
 
+    /// Legacy snapshots have no account identity. Strip just the two
+    /// ephemeral fields, preserving extension keys and the original envelope.
+    /// A failed migration follows the same write guard as a failed open.
+    private static func scrubProviderStatus(
+        _ projects: [RepositoryProjectModel], bytes: Data, at url: URL
+    ) throws -> [RepositoryProjectModel] {
+        let local = projects.map(\.withoutProviderStatus)
+        if local != projects {
+            let raw = try JSONSerialization.jsonObject(with: bytes)
+            let envelope = raw as? [String: Any]
+            guard var rows = (envelope?["projects"] ?? raw) as? [[String: Any]] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            for index in rows.indices {
+                rows[index]["github_status"] = nil
+                rows[index]["cloudflare_statuses"] = nil
+            }
+            let sanitized: Data
+            if var record = envelope {
+                record["projects"] = rows
+                sanitized = try JSONSerialization.data(withJSONObject: record)
+            } else {
+                sanitized = try JSONSerialization.data(withJSONObject: rows)
+            }
+            try sanitized.write(to: url, options: .atomic)
+        }
+        return sortedProjects(local)
+    }
+
     /// Persist projects. Returns false on any failure so the caller can surface
     /// it — the old silent `try?` masked a data-loss path.
     @discardableResult
@@ -839,7 +875,7 @@ enum RepositoryProjectStore {
         guard let url = fileURL ?? defaultURL() else { return false }
         let record = RepositoryProjectStoreRecord(
             schemaVersion: schemaVersion,
-            projects: sortedProjects(projects)
+            projects: sortedProjects(projects.map(\.withoutProviderStatus))
         )
         do {
             let data = try JSONEncoder().encode(record)

@@ -59,6 +59,41 @@ final class RepositoryProjectModelsTests: XCTestCase {
         XCTAssertEqual(environmentLinks[0]["branch"] as? String, "main")
     }
 
+    func testProviderStatusNeverSurvivesProjectStoreOrLegacyMigration() throws {
+        let url = temporaryProjectStoreURL()
+        let root = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let link = RepositoryProjectLinkModel.cloudflarePages(accountId: "test", projectName: "web")
+        let project = RepositoryProjectModel(
+            name: "Repository", primaryRepoRoot: "/tmp/example", links: [link],
+            githubStatus: .init(status: "ok", openPrCount: 3, latestCheckState: "success", capturedAtMillis: 10),
+            cloudflareStatuses: [.init(
+                status: "ok", kind: "pages", accountId: "test", resourceName: "web",
+                linkIdentityKey: link.identityKey, capturedAtMillis: 10
+            )]
+        )
+        let encoded = try JSONEncoder().encode(project)
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNotNil(row["github_status"])
+        XCTAssertNotNil(row["cloudflare_statuses"])
+        row["extension_key"] = "untouched"
+        let legacy: [Any] = [[row], ["schema_version": 1, "projects": [row]] as [String: Any]]
+        for fixture in legacy {
+            try JSONSerialization.data(withJSONObject: fixture).write(to: url)
+            XCTAssertEqual(try RepositoryProjectStore.load(fileURL: url), [project.withoutProviderStatus])
+            let bytes = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertTrue(bytes.contains("untouched"))
+            XCTAssertFalse(bytes.contains("github_status"))
+            XCTAssertFalse(bytes.contains("cloudflare_statuses"))
+        }
+        XCTAssertTrue(RepositoryProjectStore.save([project], fileURL: url))
+        let data = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(data.contains("github_status"))
+        XCTAssertFalse(data.contains("cloudflare_statuses"))
+        XCTAssertEqual(try RepositoryProjectStore.load(fileURL: url), [project.withoutProviderStatus])
+    }
+
     func testRepositoryProjectStorePersistsProjectsLocally() throws {
         let url = temporaryProjectStoreURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
