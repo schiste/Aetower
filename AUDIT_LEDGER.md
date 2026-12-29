@@ -1277,3 +1277,15 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - The gate failed in 0.137 s on inherited GIT_DIR. An actual run with GIT_INDEX_FILE pointed to an absent scratch file created that outside index even though all three original tests passed. Repeating it on the patch left the file absent. All eight lifecycle and overlap cases passed.
 - Clear the repository-local variables listed by Git. Both fixture builders now disable global and system configuration, hooks and templates. Set the test branch on init so failure is observed. No global process environment changes or user Git configuration edits.
 - All 386 automatic MCP cases passed in isolated storage with one manual harness ignored. Linux and Apple target strict Clippy, rustfmt, working-tree review and reachability passed. The review found no change to user-facing paths, installed configuration or Git output parsing.
+
+## Integrated review · Installer and staging destinations
+
+### A · Paths that can be redirected
+
+- `scripts/package-macos-pkg.sh:59–63` checks the CLI directory for symlinks before creating it, then resolves the destination a second time for the privileged link. A concurrent rename can redirect that link. Pin the verified physical working directory and retain create-only behavior. No tests may touch the real PATH.
+- `scripts/prepare-release-payload.sh:88–109` rejects literal and resolved input/output overlaps before either mirror mode. Case and Unicode aliases on common macOS volumes can defeat the check before destructive staging. Compare both forms under canonical normalization and case folding. Fail closed even on case-sensitive test volumes. Existing packaging, smoke-cache and reuse suites passed 21 cases.
+
+### B–D · Pin the parent and compare aliases
+
+- The swap fixture redirected a link in 0.169 s. All three alias probes reproduced unsafe staging in 0.383 s. Postinstall now changes into the physical directory, verifies it and links relative to the pinned directory. The existing destination is still protected by create-only linking. Both lexical and resolved paths are normalized before the staging overlap check.
+- All 31 focused packaging, notice and reuse tests passed. ShellCheck and working-tree checks passed. Reviewed for unintended path expansion, symlink traversal after the directory change, error propagation and compatibility with the best-effort CLI install. No real installer, release directory or deployment was used.

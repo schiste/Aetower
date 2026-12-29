@@ -93,11 +93,18 @@ python3 - "$OUT" "$ROOT/scripts" "$ROOT/infra/releases-pages/_headers" "$APP_DIR
 from pathlib import Path
 import os
 import sys
+import unicodedata
+
+
+def comparison_path(path):
+    # Reject aliases on case-insensitive, normalization-insensitive volumes.
+    return Path(unicodedata.normalize("NFD", path.casefold()))
+
 
 for normalize in (os.path.abspath, os.path.realpath):
-    output = Path(normalize(sys.argv[1]))
+    output = comparison_path(normalize(sys.argv[1]))
     for path in filter(None, sys.argv[2:]):
-        source = Path(normalize(path))
+        source = comparison_path(normalize(path))
         if source == output or output in source.parents or source in output.parents:
             raise SystemExit("Release payload output overlaps a release input.")
 PY
