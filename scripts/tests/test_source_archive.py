@@ -55,7 +55,7 @@ class SourceArchive(unittest.TestCase):
             "AETOWER_DIST_DIR": str(self.dist),
             "AETOWER_CLOUDFLARE_RELEASES_DIR": str(self.payload),
         }
-        for script in (GENERATOR, PAYLOAD, "release-bundle-metadata.sh"):
+        for script in (GENERATOR, PAYLOAD, "release-bundle-metadata.sh", "release-environment.sh"):
             shutil.copyfile(SCRIPTS / script, self.scripts / script)
         (self.root / "tracked").write_text("committed")
         for args in (["init", "-q", "--template="], ["add", "tracked"],

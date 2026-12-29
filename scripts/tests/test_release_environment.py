@@ -8,7 +8,10 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 HELPER = SCRIPTS / "release-environment.sh"
-CALLERS = ("release-public-preview", "release-candidate")
+CALLERS = (
+    "release-public-preview", "release-candidate", "generate-source-archive",
+    "verify-public-preview", "publish-homebrew-tap",
+)
 
 
 def shared(source):

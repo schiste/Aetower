@@ -2,7 +2,8 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${AETOWER_RELEASE_ENV_FILE:-$ROOT/.env.release.local}"
+# shellcheck source=scripts/release-environment.sh
+. "$ROOT/scripts/release-environment.sh"
 
 usage() {
     cat <<EOF
@@ -27,12 +28,7 @@ run_brew_checks() {
     fi
 }
 
-if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
-fi
+load_release_environment "$@"
 
 CASK_TOKEN="${AETOWER_HOMEBREW_CASK_TOKEN:-aetower}"
 CASK_PATH="${AETOWER_HOMEBREW_CASK_PATH:-$ROOT/dist/homebrew/Casks/$CASK_TOKEN.rb}"
