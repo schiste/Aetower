@@ -52,6 +52,31 @@ struct OperatorRecommendationSummary: Identifiable {
     let severity: OperatorSeverity
 }
 
+/// Keep the visible prefix in order. New entries pass only strictly lower
+/// ranked entries, so ties retain their original order even at the cutoff.
+struct OperatorRanking<Entry> {
+    private let limit: Int
+    private let precedes: (Entry, Entry) -> Bool
+    private(set) var values: [Entry] = []
+
+    init(limit: Int, by precedes: @escaping (Entry, Entry) -> Bool) {
+        self.limit = limit
+        self.precedes = precedes
+    }
+
+    mutating func insert(_ entry: Entry) {
+        var index = values.count
+        while index > 0 && precedes(entry, values[index - 1]) {
+            index -= 1
+        }
+        guard index < limit else { return }
+        if values.count == limit {
+            values.removeLast()
+        }
+        values.insert(entry, at: index)
+    }
+}
+
 func buildBurdenLeaders(entities: [EntitySnapshot], host: HostSnapshot) -> [BurdenLeaderSummary] {
     var leaders: [BurdenLeaderSummary] = []
 
@@ -129,52 +154,61 @@ func buildBurdenLeaders(entities: [EntitySnapshot], host: HostSnapshot) -> [Burd
 }
 
 func buildOperatorRecommendations(
-    snapshot: SystemSnapshot,
+    host: HostSnapshot,
+    entities: [EntitySnapshot],
     diagnostics: DiagnosticsOverview,
     history: HistoryRangeSummary?,
     runtime: RuntimeLagMetrics
 ) -> [OperatorRecommendationSummary] {
-    var recommendations: [OperatorRecommendationSummary] = []
+    var recommendations = OperatorRanking<OperatorRecommendationSummary>(limit: 5) {
+        if $0.severity != $1.severity {
+            return $0.severity > $1.severity
+        }
+        return $0.title < $1.title
+    }
 
-    if operatorHostPressureBand(snapshot.host) != .info {
-        recommendations.append(
+    let memorySeverity = operatorHostPressureBand(host)
+    if memorySeverity != .info {
+        recommendations.insert(
             OperatorRecommendationSummary(
                 id: "host-memory",
                 title: "Reduce memory pressure",
                 detail: "Compression and swap are already active. Work the biggest resident groups down first.",
-                action: topEntityNames(snapshot: snapshot, metric: entityEffectiveMemoryBytes),
-                severity: operatorHostPressureBand(snapshot.host)
+                action: topEntityNames(entities, metric: entityEffectiveMemoryBytes),
+                severity: memorySeverity
             )
         )
     }
 
-    if operatorWakeupBand(snapshot.host.wakeupsPerSecond) != .info {
-        recommendations.append(
+    let wakeupSeverity = operatorWakeupBand(host.wakeupsPerSecond)
+    if wakeupSeverity != .info {
+        recommendations.insert(
             OperatorRecommendationSummary(
                 id: "host-wakeups",
                 title: "Reduce wakeup-heavy workloads",
                 detail: "Wakeups are high enough to hurt battery life and foreground responsiveness.",
-                action: topEntityNames(snapshot: snapshot) { $0.metrics.wakeupsPerSecond },
-                severity: operatorWakeupBand(snapshot.host.wakeupsPerSecond)
+                action: topEntityNames(entities) { $0.metrics.wakeupsPerSecond },
+                severity: wakeupSeverity
             )
         )
     }
 
-    if let history, operatorHistorySeverity(history) != .info {
-        recommendations.append(
+    let historySeverity = history.map(operatorHistorySeverity) ?? .info
+    if let history, historySeverity != .info {
+        recommendations.insert(
             OperatorRecommendationSummary(
                 id: "history-store",
                 title: "Keep the history store bounded",
                 detail: "\(formatBytes(history.storeBytes)) DB, \(formatBytes(history.walBytes)) WAL, \(history.quarantineCount) quarantined rows.",
                 action: "Trim retention or let Aetower compact the store before History becomes slow again.",
-                severity: operatorHistorySeverity(history)
+                severity: historySeverity
             )
         )
     }
 
     let diagnosticsSeverity = operatorDiagnosticsSeverity(diagnostics)
     if diagnosticsSeverity != .info {
-        recommendations.append(
+        recommendations.insert(
             OperatorRecommendationSummary(
                 id: "diagnostics",
                 title: "Reduce diagnostics noise",
@@ -187,7 +221,7 @@ func buildOperatorRecommendations(
 
     let runtimeSeverity = operatorRuntimeSeverity(runtime)
     if runtimeSeverity != .info {
-        recommendations.append(
+        recommendations.insert(
             OperatorRecommendationSummary(
                 id: "runtime",
                 title: "Investigate Aetower self-overhead",
@@ -203,27 +237,20 @@ func buildOperatorRecommendations(
         )
     }
 
-    for entity in snapshot.entities {
-        for recommendation in entity.recommendations.prefix(1) {
-            recommendations.append(
-                OperatorRecommendationSummary(
-                    id: "entity-\(entity.entityId)-\(recommendation.title)",
-                    title: recommendation.title,
-                    detail: recommendation.detail,
-                    action: entity.displayName,
-                    severity: entity.anomalyDetected ? .warning : .info
-                )
+    for entity in entities {
+        guard let recommendation = entity.recommendations.first else { continue }
+        recommendations.insert(
+            OperatorRecommendationSummary(
+                id: "entity-\(entity.entityId)-\(recommendation.title)",
+                title: recommendation.title,
+                detail: recommendation.detail,
+                action: entity.displayName,
+                severity: entity.anomalyDetected ? .warning : .info
             )
-        }
+        )
     }
 
-    recommendations.sort {
-        if $0.severity != $1.severity {
-            return $0.severity > $1.severity
-        }
-        return $0.title < $1.title
-    }
-    return Array(recommendations.prefix(5))
+    return recommendations.values
 }
 
 func capabilityConsequenceText(_ capability: CapabilitySnapshot) -> String {
@@ -305,15 +332,15 @@ func capabilityRemediationText(_ capability: CapabilitySnapshot) -> String {
     }
 }
 
-private func topEntityNames<T: Comparable>(snapshot: SystemSnapshot, metric: (EntitySnapshot) -> T) -> String {
-    let leaders = snapshot.entities
-        .sorted { metric($0) > metric($1) }
-        .prefix(3)
-        .map(\.displayName)
-    if leaders.isEmpty {
+func topEntityNames<T: Comparable>(_ entities: [EntitySnapshot], metric: (EntitySnapshot) -> T) -> String {
+    var leaders = OperatorRanking<(value: T, name: String)>(limit: 3) { $0.value > $1.value }
+    for entity in entities {
+        leaders.insert((metric(entity), entity.displayName))
+    }
+    if leaders.values.isEmpty {
         return "No dominant group is currently identified."
     }
-    return leaders.joined(separator: ", ")
+    return leaders.values.map(\.name).joined(separator: ", ")
 }
 
 private func operatorHostPressureBand(_ host: HostSnapshot) -> OperatorSeverity {
