@@ -231,7 +231,12 @@ struct GitHubOAuthConnectorView: View {
         guard let attempt = phase.begin(.disconnect(provider: "GitHub")) else { return }
         oauthTask?.cancel()
         oauthTask = nil
-        ProviderCredentialStore().clearOAuthCredential(for: .github)
+        do {
+            _ = try ProviderCredentialStore().removeOAuthCredential(for: .github)
+        } catch {
+            fail("Could not remove GitHub OAuth credentials. Check Keychain access and retry.", for: attempt)
+            return
+        }
         do {
             try phase.receive(.success("GitHub OAuth disconnected."), for: attempt)
         } catch {
