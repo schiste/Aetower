@@ -27,7 +27,8 @@ def check_cycles(sources):
 
 class SwiftCycleTests(unittest.TestCase):
     def test_ui_dependencies(self):
-        files = sorted(path for path in UI.rglob("*.swift") if path.name.startswith(("Chau7", "Monitor")))
+        layers = ("Chau7", "Monitor", "AppState", "RepositorySummary", "Snapshot", "FullSnapshot")
+        files = sorted(path for path in UI.rglob("*.swift") if path.name.startswith(layers))
         try:
             check_cycles({str(path.relative_to(UI)): path.read_text() for path in files})
         except CycleError as error:
