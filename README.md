@@ -91,13 +91,15 @@ Prometheus/OTel collector setup, and a ready-made Grafana dashboard.
 
 ## Local development
 
-Install local hooks once:
+Start with [Contributing](CONTRIBUTING.md) to set up the macOS and Rust
+toolchains, install the gate tools and fetch the advisory database. Then
+install the local hooks once.
 
 ```sh
 sh scripts/install-hooks.sh
 ```
 
-Run the same gates manually:
+Run the staged checks, pre-push suite or extended local checks manually.
 
 ```sh
 sh scripts/ci-local.sh --mode pre-commit
@@ -105,16 +107,17 @@ sh scripts/ci-local.sh --mode pre-push
 sh scripts/ci-local.sh --mode full
 ```
 
-The gate runs both test suites. To run one directly while iterating:
+The pre-push gate runs both test suites. To run them directly, use the
+serial Rust test runner and build the bridge before running Swift tests.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml --workspace
+sh scripts/test-rust-workspace.sh
 sh scripts/build-rust.sh   # debug artifacts and Swift bindings
 /usr/bin/swift test --package-path macos --scratch-path "$PWD/macos/.build"
 ```
 
-`aetower-mcp` and `aetower-helper` need `-- --test-threads=1`; the gate passes it
-for you. See [Local CI](docs/local-ci.md) for why and for the full gate list.
+The runner passes `-- --test-threads=1` for `aetower-mcp` and `aetower-helper`.
+See [Local CI](docs/local-ci.md) for why and for the full gate list.
 See [Build performance](docs/build-performance.md) for profile selection,
 compiler job limits, cache reuse, and build measurements.
 
