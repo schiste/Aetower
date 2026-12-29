@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{MutexGuard, TryLockError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StorageScanMode {
@@ -300,7 +301,7 @@ impl StorageScanJobRequest {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StorageScanJobState {
     status: StorageScanJobStatusKind,
     progress: StorageScanJobProgress,
@@ -571,6 +572,9 @@ struct StorageScanJob {
     request: StorageScanJobRequest,
     control: Arc<StorageScanControl>,
     progress: Arc<Mutex<StorageScanJobProgress>>,
+    // Serialize candidate creation, persistence and publication per job. Readers
+    // see the last published snapshot without waiting on the SQLite writer.
+    writer: Mutex<()>,
     state: Mutex<StorageScanJobState>,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -589,6 +593,7 @@ impl StorageScanJob {
             request,
             control: Arc::new(StorageScanControl::new()),
             progress: Arc::new(Mutex::new(progress.clone())),
+            writer: Mutex::new(()),
             state: Mutex::new(StorageScanJobState::new(
                 now_millis,
                 throttle.reason.clone(),
@@ -626,18 +631,25 @@ impl StorageScanJob {
         }
     }
 
-    fn persist_state(&self, force: bool) {
-        let now_millis = storage_now_millis();
-        let record = {
-            let state = lock_or_recover(&self.state);
-            if !force
-                && state.last_progress_persist_millis > 0
-                && now_millis.saturating_sub(state.last_progress_persist_millis)
-                    < STORAGE_SCAN_PROGRESS_PERSIST_INTERVAL_MILLIS
-            {
-                return;
-            }
-            StorageScanPersistedRecord {
+    fn active_state(&self) -> Option<StorageScanJobState> {
+        let state = lock_or_recover(&self.state);
+        // A terminal result can contain a large report and must stay frozen.
+        state.status.is_active().then(|| state.clone())
+    }
+
+    fn persist_and_publish(
+        &self,
+        _writer: MutexGuard<'_, ()>,
+        mut state: StorageScanJobState,
+        force: bool,
+        persist: impl FnOnce(StorageScanPersistedRecord) -> Result<u64, String>,
+    ) {
+        if force
+            || state.last_progress_persist_millis == 0
+            || storage_now_millis().saturating_sub(state.last_progress_persist_millis)
+                >= STORAGE_SCAN_PROGRESS_PERSIST_INTERVAL_MILLIS
+        {
+            let record = StorageScanPersistedRecord {
                 job_id: self.id.clone(),
                 signature: self.request.signature.clone(),
                 volume_key: self.request.volume_key.clone(),
@@ -654,23 +666,46 @@ impl StorageScanJob {
                 completed_at_millis: state.completed_at_millis,
                 result_available: state.result_json.is_some(),
                 resume_available: state.status.is_active(),
+            };
+            match persist(record) {
+                Ok(persisted_at_millis) => {
+                    state.persisted_at_millis = Some(persisted_at_millis);
+                    state.last_progress_persist_millis = persisted_at_millis;
+                }
+                Err(_) => {
+                    // Persistence is best effort. Retain the last successful
+                    // timestamp and keep paths and database details private.
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "storage_scan_persist_failed job={} status={}",
+                        self.id,
+                        state.status.as_str()
+                    );
+                }
             }
-        };
-        if let Ok(persisted_at_millis) = StorageScanStateStore::persist(record) {
-            let mut state = lock_or_recover(&self.state);
-            state.persisted_at_millis = Some(persisted_at_millis);
-            state.last_progress_persist_millis = persisted_at_millis;
         }
+        *lock_or_recover(&self.state) = state;
     }
 
-    fn apply(&self, event: ScanEvent) {
+    fn apply(&self, event: ScanEvent) -> bool {
+        self.apply_with(event, StorageScanStateStore::persist)
+    }
+
+    fn apply_with(
+        &self,
+        event: ScanEvent,
+        persist: impl FnOnce(StorageScanPersistedRecord) -> Result<u64, String>,
+    ) -> bool {
         // Keep the accepted snapshot frozen once a terminal event wins.
         // Late callbacks and repeated commands return the unchanged response.
-        let mut progress = lock_or_recover(&self.progress);
-        let mut state = lock_or_recover(&self.state);
-        let Ok(next) = state.status.next(&event) else {
-            return;
+        let writer = lock_or_recover(&self.writer);
+        let Some(mut state) = self.active_state() else {
+            return false;
         };
+        let Ok(next) = state.status.next(&event) else {
+            return false;
+        };
+        let mut progress = lock_or_recover(&self.progress);
         let now = storage_now_millis();
         match event {
             ScanEvent::Work(phase) => progress.phase = phase.to_owned(),
@@ -691,22 +726,23 @@ impl StorageScanJob {
         state.progress = progress.clone();
         state.updated_at_millis = now;
         state.completed_at_millis = (!next.is_active()).then_some(now);
-        drop(state);
         drop(progress);
-        self.persist_state(true);
+        self.persist_and_publish(writer, state, true, persist);
+        true
     }
 
     fn refresh_progress(&self) {
-        let progress = lock_or_recover(&self.progress);
-        let mut state = lock_or_recover(&self.state);
-        if !state.status.is_active() {
+        let writer = match self.writer.try_lock() {
+            Ok(writer) => writer,
+            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let Some(mut state) = self.active_state() else {
             return;
-        }
-        state.progress = progress.clone();
+        };
+        state.progress = lock_or_recover(&self.progress).clone();
         state.updated_at_millis = storage_now_millis();
-        drop(state);
-        drop(progress);
-        self.persist_state(false);
+        self.persist_and_publish(writer, state, false, StorageScanStateStore::persist);
     }
 }
 
@@ -746,11 +782,14 @@ impl StorageScanJobManager {
         let sequence = self.next_id.fetch_add(1, AtomicOrdering::Relaxed);
         let job_id = format!("storage-scan-{}-{sequence}", storage_now_millis());
         let job = StorageScanJob::new(job_id.clone(), request, persisted_state);
+        let writer = lock_or_recover(&job.writer);
         {
             let mut jobs = lock_or_recover(&self.jobs);
             jobs.insert(job_id, Arc::clone(&job));
         }
-        job.persist_state(true);
+        if let Some(initial) = job.active_state() {
+            job.persist_and_publish(writer, initial, true, StorageScanStateStore::persist);
+        }
 
         let manager = storage_scan_jobs();
         let job_for_thread = Arc::clone(&job);
@@ -845,6 +884,9 @@ impl StorageScanJobManager {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             active = next_active;
         }
+        if job.control.is_cancelled() {
+            return false;
+        }
         active.insert(job.request.volume_key.clone());
         true
     }
@@ -866,7 +908,12 @@ fn run_storage_scan_job(manager: &'static StorageScanJobManager, job: Arc<Storag
         return;
     }
 
-    job.apply(ScanEvent::Work(STORAGE_SCAN_PHASE_REPOSITORY_INVENTORY));
+    if !job.apply(ScanEvent::Work(STORAGE_SCAN_PHASE_REPOSITORY_INVENTORY))
+        || job.control.is_cancelled()
+    {
+        manager.release_volume_slot(&job.request.volume_key);
+        return;
+    }
     let result = std::panic::catch_unwind({
         let job = Arc::clone(&job);
         move || {
@@ -886,10 +933,11 @@ fn run_storage_scan_job(manager: &'static StorageScanJobManager, job: Arc<Storag
                     dirty_paths: job.request.dirty_paths.clone(),
                 },
             );
-            if job.control.is_cancelled() {
+            if !job.apply(ScanEvent::Work(STORAGE_SCAN_PHASE_FINALIZING))
+                || job.control.is_cancelled()
+            {
                 return Err("cancelled".to_owned());
             }
-            job.apply(ScanEvent::Work(STORAGE_SCAN_PHASE_FINALIZING));
             finalize_storage_report_json(report)
         }
     });
@@ -904,9 +952,15 @@ fn run_storage_scan_job(manager: &'static StorageScanJobManager, job: Arc<Storag
                 job.apply(ScanEvent::Finish(json));
             }
         }
-        Ok(Err(error)) if error == "cancelled" => job.apply(ScanEvent::Cancel),
-        Ok(Err(error)) => job.apply(ScanEvent::Fail(error)),
-        Err(_) => job.apply(ScanEvent::Fail("storage scan job panicked".to_owned())),
+        Ok(Err(error)) if error == "cancelled" => {
+            job.apply(ScanEvent::Cancel);
+        }
+        Ok(Err(error)) => {
+            job.apply(ScanEvent::Fail(error));
+        }
+        Err(_) => {
+            job.apply(ScanEvent::Fail("storage scan job panicked".to_owned()));
+        }
     }
 }
 
@@ -976,6 +1030,78 @@ pub fn storage_scan_resume_json(job_id: &str) -> Result<String, String> {
 
 pub fn storage_scan_result_json(job_id: &str) -> Result<String, String> {
     storage_scan_jobs().result(job_id)
+}
+
+#[test]
+fn scan_terminal_publication_waits_for_persistence() {
+    let request = StorageScanJobRequest::new(
+        vec!["/tmp".to_owned()],
+        1,
+        1,
+        "fast_changed_only",
+        "normal",
+        Vec::new(),
+    );
+    let job = StorageScanJob::new("publication".to_owned(), request, None);
+    assert!(job.apply_with(ScanEvent::Work("scan"), |_| Ok(11)));
+    let (started, writing) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let worker = Arc::clone(&job);
+    thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            worker.apply_with(ScanEvent::Finish("{}".to_owned()), |record| {
+                assert!(started.send(record).is_ok());
+                assert!(paused.recv_timeout(Duration::from_secs(5)).is_ok());
+                Ok(22)
+            })
+        });
+        let Ok(pending) = writing.recv_timeout(Duration::from_secs(5)) else {
+            panic!("terminal write did not begin");
+        };
+        assert_eq!(pending.status, "complete");
+        assert!(pending.result_available);
+        assert!(!pending.resume_available);
+        assert!(job.progress.try_lock().is_ok());
+        assert!(job.state.try_lock().is_ok());
+        job.refresh_progress();
+        let previous = job.response(false);
+        assert_eq!(previous.status, "running");
+        assert_eq!(previous.progress.phase, "scan");
+        assert_eq!(previous.persisted_at_millis, Some(11));
+        assert!(!previous.result_available);
+        assert!(resume.send(()).is_ok());
+        assert!(matches!(writer.join(), Ok(true)));
+    });
+    let published = job.response(false);
+    assert_eq!(published.status, "complete");
+    assert!(published.result_available);
+    assert_eq!(published.persisted_at_millis, Some(22));
+    assert!(!job.apply_with(ScanEvent::Work("late"), |_| panic!("late persistence")));
+}
+
+#[test]
+fn scan_cancel_survives_failed_persistence_and_prevents_work_on_free_volume() {
+    let request = StorageScanJobRequest::new(
+        vec!["/tmp".to_owned()],
+        1,
+        1,
+        "fast_changed_only",
+        "normal",
+        Vec::new(),
+    );
+    let job = StorageScanJob::new("cancel-before-work".to_owned(), request, None);
+    assert!(job.apply_with(ScanEvent::Pause, |_| Ok(11)));
+    assert!(job.apply_with(ScanEvent::Cancel, |_| {
+        assert!(job.control.is_cancelled());
+        Err("write failed".to_owned())
+    }));
+    let response = job.response(false);
+    assert_eq!(response.status, "cancelled");
+    assert_eq!(response.persisted_at_millis, Some(11));
+    let manager = StorageScanJobManager::new();
+    assert!(!manager.acquire_volume_slot(&job));
+    assert!(lock_or_recover(&manager.active_volume_keys).is_empty());
+    assert!(!job.apply_with(ScanEvent::Work("late"), |_| panic!("late persistence")));
 }
 
 #[test]

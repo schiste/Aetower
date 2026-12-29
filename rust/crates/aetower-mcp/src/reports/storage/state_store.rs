@@ -86,7 +86,7 @@ impl StorageScanStateStore {
         let dirty_paths_json = serde_json::to_string(&record.dirty_paths)
             .map_err(|error| format!("encode_dirty_paths:{error}"))?;
         let persisted_at_millis = storage_now_millis();
-        connection
+        let changed = connection
             .execute(
                 "INSERT INTO storage_scan_job_state (
                     job_id,
@@ -125,7 +125,8 @@ impl StorageScanStateStore {
                     completed_at_millis = excluded.completed_at_millis,
                     result_available = excluded.result_available,
                     resume_available = excluded.resume_available,
-                    persisted_at_millis = excluded.persisted_at_millis",
+                    persisted_at_millis = excluded.persisted_at_millis
+                 WHERE storage_scan_job_state.status IN ('queued', 'running', 'paused')",
                 params![
                     record.job_id,
                     record.signature,
@@ -149,6 +150,9 @@ impl StorageScanStateStore {
                 ],
             )
             .map_err(|error| format!("persist:{error}"))?;
+        if changed == 0 {
+            return Err("storage scan job is already terminal".to_owned());
+        }
         Self::prune_old(&connection, persisted_at_millis);
         Ok(persisted_at_millis)
     }
