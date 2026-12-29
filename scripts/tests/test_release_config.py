@@ -11,6 +11,32 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1]
 
 
+def check_product_paths(package, payload):
+    problems = []
+    if ('APP_DIR="$DIST_DIR/$APP_NAME"' not in package
+            or 'APP_NAME="Aetower.app"' not in package
+            or 'ZIP_PATH="$DIST_DIR/Aetower.zip"' not in package):
+        problems.append("package cleanup must use fixed product names under DIST_DIR")
+    if ('AETOWER_DIST_DIR' not in payload or 'AETOWER_ZIP_PATH' not in payload
+            or 'read_release_bundle_metadata "$APP_DIR"' not in payload
+            or '/usr/libexec/PlistBuddy' in payload):
+        problems.append("stage the selected ZIP and read bundle metadata once")
+    if problems:
+        raise AssertionError(", ".join(problems))
+
+
+class ProductPathGateTests(unittest.TestCase):
+    def test_release_paths(self):
+        check_product_paths((SCRIPTS / "package-macos.sh").read_text(),
+                            (SCRIPTS / "prepare-release-payload.sh").read_text())
+
+    def test_rejects_unrestricted_cleanup_and_hardcoded_inputs(self):
+        with self.assertRaisesRegex(AssertionError, "fixed product names"):
+            check_product_paths('APP_DIR="$AETOWER_APP_DIR"\nremove_tree "$APP_DIR"', "")
+        with self.assertRaisesRegex(AssertionError, "bundle metadata"):
+            check_product_paths("", "/usr/libexec/PlistBuddy -c Print dist/Aetower.app/Contents/Info.plist")
+
+
 class ReleaseConfigTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -44,6 +70,31 @@ class ReleaseConfigTests(unittest.TestCase):
                 self.assertIn(key, result.stderr)
                 self.assertNotIn("fixture", result.stdout + result.stderr)
                 self.assertEqual(result.stdout, "")
+
+    def test_package_limits_cleanup_to_named_products(self):
+        (self.root / "scripts/build-settings.sh").write_text(
+            'printf "%s\\n" "$APP_DIR" "$ZIP_PATH"\nexit 83\n'
+        )
+        dist = self.root / "custom artifacts"
+        settings = {"AETOWER_DIST_DIR": str(dist)}
+        result = self.execute("package-macos.sh", **settings)
+        self.assertEqual(result.returncode, 83, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [str(dist / "Aetower.app"), str(dist / "Aetower.zip")])
+        for key in ("AETOWER_APP_DIR", "AETOWER_ZIP_PATH", "AETOWER_RELEASE_ARCHIVE"):
+            result = self.execute("package-macos.sh", **settings, **{key: str(self.root / "unrelated")})
+            self.assertEqual(result.returncode, 2, key)
+            self.assertEqual(result.stdout, "")
+
+    def test_package_rejects_an_installed_app_directory_through_symlinks(self):
+        home = self.root / "fixture home"
+        apps = home / "Applications"
+        apps.mkdir(parents=True)
+        alias = self.root / "products"
+        alias.symlink_to(apps)
+        for directory in (apps, alias, alias / "nested"):
+            result = self.execute("package-macos.sh", HOME=str(home), AETOWER_DIST_DIR=str(directory))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("Applications directory", result.stderr)
 
     def test_file_settings_and_explicit_overrides(self):
         (self.root / ".env.release.local").write_text(

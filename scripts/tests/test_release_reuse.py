@@ -166,11 +166,66 @@ class ReleaseReuseTests(unittest.TestCase):
             self.assertEqual(events[-1].split()[0], step)
             self.assertNotIn("prepare-release-payload", events)
 
+    def stage_offline(self):
+        self.payload = self.root / "staged payload"
+        self.reads = self.root / "bundle reads"
+        self.env.update(AETOWER_SKIP_PAYLOAD_SYNC="1", AETOWER_CLOUDFLARE_RELEASES_DIR=str(self.payload),
+                        READS=str(self.reads))
+        headers = self.root / "infra/releases-pages/_headers"
+        headers.parent.mkdir(parents=True)
+        headers.write_text("fixture")
+        for name in ("prepare-release-payload.sh", "release-bundle-metadata.sh"):
+            source = (SCRIPTS / name).read_text().replace("/usr/libexec/PlistBuddy", "fixture-plist")
+            (self.scripts / name).write_text(source)
+        probe = self.scripts / "fixture-plist"
+        probe.write_text("""#!/bin/sh
+set -eu
+[ -f "$3" ] || exit 1
+printf '%s\\n' "$3" >> "$READS"
+case "$2" in
+    'Print :CFBundleShortVersionString') echo "${PLIST_VERSION:-1.0}" ;;
+    'Print :CFBundleVersion') echo "${PLIST_BUILD:-42}" ;;
+    *) exit 2 ;;
+esac
+""")
+        probe.chmod(0o755)
+
     def test_reuse_honors_configured_paths(self):
+        self.stage_offline()
         moved = self.root / "custom artifacts"
         self.dist.rename(moved)
         self.env["AETOWER_DIST_DIR"] = str(moved)
         alternate = moved / "custom disk.dmg"
         (moved / "Aetower.dmg").rename(alternate)
         self.env["AETOWER_DMG_PATH"] = str(alternate)
-        self.assertEqual(self.invoke("--prepare-only"), [MATRIX + " --require-dmg --require-pkg", *PREPARE])
+        app = moved / "other.app"
+        (moved / "Aetower.app").rename(app)
+        archive = moved / "matrix zip.zip"
+        (moved / "Aetower.zip").rename(archive)
+        (moved / "Aetower.zip").write_bytes(b"stale")
+        self.env.update(AETOWER_APP_DIR=str(app), AETOWER_ZIP_PATH=str(archive))
+        self.assertEqual(self.invoke("--prepare-only"), [MATRIX + " --require-dmg --require-pkg", PREPARE[-1]])
+        self.assertEqual(self.reads.read_text().splitlines(), [str(app / "Contents/Info.plist")] * 2)
+        for suffix in ("dmg", "pkg", "zip"):
+            self.assertEqual((self.payload / f"releases/Aetower-1.0-42.{suffix}").read_text(), "existing fixture")
+        self.assertEqual((self.payload / "releases/Aetower.zip").read_bytes(), archive.read_bytes())
+        self.invoke(script="prepare-release-payload")
+        self.assertEqual((self.payload / "releases/Aetower.zip").read_bytes(), archive.read_bytes())
+
+    def test_bundle_mismatch_stops_before_staging_even_without_installers(self):
+        self.stage_offline()
+        self.payload.mkdir()
+        sentinel = self.payload / "untouched"
+        sentinel.write_text("preserved")
+        for key in ("PLIST_VERSION", "PLIST_BUILD"):
+            self.env[key] = "999"
+            self.assertEqual(self.invoke("--prepare-only", "--skip-matrix", "--without-pkg",
+                                         "--without-dmg", success=False), [])
+            del self.env[key]
+            self.assertEqual(sentinel.read_text(), "preserved")
+
+    def test_overlapping_output_never_clears_inputs(self):
+        self.stage_offline()
+        self.env["AETOWER_CLOUDFLARE_RELEASES_DIR"] = str(self.dist)
+        self.invoke(script="prepare-release-payload", success=False)
+        self.assertEqual((self.dist / "Aetower.zip").read_text(), "existing fixture")

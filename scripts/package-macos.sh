@@ -6,6 +6,7 @@ ENV_FILE="${AETOWER_RELEASE_ENV_FILE:-$ROOT/.env.release.local}"
 PACKAGE_ENV_KEYS="
 AETOWER_APP_ICON_BUILD_DIR
 AETOWER_APP_ICON_PATH
+AETOWER_APP_DIR
 AETOWER_APPCAST_URL
 AETOWER_BUILD_NUMBER
 AETOWER_BUNDLE_ID
@@ -15,10 +16,12 @@ AETOWER_HELPER_ENTITLEMENTS_PATH
 AETOWER_INCLUDE_PRIVILEGED_HELPER
 AETOWER_NOTARIZE
 AETOWER_NOTARY_PROFILE
+AETOWER_RELEASE_ARCHIVE
 AETOWER_SIGN_IDENTITY
 AETOWER_SPARKLE_PUBLIC_ED_KEY
 AETOWER_STAPLE
 AETOWER_VERSION
+AETOWER_ZIP_PATH
 "
 
 if [ -f "$ENV_FILE" ]; then
@@ -45,10 +48,33 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 python3 "$ROOT/scripts/check-release-config.py" app
-. "$ROOT/scripts/build-settings.sh"
+# Cleanup only owns these two product names. The staging scripts also accept
+# alternate input paths, which must never become recursive removal targets.
+DIST_DIR="${AETOWER_DIST_DIR:-$ROOT/dist}"
+case "$DIST_DIR" in -*) DIST_DIR="./$DIST_DIR" ;; esac
 APP_NAME="Aetower.app"
-APP_DIR="$ROOT/dist/$APP_NAME"
-ZIP_PATH="$ROOT/dist/Aetower.zip"
+APP_DIR="$DIST_DIR/$APP_NAME"
+ZIP_PATH="$DIST_DIR/Aetower.zip"
+if [ "${AETOWER_APP_DIR:-$APP_DIR}" != "$APP_DIR" ] ||
+    [ "${AETOWER_ZIP_PATH:-$ZIP_PATH}" != "$ZIP_PATH" ] ||
+    [ "${AETOWER_RELEASE_ARCHIVE:-$ZIP_PATH}" != "$ZIP_PATH" ]; then
+    echo "Use AETOWER_DIST_DIR to choose where to build Aetower.app and Aetower.zip." >&2
+    exit 2
+fi
+# A distribution override can point through a symlink into an installation
+# directory. Refuse it before cleanup can reach a user's installed app.
+python3 - "$DIST_DIR" <<'PY'
+import os
+import sys
+
+dist = os.path.realpath(sys.argv[1]).casefold()
+for directory in ("/Applications", "/System/Applications", "~/Applications"):
+    live = os.path.realpath(os.path.expanduser(directory)).casefold()
+    if dist == live or dist.startswith(live + "/"):
+        print("Refusing to build inside an Applications directory.", file=sys.stderr)
+        sys.exit(2)
+PY
+. "$ROOT/scripts/build-settings.sh"
 BIN_DIR="$APP_DIR/Contents/MacOS"
 FRAMEWORK_DIR="$APP_DIR/Contents/Frameworks"
 HELPER_DIR="$APP_DIR/Contents/Helpers"

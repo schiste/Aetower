@@ -8,19 +8,21 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/release-bundle-metadata.sh"
+DIST_DIR="${AETOWER_DIST_DIR:-$ROOT/dist}"
+APP_DIR="${AETOWER_APP_DIR:-$DIST_DIR/Aetower.app}"
+# The mirror and deploy commands share a separate payload output directory.
 OUT="${AETOWER_CLOUDFLARE_RELEASES_DIR:-$ROOT/dist/releases-payload}"
-APPCAST_DIR="${AETOWER_APPCAST_DIR:-$ROOT/dist/appcast}"
-RELEASE_ARCHIVE="${AETOWER_RELEASE_ARCHIVE:-$ROOT/dist/Aetower.zip}"
-THIRD_PARTY_NOTICES="${AETOWER_THIRD_PARTY_NOTICES_PATH:-$ROOT/dist/THIRD-PARTY-NOTICES.md}"
-HOMEBREW_CASK="${AETOWER_HOMEBREW_CASK_PATH:-$ROOT/dist/homebrew/Casks/aetower.rb}"
-SOURCE_ARCHIVE_DIR="${AETOWER_SOURCE_ARCHIVE_DIR:-$ROOT/dist/source}"
+APPCAST_DIR="${AETOWER_APPCAST_DIR:-$DIST_DIR/appcast}"
+RELEASE_ARCHIVE="${AETOWER_ZIP_PATH:-${AETOWER_RELEASE_ARCHIVE:-$DIST_DIR/Aetower.zip}}"
+THIRD_PARTY_NOTICES="${AETOWER_THIRD_PARTY_NOTICES_PATH:-$DIST_DIR/THIRD-PARTY-NOTICES.md}"
+HOMEBREW_CASK="${AETOWER_HOMEBREW_CASK_PATH:-${AETOWER_HOMEBREW_DIR:-$DIST_DIR/homebrew/Casks}/aetower.rb}"
+SOURCE_ARCHIVE_DIR="${AETOWER_SOURCE_ARCHIVE_DIR:-$DIST_DIR/source}"
 # Installers are overlaid onto the site whenever this release actually built
 # them (the file exists in dist/). "auto" is the default; set to 1 to require
 # them (fail if missing) or 0 to force-exclude and keep the mirrored copy.
-DMG_INSTALLER="${AETOWER_DMG_PATH:-$ROOT/dist/Aetower.dmg}"
-INCLUDE_DMG="${AETOWER_INCLUDE_DMG_IN_SITE:-auto}"
-PKG_INSTALLER="${AETOWER_PKG_PATH:-$ROOT/dist/Aetower.pkg}"
-INCLUDE_PKG="${AETOWER_INCLUDE_PKG_IN_SITE:-auto}"
+DMG_INSTALLER="${AETOWER_DMG_PATH:-$DIST_DIR/Aetower.dmg}"
+PKG_INSTALLER="${AETOWER_PKG_PATH:-$DIST_DIR/Aetower.pkg}"
 SKIP_SYNC="${AETOWER_SKIP_PAYLOAD_SYNC:-0}"
 
 if [ ! -d "$APPCAST_DIR" ] || [ ! -f "$APPCAST_DIR/appcast.xml" ]; then
@@ -29,6 +31,11 @@ if [ ! -d "$APPCAST_DIR" ] || [ ! -f "$APPCAST_DIR/appcast.xml" ]; then
 fi
 if [ ! -f "$RELEASE_ARCHIVE" ]; then
     echo "missing release archive: $RELEASE_ARCHIVE" >&2
+    exit 1
+fi
+if [ "${AETOWER_RELEASE_ARCHIVE:-$RELEASE_ARCHIVE}" != "$RELEASE_ARCHIVE" ] &&
+    ! cmp -s "$RELEASE_ARCHIVE" "$AETOWER_RELEASE_ARCHIVE"; then
+    echo "Matrix ZIP differs from the release payload." >&2
     exit 1
 fi
 if [ ! -f "$THIRD_PARTY_NOTICES" ]; then
@@ -41,6 +48,47 @@ if [ ! -f "$SOURCE_ARCHIVE_DIR/Aetower-source.tar.gz" ]; then
     echo "run sh scripts/generate-source-archive.sh first" >&2
     exit 1
 fi
+
+selected_installer() {
+    if [ "$1" = 0 ]; then return 0; fi
+    if [ -f "$2" ]; then
+        printf '%s\n' "$2"
+    elif [ "$1" = 1 ]; then
+        printf 'missing required installer: %s\n' "$2" >&2
+        return 1
+    else
+        printf 'note: no installer at %s, keeping the mirrored copy\n' "$2" >&2
+    fi
+}
+
+# Verify the bundle before either sync path can replace the existing payload.
+DMG="$(selected_installer "${AETOWER_INCLUDE_DMG_IN_SITE:-auto}" "$DMG_INSTALLER")"
+PKG="$(selected_installer "${AETOWER_INCLUDE_PKG_IN_SITE:-auto}" "$PKG_INSTALLER")"
+if [ -n "$DMG$PKG${AETOWER_VERSION:-}${AETOWER_BUILD_NUMBER:-}" ]; then
+    read_release_bundle_metadata "$APP_DIR"
+    if [ "${AETOWER_VERSION:-$VERSION}" != "$VERSION" ] ||
+        [ "${AETOWER_BUILD_NUMBER:-$BUILD_NUMBER}" != "$BUILD_NUMBER" ]; then
+        echo "The app bundle version or build differs from the selected release." >&2
+        exit 1
+    fi
+fi
+
+# Both the offline and live mirror replace OUT. Check lexical paths and
+# symlink destinations so a custom output cannot remove its own inputs.
+python3 - "$OUT" "$ROOT/scripts" "$ROOT/infra/releases-pages/_headers" "$APP_DIR" \
+    "$APPCAST_DIR" "$SOURCE_ARCHIVE_DIR" "$RELEASE_ARCHIVE" "${AETOWER_RELEASE_ARCHIVE:-}" \
+    "$HOMEBREW_CASK" "$THIRD_PARTY_NOTICES" "$DMG_INSTALLER" "$PKG_INSTALLER" <<'PY'
+from pathlib import Path
+import os
+import sys
+
+for normalize in (os.path.abspath, os.path.realpath):
+    output = Path(normalize(sys.argv[1]))
+    for path in filter(None, sys.argv[2:]):
+        source = Path(normalize(path))
+        if source == output or output in source.parents or source in output.parents:
+            raise SystemExit("Release payload output overlaps a release input.")
+PY
 
 # 1. Sync the currently-published payload (self-healing snapshot base).
 if [ "$SKIP_SYNC" = "1" ]; then
@@ -66,36 +114,15 @@ done
 if [ -f "$HOMEBREW_CASK" ]; then
     cp "$HOMEBREW_CASK" "$OUT/homebrew/Casks/aetower.rb"
 fi
-if [ "$INCLUDE_DMG" != "0" ]; then
-    if [ -f "$DMG_INSTALLER" ]; then
-        DMG_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/dist/Aetower.app/Contents/Info.plist")"
-        DMG_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/dist/Aetower.app/Contents/Info.plist")"
-        cp "$DMG_INSTALLER" "$OUT/releases/Aetower.dmg"
-        cp "$DMG_INSTALLER" "$OUT/releases/Aetower-$DMG_VERSION-$DMG_BUILD.dmg"
-        printf 'overlaid dmg: Aetower.dmg + Aetower-%s-%s.dmg\n' "$DMG_VERSION" "$DMG_BUILD"
-    elif [ "$INCLUDE_DMG" = "1" ]; then
-        echo "missing dmg installer: $DMG_INSTALLER" >&2
-        echo "run sh scripts/package-macos-dmg.sh first or set AETOWER_INCLUDE_DMG_IN_SITE=0" >&2
-        exit 1
-    else
-        printf 'note: no dmg at %s; keeping the mirrored copy\n' "$DMG_INSTALLER"
-    fi
-fi
-if [ "$INCLUDE_PKG" != "0" ]; then
-    if [ -f "$PKG_INSTALLER" ]; then
-        PKG_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/dist/Aetower.app/Contents/Info.plist")"
-        PKG_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/dist/Aetower.app/Contents/Info.plist")"
-        cp "$PKG_INSTALLER" "$OUT/releases/Aetower.pkg"
-        cp "$PKG_INSTALLER" "$OUT/releases/Aetower-$PKG_VERSION-$PKG_BUILD.pkg"
-        printf 'overlaid pkg: Aetower.pkg + Aetower-%s-%s.pkg\n' "$PKG_VERSION" "$PKG_BUILD"
-    elif [ "$INCLUDE_PKG" = "1" ]; then
-        echo "missing pkg installer: $PKG_INSTALLER" >&2
-        echo "run sh scripts/package-macos-pkg.sh first or set AETOWER_INCLUDE_PKG_IN_SITE=0" >&2
-        exit 1
-    else
-        printf 'note: no pkg at %s; keeping the mirrored copy\n' "$PKG_INSTALLER"
-    fi
-fi
+
+overlay_installer() {
+    if [ -z "$2" ]; then return 0; fi
+    cp "$2" "$OUT/releases/Aetower.$1"
+    cp "$2" "$OUT/releases/Aetower-$VERSION-$BUILD_NUMBER.$1"
+    printf 'overlaid %s: Aetower.%s + Aetower-%s-%s.%s\n' "$1" "$1" "$VERSION" "$BUILD_NUMBER" "$1"
+}
+overlay_installer dmg "$DMG"
+overlay_installer pkg "$PKG"
 
 printf 'prepared release payload: %s\n' "$OUT"
 printf 'deploy with: sh scripts/deploy-release-payload.sh\n'
