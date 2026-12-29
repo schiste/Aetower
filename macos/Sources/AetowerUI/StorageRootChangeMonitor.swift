@@ -405,25 +405,23 @@ final class StorageRootChangeMonitor {
     private var watchedRoots: [String] = []
     private let eventQueue = DispatchQueue(label: "com.aetower.storage.fsevents", qos: .utility)
 
-    func startWatching(roots: [String]) {
-        let normalized = Array(Set(roots.map(normalizedPath).filter { !$0.isEmpty })).sorted()
+    deinit {
+        stop()
+    }
+
+    func startWatching(
+        roots: [String],
+        startStream: (FSEventStreamRef) -> Bool = { FSEventStreamStart($0) }
+    ) {
+        let normalized = Array(Set(roots.map(Self.normalizedPath).filter { !$0.isEmpty })).sorted()
         guard normalized != watchedRoots else { return }
         stop()
-        watchedRoots = normalized
         guard !normalized.isEmpty else { return }
 
-        var context = FSEventStreamContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-        let callback: FSEventStreamCallback = { _, info, eventCount, eventPaths, eventFlags, eventIds in
-            guard let info else { return }
-            let monitor = Unmanaged<StorageRootChangeMonitor>.fromOpaque(info).takeUnretainedValue()
-            monitor.recordRootChange(
-                events: monitor.events(
+        // A queued callback may outlive the monitor. Copy the event data directly into the journal.
+        let callback: FSEventStreamCallback = { _, _, eventCount, eventPaths, eventFlags, eventIds in
+            StorageRootChangeJournal.recordEvents(
+                StorageRootChangeMonitor.events(
                     from: eventPaths,
                     flags: eventFlags,
                     ids: eventIds,
@@ -434,18 +432,20 @@ final class StorageRootChangeMonitor {
         guard let stream = FSEventStreamCreate(
             kCFAllocatorDefault,
             callback,
-            &context,
+            nil,
             normalized as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             2.0,
             UInt32(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents)
-        ) else {
-            watchedRoots = []
+        ) else { return }
+        FSEventStreamSetDispatchQueue(stream, eventQueue)
+        guard startStream(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
             return
         }
         self.stream = stream
-        FSEventStreamSetDispatchQueue(stream, eventQueue)
-        FSEventStreamStart(stream)
+        watchedRoots = normalized
     }
 
     func stop() {
@@ -457,11 +457,7 @@ final class StorageRootChangeMonitor {
         watchedRoots = []
     }
 
-    private func recordRootChange(events: [StorageRootChangeEventRecord]) {
-        StorageRootChangeJournal.recordEvents(events)
-    }
-
-    private func events(
+    private static func events(
         from eventPaths: UnsafeMutableRawPointer,
         flags: UnsafePointer<FSEventStreamEventFlags>,
         ids: UnsafePointer<FSEventStreamEventId>,
@@ -481,7 +477,7 @@ final class StorageRootChangeMonitor {
         }
     }
 
-    private func normalizedPath(_ path: String) -> String {
+    private static func normalizedPath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if trimmed == "~" {
