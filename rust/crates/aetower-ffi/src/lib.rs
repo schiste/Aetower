@@ -1543,8 +1543,8 @@ impl MonitorEngine {
             .inner
             .lock()
             .expect("engine lock poisoned")
-            .latest_snapshot();
-        serde_json::to_string_pretty(&snapshot).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+            .latest_snapshot_arc();
+        serde_json::to_string_pretty(snapshot.as_ref()).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
     }
 
     /// Explicit teardown for the local MCP server. Dropping the handle

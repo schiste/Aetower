@@ -68,14 +68,10 @@ impl AetowerMcpServer {
                     return tool_json(summary);
                 }
                 None => {
-                    let warmed = self.wait_for_nonzero_snapshot()?;
-                    if warmed.sequence > last_sequence {
-                        return tool_json(SnapshotEnvelope::updated(warmed, args.entity_limit));
-                    }
-                    return tool_json(json!({
-                        "updated": false,
-                        "sequence": self.data_source.latest_sequence().map_err(tool_error)?,
-                    }));
+                    let sequence = self.data_source.latest_sequence().map_err(tool_error)?;
+                    return snapshot_after_miss(last_sequence, sequence, args.entity_limit, || {
+                        self.wait_for_nonzero_snapshot()
+                    });
                 }
             }
         } else {
@@ -737,4 +733,62 @@ fn resource_cost_rollup_matches_id(rollup: &aetower_model::ResourceCostRollup, i
         || rollup.entity_id.as_deref() == Some(id)
         || rollup.session_id.as_deref() == Some(id)
         || rollup.repository_path.as_deref() == Some(id)
+}
+
+/// A miss can also mean startup (zero) or a tick between the conditional
+/// fetch and the scalar read. Only those cases need the full snapshot.
+fn snapshot_after_miss(
+    last_sequence: u64,
+    sequence: u64,
+    entity_limit: Option<usize>,
+    warm: impl FnOnce() -> Result<aetower_model::SystemSnapshot, Value>,
+) -> Result<Value, Value> {
+    let unchanged = |sequence| tool_json(json!({"updated": false, "sequence": sequence}));
+    if sequence > 0 && sequence <= last_sequence {
+        return unchanged(sequence);
+    }
+    let snapshot = warm()?;
+    if snapshot.sequence > last_sequence {
+        tool_json(SnapshotEnvelope::updated(snapshot, entity_limit))
+    } else {
+        unchanged(snapshot.sequence)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_snapshot_needs_no_payload() -> Result<(), Value> {
+        for sequence in [7, 8] {
+            let response = snapshot_after_miss(8, sequence, None, || panic!("idle fetch"))?;
+            assert_eq!(
+                response["structuredContent"],
+                json!({"updated":false, "sequence":sequence})
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_miss_handles_startup_and_advancing_race() -> Result<(), Value> {
+        for (observed, loaded, updated) in [(0, 0, false), (0, 9, true), (9, 10, true)] {
+            let response = snapshot_after_miss(8, observed, Some(1), || {
+                Ok(aetower_model::SystemSnapshot {
+                    sequence: loaded,
+                    ..Default::default()
+                })
+            })?;
+            let body = &response["structuredContent"];
+            assert_eq!(body["updated"], updated);
+            assert_eq!(body["sequence"], loaded);
+            assert_eq!(body.get("snapshot").is_some(), updated);
+        }
+        assert_eq!(
+            snapshot_after_miss(8, 0, None, || Err(json!("failed"))),
+            Err(json!("failed"))
+        );
+        Ok(())
+    }
 }
