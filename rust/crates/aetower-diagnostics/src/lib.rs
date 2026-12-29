@@ -11,6 +11,8 @@ use std::{
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+mod tail_cache;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum DiagnosticsLevel {
@@ -245,6 +247,7 @@ struct DiagnosticsCoalesceState {
 #[derive(Debug)]
 struct PersistedDiagnostics {
     path: PathBuf,
+    tail: tail_cache::TailCache,
     compact_at: usize,
     state: Arc<Mutex<PersistedDiagnosticsState>>,
     command_tx: mpsc::SyncSender<PersistCommand>,
@@ -437,16 +440,16 @@ impl DiagnosticsStore {
     }
 
     pub fn query(&self, query: &DiagnosticsQuery) -> Vec<DiagnosticsEvent> {
-        let guard = self.inner.lock();
+        let mut guard = self.inner.lock();
         let limit = query.limit.max(1);
+        let window = limit.saturating_mul(4);
         let persisted = if query.include_persisted {
             guard
                 .persistence
-                .as_ref()
-                .map(|persistence| persistence.read_recent(limit.saturating_mul(4)))
-                .unwrap_or_default()
+                .as_mut()
+                .map(|persistence| persistence.read_recent(window))
         } else {
-            VecDeque::new()
+            None
         };
         // Pin the same ring generation as the log read without copying event payloads.
         let ring = guard.events.clone();
@@ -454,6 +457,7 @@ impl DiagnosticsStore {
 
         let mut events = persisted
             .iter()
+            .flat_map(|rows| rows.iter().skip(rows.len().saturating_sub(window)))
             .chain(ring.iter().map(Arc::as_ref))
             .collect::<Vec<_>>();
         if query.include_persisted {
@@ -558,6 +562,7 @@ impl PersistedDiagnostics {
             spawn_persistence_worker(path.to_path_buf(), max_events, Arc::clone(&state));
         let mut persistence = Self {
             path: path.to_path_buf(),
+            tail: tail_cache::TailCache::default(),
             compact_at: max_events.saturating_add((max_events / 4).max(1)),
             state: Arc::clone(&state),
             command_tx,
@@ -577,6 +582,8 @@ impl PersistedDiagnostics {
         if !should_persist_event(event) {
             return;
         }
+        // The worker can compact the same file before acknowledging the next flush.
+        self.tail.invalidate();
         // A bounded send can block. Release the worker's lock before sending.
         {
             let mut state = self.state.lock();
@@ -638,6 +645,7 @@ impl PersistedDiagnostics {
     }
 
     fn clear(&mut self) -> io::Result<()> {
+        self.tail.invalidate();
         let (tx, rx) = mpsc::channel();
         self.command_tx
             .send(PersistCommand::Clear(tx))
@@ -646,24 +654,10 @@ impl PersistedDiagnostics {
             .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error.to_string()))?
     }
 
-    fn read_recent(&self, limit: usize) -> VecDeque<DiagnosticsEvent> {
-        self.flush().ok();
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(_) => return VecDeque::new(),
-        };
-        let mut retained = VecDeque::new();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            let Ok(mut event) = serde_json::from_str::<DiagnosticsEvent>(&line) else {
-                continue;
-            };
-            event.redact_credentials();
-            if retained.len() >= limit.max(1) {
-                retained.pop_front();
-            }
-            retained.push_back(event);
-        }
-        retained
+    fn read_recent(&mut self, limit: usize) -> Arc<VecDeque<DiagnosticsEvent>> {
+        // The store lock serializes misses and prevents new writes past this barrier.
+        let flushed = self.flush().is_ok() && self.state.lock().last_error.is_none();
+        self.tail.read(&self.path, limit, flushed)
     }
 
     fn flush(&self) -> io::Result<()> {
