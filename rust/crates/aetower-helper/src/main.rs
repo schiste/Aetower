@@ -509,7 +509,14 @@ fn probe_endpoint_security_status() -> Result<EndpointSecurityStatusSnapshot> {
             .spawn()
             .context("failed to spawn eslogger")?;
         while probe_started.elapsed() < Duration::from_millis(500) {
-            if let Some(status) = child.try_wait().context("failed to poll eslogger")? {
+            let status = child
+                .try_wait()
+                .inspect_err(|_| {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })
+                .context("failed to poll eslogger")?;
+            if let Some(status) = status {
                 let mut stderr = String::new();
                 if let Some(mut reader) = child.stderr.take() {
                     let _ = reader.read_to_string(&mut stderr);
