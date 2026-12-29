@@ -1,15 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    process::Command,
+    time::Duration,
 };
 
 use super::*;
 
 const LSOF_TIMEOUT: Duration = Duration::from_secs(2);
-static LSOF_RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn build_process_open_resources(
     pid: u32,
@@ -164,64 +161,21 @@ fn holders_report(query: String, kind: &str, output: &str) -> ResourceHoldersRep
 /// (`run_os_command` treats any non-zero exit as failure, so it can't be reused
 /// here — lsof exits 1 for the common "no open files found" case.)
 fn run_lsof(args: &[String]) -> Result<String, String> {
-    let sequence = LSOF_RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let output_path = std::env::temp_dir().join(format!(
-        "aetower-lsof-{}-{}-{sequence}.out",
-        std::process::id(),
-        current_unix_millis().unwrap_or_default()
-    ));
-    let output_file =
-        File::create(&output_path).map_err(|error| format!("create lsof output file: {error}"))?;
-    let mut child = match Command::new("/usr/sbin/lsof")
-        .args(args)
-        .stdout(Stdio::from(output_file))
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = fs::remove_file(&output_path);
-            return Err(format!("run lsof: {error}"));
+    let mut cmd = Command::new("/usr/sbin/lsof");
+    cmd.args(args);
+    let output = crate::reports::command::capture(cmd, None, LSOF_TIMEOUT).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            format!("lsof timed out after {}ms", LSOF_TIMEOUT.as_millis())
+        } else {
+            format!("run lsof: {error}")
         }
-    };
-    let started = Instant::now();
-    let status = loop {
-        let wait_result = match child.try_wait() {
-            Ok(wait_result) => wait_result,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = fs::remove_file(&output_path);
-                return Err(format!("wait for lsof: {error}"));
-            }
-        };
-        if let Some(status) = wait_result {
-            break status;
-        }
-        if started.elapsed() >= LSOF_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&output_path);
-            return Err(format!(
-                "lsof timed out after {}ms",
-                LSOF_TIMEOUT.as_millis()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-
-    let output = match fs::read_to_string(&output_path) {
-        Ok(output) => output,
-        Err(error) => {
-            let _ = fs::remove_file(&output_path);
-            return Err(format!("read lsof output file: {error}"));
-        }
-    };
-    let _ = fs::remove_file(&output_path);
-    if !status.success() && output.trim().is_empty() {
+    })?;
+    let text = String::from_utf8(output.stdout)
+        .map_err(|error| format!("read lsof output file: {error}"))?;
+    if !output.status.success() && text.trim().is_empty() {
         return Ok(String::new());
     }
-    Ok(output)
+    Ok(text)
 }
 
 #[cfg(target_os = "macos")]
