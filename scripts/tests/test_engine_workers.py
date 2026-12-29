@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2] / "rust/crates/aetower-core/src"
 ENGINE = (ROOT / "engine.rs").read_text().split("#[cfg(test)]\nmod tests", 1)[0]
+COLLECTION = ROOT / "engine/collection.rs"
 SLOTS = ("worker", "adapter_worker", "telemetry_worker", "history_maintenance_worker",
          "system_marker_worker", "regression_worker")
 ROLES = ("tick_worker", *SLOTS[1:])
@@ -56,6 +57,17 @@ def check_stop(body):
         raise AssertionError("only a finished system marker can be joined")
 
 
+def check_history_write(body):
+    body = compact(body)
+    if "persistence.try_lock()" not in body or ".lock(" in body:
+        raise AssertionError("never block collection on history maintenance")
+    if re.search(r"\.emit\(|sleep|park|wait", body):
+        raise AssertionError("release the store before diagnostics and waits")
+    writes = re.findall(r"\.(store_immediately|maybe_store|pending_writes)\(", body)
+    if writes != ["store_immediately", "maybe_store", "pending_writes"]:
+        raise AssertionError("flush deferred history once before the current tick and queue sample")
+
+
 class EngineWorkers(unittest.TestCase):
     def test_worker_lifetime(self):
         entry = method(ENGINE, "start")
@@ -70,15 +82,45 @@ class EngineWorkers(unittest.TestCase):
         self.assertIn("startup.committed=true;", installed)
         self.assertEqual(tuple(re.findall(r"^    (\w+): Option<JoinHandle<\(\)>>,", ENGINE, re.M)), SLOTS)
         workers = (ROOT / "engine/workers.rs").read_text()
-        self.assertNotRegex(workers, r"JoinHandle|(?:thread::|\.)spawn\(")
+        self.assertTrue("mod collection;" in ENGINE, "missing collection module")
+        collection = COLLECTION.read_text().split("#[cfg(test)]\nmod tests", 1)[0]
+        self.assertNotRegex(workers + collection, r"JoinHandle|(?:thread::|\.)spawn\(")
         for role in ROLES:
-            worker = method(ENGINE if role == "tick_worker" else workers, role)
+            worker = method(collection if role == "tick_worker" else workers, role)
             self.assertIn("move ||", worker, role)
             self.assertNotRegex(worker, r"(?:thread::|\.)spawn\(", role)
         marker = method(workers, "system_marker_worker")
         self.assertRegex(compact(marker), r"system_marker_generation\.fetch_add\(1,.*"
                                            r"move\|\|.*ingest_recent_system_markers\(.*worker_generation,")
         check_stop(method(ENGINE, "stop"))
+
+    def test_collection_lock_scope(self):
+        self.assertTrue(COLLECTION.exists(), "move collection out of engine startup")
+        source = COLLECTION.read_text()
+        check_history_write(method(source, "store_tick"))
+        tick = compact(method(source, "tick_worker"))
+        self.assertRegex(tick, r"move\|\|.*Collector::new\(\).*collector\.collect\(\).*"
+                               r"history\.lock\(\)\.update\(.*guard\.publish_collected\(collected\);"
+                               r"drop\(guard\);drop\(retired\);.*deferred_history\.store_tick\(.*"
+                               r"sleep_with_stop\(")
+        self.assertNotIn("persistence.lock(", tick)
+        self.assertRegex(tick, r"lethistory_freelist_pages=persistence\.try_lock\(\)"
+                               r"[^;]+;diagnostics\.emit\(")
+
+    def test_bad_history_writes(self):
+        valid = ("persistence.try_lock();store.store_immediately(deferred);"
+                 "store.maybe_store(current);store.pending_writes()")
+        check_history_write(valid)
+        for body, reason in (
+            (valid.replace("try_lock", "lock"), "never block"),
+            (valid + ";diagnostics.emit(event)", "release the store"),
+            (valid.replace("store.store_immediately(deferred);store.maybe_store(current);",
+                           "store.maybe_store(current);store.store_immediately(deferred);"), "flush deferred"),
+            (valid.replace("store_immediately", "maybe_store"), "flush deferred"),
+            (valid + ";store.store_immediately(deferred)", "flush deferred"),
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(AssertionError, reason):
+                check_history_write(body)
 
     def test_bad_startups(self):
         lines = [f"engine.{slot} = Some(spawner.spawn(engine.{role}()));"

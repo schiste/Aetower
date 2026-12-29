@@ -13,7 +13,10 @@ def lines(source, pattern):
 
 
 def production(module):
-    return (CORE / f"{module}.rs").read_text().split("mod tests {")[0]
+    sources = [CORE / f"{module}.rs"]
+    if module == "engine":
+        sources.extend(sorted((CORE / module).rglob("*.rs")))
+    return "\n".join(source.read_text().split("mod tests {", 1)[0] for source in sources)
 
 
 class CoreProjectionTests(unittest.TestCase):
