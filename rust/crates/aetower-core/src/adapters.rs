@@ -665,27 +665,11 @@ impl AdapterManager {
                 last_active: session
                     .map(|item| item.last_active.clone())
                     .unwrap_or_default(),
-                turn_count: session_state
-                    .map(|item| item.turn_count)
-                    .unwrap_or_default(),
-                child_session_count: session_state
-                    .map(|item| item.child_session_count)
-                    .unwrap_or_default(),
-                pending_approval_description: session_state
-                    .and_then(|item| item.pending_approval.as_ref())
-                    .map(|approval| approval.description.clone())
-                    .filter(|value| !value.is_empty()),
-                last_exit_reason: session_state
-                    .and_then(|item| item.last_exit_reason.clone())
-                    .filter(|value| !value.is_empty()),
-                active_run_duration_millis: session_state
-                    .and_then(|item| item.active_run.as_ref())
-                    .map(|run| run.duration_so_far_ms)
-                    .unwrap_or_default(),
                 is_at_prompt: tab_status.map(|item| item.is_at_prompt).unwrap_or(false),
                 shell_loading: tab_status.map(|item| item.shell_loading).unwrap_or(false),
                 cto_active: tab_status.map(|item| item.cto_active).unwrap_or(false),
                 linked_entity_ids,
+                ..chau7_runtime_metadata(session_state)
             });
         }
 
@@ -718,27 +702,11 @@ impl AdapterManager {
                 window_id: 0,
                 run_count: session.run_count,
                 last_active: session.last_active.clone(),
-                turn_count: session_state
-                    .map(|item| item.turn_count)
-                    .unwrap_or_default(),
-                child_session_count: session_state
-                    .map(|item| item.child_session_count)
-                    .unwrap_or_default(),
-                pending_approval_description: session_state
-                    .and_then(|item| item.pending_approval.as_ref())
-                    .map(|approval| approval.description.clone())
-                    .filter(|value| !value.is_empty()),
-                last_exit_reason: session_state
-                    .and_then(|item| item.last_exit_reason.clone())
-                    .filter(|value| !value.is_empty()),
-                active_run_duration_millis: session_state
-                    .and_then(|item| item.active_run.as_ref())
-                    .map(|run| run.duration_so_far_ms)
-                    .unwrap_or_default(),
                 is_at_prompt: false,
                 shell_loading: false,
                 cto_active: false,
                 linked_entity_ids,
+                ..chau7_runtime_metadata(session_state)
             });
         }
 
@@ -895,29 +863,9 @@ impl AdapterManager {
                         title: browser_tab_context_title(tab),
                         detail: browser_tab_context_detail(tab),
                         adapter_context: Some(AdapterContextSnapshot {
-                            kind: AdapterContextKind::ChromiumTab,
                             status: Some(tab.source.clone()),
                             url: Some(tab.url.clone()),
-                            workspace_path: None,
-                            repo_root: None,
-                            image_name: None,
-                            session_id: None,
-                            app_version: None,
-                            build_sha: None,
-                            build_timestamp: None,
-                            build_channel: None,
-                            network_receive_bps: 0,
-                            network_send_bps: 0,
-                            disk_read_bps: 0,
-                            disk_write_bps: 0,
-                            memory_limit_bytes: 0,
-                            js_heap_total_bytes: 0,
-                            dom_nodes: 0,
-                            documents: 0,
-                            frames: 0,
-                            process_count: None,
-                            connection_count: None,
-                            ports: Vec::new(),
+                            ..empty_adapter_context(AdapterContextKind::ChromiumTab)
                         }),
                         provenance: Some(ProvenanceSnapshot {
                             kind: ProvenanceKind::BrowserContext,
@@ -925,18 +873,8 @@ impl AdapterManager {
                             rule: tab.source.clone(),
                             confidence: tab.confidence.clone(),
                         }),
-                        process_id: None,
                         start_time_millis: tab.captured_at_millis,
-                        executable_path: None,
-                        command_line: None,
-                        parent_summary: None,
-                        launched_by: None,
-                        cpu_percent: 0.0,
-                        memory_bytes: 0,
-                        memory_physical_footprint_bytes: 0,
-                        cwd: None,
-                        user: None,
-                        thread_count: 0,
+                        ..ComponentSnapshot::default()
                     });
                 }
                 if has_automation_tabs
@@ -962,29 +900,13 @@ impl AdapterManager {
                             title: format!("Tab {} · {}", target.id, target.title),
                             detail: chromium_target_detail(target),
                             adapter_context: Some(AdapterContextSnapshot {
-                                kind: AdapterContextKind::ChromiumTab,
-                                status: None,
                                 url: Some(target.url.clone()),
-                                workspace_path: None,
-                                repo_root: None,
-                                image_name: None,
-                                session_id: None,
-                                app_version: None,
-                                build_sha: None,
-                                build_timestamp: None,
-                                build_channel: None,
                                 network_receive_bps: target.network_bps,
-                                network_send_bps: 0,
-                                disk_read_bps: 0,
-                                disk_write_bps: 0,
-                                memory_limit_bytes: 0,
                                 js_heap_total_bytes: target.js_heap_total_bytes,
                                 dom_nodes: target.dom_nodes,
                                 documents: target.documents,
                                 frames: target.frames,
-                                process_count: None,
-                                connection_count: None,
-                                ports: Vec::new(),
+                                ..empty_adapter_context(AdapterContextKind::ChromiumTab)
                             }),
                             provenance: Some(ProvenanceSnapshot {
                                 kind: ProvenanceKind::BrowserContext,
@@ -992,18 +914,9 @@ impl AdapterManager {
                                 rule: "chromium remote debugging target".to_owned(),
                                 confidence: AttributionConfidence::Medium,
                             }),
-                            process_id: None,
-                            start_time_millis: 0,
-                            executable_path: None,
-                            command_line: None,
-                            parent_summary: None,
-                            launched_by: None,
                             cpu_percent: target.cpu_percent,
                             memory_bytes: target.js_heap_used_bytes,
-                            memory_physical_footprint_bytes: 0,
-                            cwd: None,
-                            user: None,
-                            thread_count: 0,
+                            ..ComponentSnapshot::default()
                         });
                     }
                     if !targets.is_empty()
@@ -1037,29 +950,16 @@ impl AdapterManager {
                             title: container.name.clone(),
                             detail: docker_container_detail(container),
                             adapter_context: Some(AdapterContextSnapshot {
-                                kind: AdapterContextKind::DockerContainer,
                                 status: Some(container.status.clone()),
-                                url: None,
-                                workspace_path: None,
-                                repo_root: None,
                                 image_name: Some(container.image.clone()),
-                                session_id: None,
-                                app_version: None,
-                                build_sha: None,
-                                build_timestamp: None,
-                                build_channel: None,
                                 network_receive_bps: container.network_rx_bytes,
                                 network_send_bps: container.network_tx_bytes,
                                 disk_read_bps: container.block_read_bytes,
                                 disk_write_bps: container.block_write_bytes,
                                 memory_limit_bytes: container.memory_limit_bytes,
-                                js_heap_total_bytes: 0,
-                                dom_nodes: 0,
-                                documents: 0,
-                                frames: 0,
                                 process_count: Some(container.pids.min(u64::from(u32::MAX)) as u32),
-                                connection_count: None,
                                 ports: container.ports.clone(),
+                                ..empty_adapter_context(AdapterContextKind::DockerContainer)
                             }),
                             provenance: Some(ProvenanceSnapshot {
                                 kind: ProvenanceKind::ContainerWorkload,
@@ -1067,18 +967,9 @@ impl AdapterManager {
                                 rule: "docker stats container mapping".to_owned(),
                                 confidence: AttributionConfidence::Medium,
                             }),
-                            process_id: None,
-                            start_time_millis: 0,
-                            executable_path: None,
-                            command_line: None,
-                            parent_summary: None,
-                            launched_by: None,
                             cpu_percent: container.cpu_percent,
                             memory_bytes: container.memory_usage_bytes,
-                            memory_physical_footprint_bytes: 0,
-                            cwd: None,
-                            user: None,
-                            thread_count: 0,
+                            ..ComponentSnapshot::default()
                         });
                     }
                     if !containers.is_empty()
@@ -1101,48 +992,17 @@ impl AdapterManager {
                         kind: ComponentKind::AdapterContext,
                         title: format!("Privileged sockets · {}", process.process_name),
                         adapter_context: Some(AdapterContextSnapshot {
-                            kind: AdapterContextKind::PrivilegedSocket,
-                            status: None,
-                            url: None,
-                            workspace_path: None,
-                            repo_root: None,
-                            image_name: None,
-                            session_id: None,
-                            app_version: None,
-                            build_sha: None,
-                            build_timestamp: None,
-                            build_channel: None,
-                            network_receive_bps: 0,
-                            network_send_bps: 0,
-                            disk_read_bps: 0,
-                            disk_write_bps: 0,
-                            memory_limit_bytes: 0,
-                            js_heap_total_bytes: 0,
-                            dom_nodes: 0,
-                            documents: 0,
-                            frames: 0,
-                            process_count: None,
                             connection_count: Some(process.connections.len() as u32),
                             ports: process.connections.clone(),
+                            ..empty_adapter_context(AdapterContextKind::PrivilegedSocket)
                         }),
-                        provenance: None,
                         detail: format!(
                             "pid {} · {}",
                             process.pid,
                             process.connections.join(" · ")
                         ),
                         process_id: Some(process.pid),
-                        start_time_millis: 0,
-                        executable_path: None,
-                        command_line: None,
-                        parent_summary: None,
-                        launched_by: None,
-                        cpu_percent: 0.0,
-                        memory_bytes: 0,
-                        memory_physical_footprint_bytes: 0,
-                        cwd: None,
-                        user: None,
-                        thread_count: 0,
+                        ..ComponentSnapshot::default()
                     });
                     if !entity
                         .badges
@@ -1297,12 +1157,9 @@ impl AdapterManager {
                         title: format!("{} · {}", provider, tab.title),
                         detail: session_detail,
                         adapter_context: Some(AdapterContextSnapshot {
-                            kind: AdapterContextKind::Chau7Session,
                             status: Some(session_status),
-                            url: None,
                             workspace_path: (!tab.cwd.is_empty()).then(|| tab.cwd.clone()),
                             repo_root: tab.repo_root.clone(),
-                            image_name: None,
                             session_id: tab.ai_session_id.clone(),
                             app_version: snapshot
                                 .runtime_info
@@ -1320,32 +1177,9 @@ impl AdapterManager {
                                 .runtime_info
                                 .as_ref()
                                 .and_then(|info| info.build_channel.clone()),
-                            network_receive_bps: 0,
-                            network_send_bps: 0,
-                            disk_read_bps: 0,
-                            disk_write_bps: 0,
-                            memory_limit_bytes: 0,
-                            js_heap_total_bytes: 0,
-                            dom_nodes: 0,
-                            documents: 0,
-                            frames: 0,
-                            process_count: None,
-                            connection_count: None,
-                            ports: Vec::new(),
+                            ..empty_adapter_context(AdapterContextKind::Chau7Session)
                         }),
-                        provenance: None,
-                        process_id: None,
-                        start_time_millis: 0,
-                        executable_path: None,
-                        command_line: None,
-                        parent_summary: None,
-                        launched_by: None,
-                        cpu_percent: 0.0,
-                        memory_bytes: 0,
-                        memory_physical_footprint_bytes: 0,
-                        cwd: None,
-                        user: None,
-                        thread_count: 0,
+                        ..ComponentSnapshot::default()
                     });
 
                     if tab.is_ai_agent() {
@@ -2921,6 +2755,38 @@ fn chau7_build_label(runtime_info: Option<&crate::chau7::Chau7RuntimeInfo>) -> O
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+fn empty_adapter_context(kind: AdapterContextKind) -> AdapterContextSnapshot {
+    AdapterContextSnapshot {
+        kind,
+        ..Default::default()
+    }
+}
+
+fn chau7_runtime_metadata(
+    session_state: Option<&crate::chau7::Chau7RuntimeSessionStatus>,
+) -> aetower_model::Chau7SessionSummary {
+    aetower_model::Chau7SessionSummary {
+        turn_count: session_state
+            .map(|item| item.turn_count)
+            .unwrap_or_default(),
+        child_session_count: session_state
+            .map(|item| item.child_session_count)
+            .unwrap_or_default(),
+        pending_approval_description: session_state
+            .and_then(|item| item.pending_approval.as_ref())
+            .map(|approval| approval.description.clone())
+            .filter(|value| !value.is_empty()),
+        last_exit_reason: session_state
+            .and_then(|item| item.last_exit_reason.clone())
+            .filter(|value| !value.is_empty()),
+        active_run_duration_millis: session_state
+            .and_then(|item| item.active_run.as_ref())
+            .map(|run| run.duration_so_far_ms)
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
 fn chau7_session_status(
     tab: &crate::chau7::Chau7Tab,
     tab_status: Option<&crate::chau7::Chau7TabStatus>,
@@ -3902,29 +3768,8 @@ fn enrich_vscode_entity(entity: &mut EntitySnapshot) {
             title: "Workspace".to_owned(),
             detail: workspace.to_owned(),
             adapter_context: Some(AdapterContextSnapshot {
-                kind: AdapterContextKind::VsCodeWorkspace,
-                status: None,
-                url: None,
                 workspace_path: Some(workspace.to_owned()),
-                repo_root: None,
-                image_name: None,
-                session_id: None,
-                app_version: None,
-                build_sha: None,
-                build_timestamp: None,
-                build_channel: None,
-                network_receive_bps: 0,
-                network_send_bps: 0,
-                disk_read_bps: 0,
-                disk_write_bps: 0,
-                memory_limit_bytes: 0,
-                js_heap_total_bytes: 0,
-                dom_nodes: 0,
-                documents: 0,
-                frames: 0,
-                process_count: None,
-                connection_count: None,
-                ports: Vec::new(),
+                ..empty_adapter_context(AdapterContextKind::VsCodeWorkspace)
             }),
             provenance: Some(ProvenanceSnapshot {
                 kind: ProvenanceKind::ParentProcess,
@@ -3932,18 +3777,7 @@ fn enrich_vscode_entity(entity: &mut EntitySnapshot) {
                 rule: "workspace path heuristic".to_owned(),
                 confidence: AttributionConfidence::Low,
             }),
-            process_id: None,
-            start_time_millis: 0,
-            executable_path: None,
-            command_line: None,
-            parent_summary: None,
-            launched_by: None,
-            cpu_percent: 0.0,
-            memory_bytes: 0,
-            memory_physical_footprint_bytes: 0,
-            cwd: None,
-            user: None,
-            thread_count: 0,
+            ..ComponentSnapshot::default()
         });
     }
 
@@ -3953,43 +3787,12 @@ fn enrich_vscode_entity(entity: &mut EntitySnapshot) {
             title: "Extension Host".to_owned(),
             detail: format!("{} extension host process(es)", summary.extension_hosts),
             adapter_context: Some(AdapterContextSnapshot {
-                kind: AdapterContextKind::VsCodeRuntime,
                 status: Some("extension-host".to_owned()),
-                url: None,
                 workspace_path: summary.workspace.clone(),
-                repo_root: None,
-                image_name: None,
-                session_id: None,
-                app_version: None,
-                build_sha: None,
-                build_timestamp: None,
-                build_channel: None,
-                network_receive_bps: 0,
-                network_send_bps: 0,
-                disk_read_bps: 0,
-                disk_write_bps: 0,
-                memory_limit_bytes: 0,
-                js_heap_total_bytes: 0,
-                dom_nodes: 0,
-                documents: 0,
-                frames: 0,
                 process_count: Some(summary.extension_hosts.min(u32::MAX as usize) as u32),
-                connection_count: None,
-                ports: Vec::new(),
+                ..empty_adapter_context(AdapterContextKind::VsCodeRuntime)
             }),
-            provenance: None,
-            process_id: None,
-            start_time_millis: 0,
-            executable_path: None,
-            command_line: None,
-            parent_summary: None,
-            launched_by: None,
-            cpu_percent: 0.0,
-            memory_bytes: 0,
-            memory_physical_footprint_bytes: 0,
-            cwd: None,
-            user: None,
-            thread_count: 0,
+            ..ComponentSnapshot::default()
         });
         push_unique_badge(entity, "vscode-extension-host");
     }
@@ -4010,46 +3813,15 @@ fn enrich_vscode_entity(entity: &mut EntitySnapshot) {
             title: "Editor runtime".to_owned(),
             detail: parts.join(" · "),
             adapter_context: Some(AdapterContextSnapshot {
-                kind: AdapterContextKind::VsCodeRuntime,
                 status: Some("editor-runtime".to_owned()),
-                url: None,
                 workspace_path: summary.workspace.clone(),
-                repo_root: None,
-                image_name: None,
-                session_id: None,
-                app_version: None,
-                build_sha: None,
-                build_timestamp: None,
-                build_channel: None,
-                network_receive_bps: 0,
-                network_send_bps: 0,
-                disk_read_bps: 0,
-                disk_write_bps: 0,
-                memory_limit_bytes: 0,
-                js_heap_total_bytes: 0,
-                dom_nodes: 0,
-                documents: 0,
-                frames: 0,
                 process_count: Some(
                     (summary.watchers + summary.pty_hosts + summary.shared_processes)
                         .min(u32::MAX as usize) as u32,
                 ),
-                connection_count: None,
-                ports: Vec::new(),
+                ..empty_adapter_context(AdapterContextKind::VsCodeRuntime)
             }),
-            provenance: None,
-            process_id: None,
-            start_time_millis: 0,
-            executable_path: None,
-            command_line: None,
-            parent_summary: None,
-            launched_by: None,
-            cpu_percent: 0.0,
-            memory_bytes: 0,
-            memory_physical_footprint_bytes: 0,
-            cwd: None,
-            user: None,
-            thread_count: 0,
+            ..ComponentSnapshot::default()
         });
     }
 
@@ -5057,6 +4829,41 @@ mod tests {
         );
         assert!(!entity.attribution_notes.is_empty());
         assert!(!entity.recommendations.is_empty());
+    }
+
+    #[test]
+    fn detached_chau7_sessions_keep_runtime_metadata_without_tab_defaults() {
+        let mut snapshot = crate::chau7::Chau7Snapshot::default();
+        snapshot.sessions.push(crate::chau7::Chau7Session {
+            session_id: "detached-test".to_owned(),
+            provider: "test".to_owned(),
+            repo_path: String::new(),
+            run_count: 2,
+            last_active: String::new(),
+        });
+        snapshot.runtime_sessions.insert(
+            "detached-test".to_owned(),
+            crate::chau7::Chau7RuntimeSessionStatus {
+                turn_count: 7,
+                child_session_count: 2,
+                pending_approval: Some(Default::default()),
+                last_exit_reason: Some(String::new()),
+                active_run: Some(crate::chau7::Chau7ActiveRun {
+                    duration_so_far_ms: 10,
+                }),
+                ..Default::default()
+            },
+        );
+        let manager = AdapterManager::default();
+        manager.state.lock().cached_chau7_snapshot = Some(snapshot);
+        let summaries = manager.chau7_session_summaries(&[]);
+        assert_eq!(summaries.len(), 1);
+        let item = &summaries[0];
+        assert_eq!(item.status, "detached");
+        assert!(item.tab_id.is_none());
+        assert_eq!((item.turn_count, item.child_session_count), (7, 2));
+        assert_eq!(item.active_run_duration_millis, 10);
+        assert!(item.pending_approval_description.is_none() && item.last_exit_reason.is_none());
     }
 
     #[test]

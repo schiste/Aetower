@@ -11,8 +11,8 @@ use std::{
 };
 
 use aetower_diagnostics::{
-    DiagnosticsEvent, DiagnosticsLevel, DiagnosticsOverview, DiagnosticsQuery, DiagnosticsStore,
-    DiagnosticsSubsystem,
+    DiagnosticsEvent, DiagnosticsEventBuilder, DiagnosticsLevel, DiagnosticsOverview,
+    DiagnosticsQuery, DiagnosticsStore, DiagnosticsSubsystem,
 };
 use aetower_model::{
     AiRepoSummary, CapabilityKind, CapabilitySnapshot, CapabilityState, Chau7SessionSummary,
@@ -28,7 +28,7 @@ use time::{OffsetDateTime, macros::format_description};
 
 use crate::{
     adapters::AdapterManager,
-    collector::{Collector, CollectorConfig},
+    collector::{Collector, CollectorConfig, CollectorTimings},
     history::History,
     run_entity_pipeline,
 };
@@ -1218,55 +1218,13 @@ impl Engine {
                     oldest_mcp_helper_age_millis,
                     &mut mcp_helper_lifecycle,
                 );
-                diagnostics.emit(
-                    DiagnosticsEvent::builder(
-                        DiagnosticsLevel::Info,
-                        DiagnosticsSubsystem::Engine,
-                        "snapshot-published",
-                        "Published a new system snapshot.",
-                    )
-                    .timestamp_millis(captured_at_millis)
-                    .sequence(sequence)
-                    .field("entity_count", entity_count)
-                    .field("process_count", raw.processes.len())
-                    .field("collect_millis", format!("{collect_millis:.3}"))
-                    .field(
-                        "collect_host_refresh_millis",
-                        format!("{:.3}", raw.timings.host_refresh_millis),
-                    )
-                    .field(
-                        "collect_process_refresh_millis",
-                        format!("{:.3}", raw.timings.process_refresh_millis),
-                    )
-                    .field(
-                        "collect_process_sampling_millis",
-                        format!("{:.3}", raw.timings.process_sampling_millis),
-                    )
-                    .field(
-                        "collect_storage_refresh_millis",
-                        format!("{:.3}", raw.timings.storage_refresh_millis),
-                    )
-                    .field(
-                        "collect_environment_refresh_millis",
-                        format!("{:.3}", raw.timings.environment_refresh_millis),
-                    )
-                    .field(
-                        "collect_post_process_millis",
-                        format!("{:.3}", raw.timings.post_process_millis),
-                    )
-                    .field("collect_discovery_scan", raw.timings.discovery_scan)
-                    .field("collect_sampled_rusage", raw.timings.sampled_rusage)
-                    .field(
-                        "collect_deferred_expensive_sampling",
-                        raw.timings.deferred_expensive_sampling,
-                    )
-                    .field(
-                        "collect_process_refresh_pid_count",
-                        raw.timings.process_refresh_pid_count,
-                    )
-                    .field(
-                        "collect_process_refresh_refreshed_memory",
-                        raw.timings.process_refresh_refreshed_memory,
+                let with_snapshot_fields = |event: DiagnosticsEventBuilder| {
+                    collector_diagnostics(
+                        event
+                            .field("entity_count", entity_count)
+                            .field("process_count", raw.processes.len()),
+                        collect_millis,
+                        &raw.timings,
                     )
                     .field(
                         "identity_millis",
@@ -1291,6 +1249,18 @@ impl Engine {
                         format!("{history_update_millis:.3}"),
                     )
                     .field("persist_millis", format!("{persist_millis:.3}"))
+                };
+                diagnostics.emit(
+                    with_snapshot_fields(
+                        DiagnosticsEvent::builder(
+                            DiagnosticsLevel::Info,
+                            DiagnosticsSubsystem::Engine,
+                            "snapshot-published",
+                            "Published a new system snapshot.",
+                        )
+                        .timestamp_millis(captured_at_millis)
+                        .sequence(sequence),
+                    )
                     .build(),
                 );
                 let tick_millis = tick_started.elapsed().as_millis();
@@ -1305,77 +1275,36 @@ impl Engine {
                 if should_emit_heartbeat {
                     let top_entity = latest_snapshot.entities.first();
                     diagnostics.emit(
-                        DiagnosticsEvent::builder(
-                            DiagnosticsLevel::Info,
-                            DiagnosticsSubsystem::Engine,
-                            "runtime-heartbeat",
-                            "Recorded a low-frequency runtime heartbeat.",
-                        )
-                        .timestamp_millis(captured_at_millis)
-                        .sequence(sequence)
-                        .field("entity_count", entity_count)
-                        .field("process_count", raw.processes.len())
-                        .field(
-                            "top_entity",
-                            top_entity
-                                .map(|entity| entity.display_name.as_str())
-                                .unwrap_or("none"),
-                        )
-                        .field(
-                            "top_friction",
-                            format!(
-                                "{:.1}",
+                        collector_diagnostics(
+                            DiagnosticsEvent::builder(
+                                DiagnosticsLevel::Info,
+                                DiagnosticsSubsystem::Engine,
+                                "runtime-heartbeat",
+                                "Recorded a low-frequency runtime heartbeat.",
+                            )
+                            .timestamp_millis(captured_at_millis)
+                            .sequence(sequence)
+                            .field("entity_count", entity_count)
+                            .field("process_count", raw.processes.len())
+                            .field(
+                                "top_entity",
                                 top_entity
-                                    .map(|entity| entity.friction.total_score)
-                                    .unwrap_or(0.0)
-                            ),
-                        )
-                        .field("target_tick_millis", target_tick.as_millis())
-                        .field("tick_millis", tick_millis)
-                        .field("collect_millis", format!("{collect_millis:.3}"))
-                        .field(
-                            "collect_host_refresh_millis",
-                            format!("{:.3}", raw.timings.host_refresh_millis),
-                        )
-                        .field(
-                            "collect_process_refresh_millis",
-                            format!("{:.3}", raw.timings.process_refresh_millis),
-                        )
-                        .field(
-                            "collect_process_sampling_millis",
-                            format!("{:.3}", raw.timings.process_sampling_millis),
-                        )
-                        .field(
-                            "collect_storage_refresh_millis",
-                            format!("{:.3}", raw.timings.storage_refresh_millis),
-                        )
-                        .field(
-                            "collect_environment_refresh_millis",
-                            format!("{:.3}", raw.timings.environment_refresh_millis),
-                        )
-                        .field(
-                            "collect_post_process_millis",
-                            format!("{:.3}", raw.timings.post_process_millis),
-                        )
-                        .field("collect_discovery_scan", raw.timings.discovery_scan)
-                        .field("collect_sampled_rusage", raw.timings.sampled_rusage)
-                        .field(
-                            "collect_deferred_expensive_sampling",
-                            raw.timings.deferred_expensive_sampling,
-                        )
-                        // The two fields below decompose collect_process_refresh_millis
-                        // into its real drivers. PID count × per-PID cost dominates
-                        // the wall time; `refreshed_memory` tells us whether the
-                        // extra `task_info` syscall was on the path. With these,
-                        // a slow tick is classifiable instead of being a single
-                        // opaque number.
-                        .field(
-                            "collect_process_refresh_pid_count",
-                            raw.timings.process_refresh_pid_count,
-                        )
-                        .field(
-                            "collect_process_refresh_refreshed_memory",
-                            raw.timings.process_refresh_refreshed_memory,
+                                    .map(|entity| entity.display_name.as_str())
+                                    .unwrap_or("none"),
+                            )
+                            .field(
+                                "top_friction",
+                                format!(
+                                    "{:.1}",
+                                    top_entity
+                                        .map(|entity| entity.friction.total_score)
+                                        .unwrap_or(0.0)
+                                ),
+                            )
+                            .field("target_tick_millis", target_tick.as_millis())
+                            .field("tick_millis", tick_millis),
+                            collect_millis,
+                            &raw.timings,
                         )
                         .field("history_queue_depth", history_queue_depth)
                         .field(
@@ -1432,87 +1361,25 @@ impl Engine {
                     DiagnosticsLevel::Debug
                 };
                 diagnostics.emit(
-                    DiagnosticsEvent::builder(
-                        level,
-                        DiagnosticsSubsystem::Engine,
-                        if is_over_budget {
-                            "tick-over-budget"
-                        } else {
-                            "tick-completed"
-                        },
-                        if is_over_budget {
-                            "Engine tick exceeded the fast-path budget."
-                        } else {
-                            "Engine tick completed."
-                        },
+                    with_snapshot_fields(
+                        DiagnosticsEvent::builder(
+                            level,
+                            DiagnosticsSubsystem::Engine,
+                            if is_over_budget {
+                                "tick-over-budget"
+                            } else {
+                                "tick-completed"
+                            },
+                            if is_over_budget {
+                                "Engine tick exceeded the fast-path budget."
+                            } else {
+                                "Engine tick completed."
+                            },
+                        )
+                        .timestamp_millis(captured_at_millis)
+                        .sequence(sequence)
+                        .field("tick_millis", tick_millis),
                     )
-                    .timestamp_millis(captured_at_millis)
-                    .sequence(sequence)
-                    .field("tick_millis", tick_millis)
-                    .field("entity_count", entity_count)
-                    .field("process_count", raw.processes.len())
-                    .field("collect_millis", format!("{collect_millis:.3}"))
-                    .field(
-                        "collect_host_refresh_millis",
-                        format!("{:.3}", raw.timings.host_refresh_millis),
-                    )
-                    .field(
-                        "collect_process_refresh_millis",
-                        format!("{:.3}", raw.timings.process_refresh_millis),
-                    )
-                    .field(
-                        "collect_process_sampling_millis",
-                        format!("{:.3}", raw.timings.process_sampling_millis),
-                    )
-                    .field(
-                        "collect_storage_refresh_millis",
-                        format!("{:.3}", raw.timings.storage_refresh_millis),
-                    )
-                    .field(
-                        "collect_environment_refresh_millis",
-                        format!("{:.3}", raw.timings.environment_refresh_millis),
-                    )
-                    .field(
-                        "collect_post_process_millis",
-                        format!("{:.3}", raw.timings.post_process_millis),
-                    )
-                    .field("collect_discovery_scan", raw.timings.discovery_scan)
-                    .field("collect_sampled_rusage", raw.timings.sampled_rusage)
-                    .field(
-                        "collect_deferred_expensive_sampling",
-                        raw.timings.deferred_expensive_sampling,
-                    )
-                    .field(
-                        "collect_process_refresh_pid_count",
-                        raw.timings.process_refresh_pid_count,
-                    )
-                    .field(
-                        "collect_process_refresh_refreshed_memory",
-                        raw.timings.process_refresh_refreshed_memory,
-                    )
-                    .field(
-                        "identity_millis",
-                        format!("{:.3}", pipeline_timings.identity_millis),
-                    )
-                    .field(
-                        "attribution_millis",
-                        format!("{:.3}", pipeline_timings.attribution_millis),
-                    )
-                    .field(
-                        "friction_millis",
-                        format!("{:.3}", pipeline_timings.friction_millis),
-                    )
-                    .field("enrich_millis", format!("{enrich_millis:.3}"))
-                    .field("history_millis", format!("{history_millis:.3}"))
-                    .field(
-                        "state_lock_wait_millis",
-                        format!("{state_lock_wait_millis:.3}"),
-                    )
-                    .field(
-                        "history_update_millis",
-                        format!("{history_update_millis:.3}"),
-                    )
-                    .field("persist_millis", format!("{persist_millis:.3}"))
                     .build(),
                 );
                 let elapsed = tick_started.elapsed();
@@ -2568,6 +2435,59 @@ fn sleep_with_stop(running: &AtomicBool, duration: Duration) {
     }
 }
 
+fn collector_diagnostics(
+    event: DiagnosticsEventBuilder,
+    collect_millis: f64,
+    timings: &CollectorTimings,
+) -> DiagnosticsEventBuilder {
+    event
+        .field("collect_millis", format!("{collect_millis:.3}"))
+        .field(
+            "collect_host_refresh_millis",
+            format!("{:.3}", timings.host_refresh_millis),
+        )
+        .field(
+            "collect_process_refresh_millis",
+            format!("{:.3}", timings.process_refresh_millis),
+        )
+        .field(
+            "collect_process_sampling_millis",
+            format!("{:.3}", timings.process_sampling_millis),
+        )
+        .field(
+            "collect_storage_refresh_millis",
+            format!("{:.3}", timings.storage_refresh_millis),
+        )
+        .field(
+            "collect_environment_refresh_millis",
+            format!("{:.3}", timings.environment_refresh_millis),
+        )
+        .field(
+            "collect_post_process_millis",
+            format!("{:.3}", timings.post_process_millis),
+        )
+        .field("collect_discovery_scan", timings.discovery_scan)
+        .field("collect_sampled_rusage", timings.sampled_rusage)
+        .field(
+            "collect_deferred_expensive_sampling",
+            timings.deferred_expensive_sampling,
+        )
+        // The two fields below decompose collect_process_refresh_millis
+        // into its real drivers. PID count × per-PID cost dominates
+        // the wall time; `refreshed_memory` tells us whether the
+        // extra `task_info` syscall was on the path. With these,
+        // a slow tick is classifiable instead of being a single
+        // opaque number.
+        .field(
+            "collect_process_refresh_pid_count",
+            timings.process_refresh_pid_count,
+        )
+        .field(
+            "collect_process_refresh_refreshed_memory",
+            timings.process_refresh_refreshed_memory,
+        )
+}
+
 fn should_emit_runtime_heartbeat(last_heartbeat_millis: u64, captured_at_millis: u64) -> bool {
     last_heartbeat_millis == 0
         || captured_at_millis.saturating_sub(last_heartbeat_millis)
@@ -3576,6 +3496,48 @@ mod tests {
             diagnostic_field_value(latest, "transition_millis")
                 .and_then(|value| value.parse::<u64>().ok())
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn collector_diagnostics_preserve_precision_and_field_order() {
+        let timings = CollectorTimings {
+            host_refresh_millis: 2.5,
+            process_refresh_pid_count: 42,
+            process_refresh_refreshed_memory: true,
+            ..Default::default()
+        };
+        let event = collector_diagnostics(
+            DiagnosticsEvent::builder(
+                DiagnosticsLevel::Info,
+                DiagnosticsSubsystem::Engine,
+                "test",
+                "collector",
+            )
+            .field("tick_millis", 3),
+            3.1254,
+            &timings,
+        )
+        .build();
+        let fields = event
+            .fields
+            .iter()
+            .map(|field| (field.key.as_str(), field.value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &fields[..3],
+            &[
+                ("tick_millis", "3"),
+                ("collect_millis", "3.125"),
+                ("collect_host_refresh_millis", "2.500")
+            ]
+        );
+        assert_eq!(
+            &fields[11..],
+            &[
+                ("collect_process_refresh_pid_count", "42"),
+                ("collect_process_refresh_refreshed_memory", "true")
+            ]
         );
     }
 
