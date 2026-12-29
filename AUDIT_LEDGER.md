@@ -1289,3 +1289,16 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 
 - The swap fixture redirected a link in 0.169 s. All three alias probes reproduced unsafe staging in 0.383 s. Postinstall now changes into the physical directory, verifies it and links relative to the pinned directory. The existing destination is still protected by create-only linking. Both lexical and resolved paths are normalized before the staging overlap check.
 - All 31 focused packaging, notice and reuse tests passed. ShellCheck and working-tree checks passed. Reviewed for unintended path expansion, symlink traversal after the directory change, error propagation and compatibility with the best-effort CLI install. No real installer, release directory or deployment was used.
+
+## Integrated review · Package validation
+
+### A · Partial inputs and uncertain artifacts
+
+- `scripts/generate-third-party-notices.sh:63,75–152` embeds a package count in a heredoc and pipes queries into sort. A failed query can still publish partial output. High confidence. Capture and check every producer before publishing the temporary notice.
+- `scripts/quality-package-smoke.sh:15–80,131` omits custom icon bytes, Git tag and history depth, and loses earlier failures in pipelines. The same HEAD can yield different version and build metadata. Check all hash producers, bypass cache when a release file can inject further inputs or hashing is incomplete and test a change in place. Preserve signing and notarization opt-ins.
+
+### B–D · Check each package input
+
+- Five negative controls failed as expected in 0.745 s. A query that wrote one line and failed still replaced the last notice. Custom icon changes, a new tag, dynamic release settings and missing tracked input all permitted cache reuse or storage before the fix.
+- Query and sort separately before moving the notice. Include the commit count, tag and external icon digest, bypass reuse for executable release settings and non-root invocations, and rebuild without caching if file enumeration or hashing fails. Checked for unintended changes to release defaults and failure statuses.
+- All 37 targeted cases, ShellCheck and working-tree checks passed. Offline regeneration matched the prior notice byte for byte (462,611 bytes, 226 registry packages, one Swift package and no unknown Rust licenses). No signing, network publishing or installer execution.
