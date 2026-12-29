@@ -575,10 +575,7 @@ public final class SettingsStore {
             ?? Self.defaultCloudflareOAuthScopes
         self.cloudflareOAuthRedirectURI = defaults.string(forKey: Self.cloudflareOAuthRedirectURIKey)
             ?? Self.defaultCloudflareOAuthRedirectURI
-        let persistedTier = defaults.string(forKey: Self.exportPrivacyTierKey)
-        let legacySensitive = defaults.object(forKey: Self.includeSensitiveExportsKey) as? Bool ?? false
-        self.exportPrivacyTier = ExportPrivacyTier(rawValue: persistedTier ?? "")
-            ?? (legacySensitive ? .full : .redacted)
+        self.exportPrivacyTier = Self.persistedExportPrivacyTier(defaults: defaults)
         self.autoRegisterLocalMcpClientsEnabled = defaults.object(
             forKey: Self.autoRegisterLocalMcpClientsEnabledKey
         ) as? Bool ?? false
@@ -686,7 +683,8 @@ public final class SettingsStore {
     public static func persistedExportPrivacyTier(
         defaults: UserDefaults = .standard
     ) -> ExportPrivacyTier {
-        if let raw = defaults.string(forKey: exportPrivacyTierKey) {
+        if let stored = defaults.object(forKey: exportPrivacyTierKey) {
+            guard let raw = stored as? String else { return .redacted }
             return ExportPrivacyTier(rawValue: raw) ?? .redacted
         }
         let legacySensitive = defaults.object(forKey: includeSensitiveExportsKey) as? Bool ?? false
