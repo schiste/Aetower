@@ -979,13 +979,15 @@ mod platform {
 
     use core_foundation_sys::{
         array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef},
-        base::{CFRelease, CFTypeRef, kCFAllocatorDefault},
+        base::{CFGetTypeID, CFRelease, CFTypeRef, kCFAllocatorDefault},
         dictionary::{CFDictionaryGetValueIfPresent, CFDictionaryRef, CFMutableDictionaryRef},
         number::{
-            CFBooleanGetValue, CFBooleanRef, CFNumberGetValue, CFNumberRef, kCFNumberSInt32Type,
+            CFBooleanGetTypeID, CFBooleanGetValue, CFNumberGetTypeID, CFNumberGetValue,
+            kCFNumberSInt32Type,
         },
         string::{
-            CFStringCreateWithCString, CFStringGetCString, CFStringRef, kCFStringEncodingUTF8,
+            CFStringCreateWithCString, CFStringGetCString, CFStringGetTypeID, CFStringRef,
+            kCFStringEncodingUTF8,
         },
     };
 
@@ -1020,7 +1022,7 @@ mod platform {
         fn IOPSGetProvidingPowerSourceType(snapshot: CFTypeRef) -> CFStringRef;
         fn mach_host_self() -> MachPort;
         fn mach_port_deallocate(task: MachPort, name: MachPort) -> KernReturn;
-        fn host_page_size(host: u32, page_size: *mut u32) -> i32;
+        fn host_page_size(host: MachPort, page_size: *mut usize) -> KernReturn;
         fn host_statistics64(
             host: u32,
             flavor: i32,
@@ -1115,6 +1117,8 @@ mod platform {
 
     fn sysctl_string(name: &str) -> Option<String> {
         let name = std::ffi::CString::new(name).ok()?;
+        // SAFETY: Both read-only calls borrow the live NUL-terminated name.
+        // The size query supplies the byte capacity of the second call's unique buffer.
         unsafe {
             let mut size = 0usize;
             if sysctlbyname(
@@ -1139,6 +1143,7 @@ mod platform {
             {
                 return None;
             }
+            buffer.truncate(size);
             let end = buffer
                 .iter()
                 .position(|byte| *byte == 0)
@@ -1157,6 +1162,8 @@ mod platform {
 
     fn sysctl_timeval_millis(name: &str) -> Option<u64> {
         let name = std::ffi::CString::new(name).ok()?;
+        // SAFETY: kern.boottime writes Darwin's repr(C) timeval into our
+        // exclusive, size-limited output. The name lives through the call.
         unsafe {
             let mut value = Timeval {
                 tv_sec: 0,
@@ -1170,6 +1177,7 @@ mod platform {
                 ptr::null_mut(),
                 0,
             ) != 0
+                || size != mem::size_of::<Timeval>()
             {
                 return None;
             }
@@ -1220,6 +1228,8 @@ mod platform {
     /// Monitor's "Energy Impact" column draws from.
     pub fn process_counters(pid: u32) -> Option<ProcessRusageCounters> {
         let mut info = RUsageInfoV4::default();
+        // SAFETY: This flavor writes one rusage_info_v4 with no size parameter.
+        // The complete, aligned C layout is owned exclusively by this call.
         let result = unsafe {
             proc_pid_rusage(
                 pid as i32,
@@ -1267,6 +1277,8 @@ mod platform {
     /// Live thread count via `proc_pidinfo(PROC_PIDTASKINFO)`. `None` when the
     /// process is gone or not inspectable.
     pub fn process_thread_count(pid: u32) -> Option<u32> {
+        // SAFETY: The task-info flavor gets an exclusive proc_taskinfo of
+        // exactly the supplied byte size. Reject partial replies before use.
         unsafe {
             let mut info = ProcTaskInfo::default();
             let size = mem::size_of::<ProcTaskInfo>() as i32;
@@ -1277,7 +1289,7 @@ mod platform {
                 &mut info as *mut _ as *mut c_void,
                 size,
             );
-            if result <= 0 || info.pti_threadnum < 0 {
+            if result != size || info.pti_threadnum < 0 {
                 return None;
             }
             Some(info.pti_threadnum as u32)
@@ -1287,7 +1299,7 @@ mod platform {
     const PROC_PIDVNODEPATHINFO: i32 = 9;
     const MAXPATHLEN: usize = 1024;
 
-    #[repr(C)]
+    #[repr(C, align(8))]
     struct VnodeInfoPath {
         _vip_vi: [u8; 152],
         vip_path: [u8; MAXPATHLEN],
@@ -1300,6 +1312,9 @@ mod platform {
     }
 
     pub fn process_cwd(pid: u32) -> Option<String> {
+        // SAFETY: Both vnode_info_path records contain only byte arrays,
+        // so zero is valid. proc_pidinfo gets their full aligned allocation
+        // and byte count. We read only the bounded current-directory field.
         unsafe {
             let mut info: ProcVnodePathInfo = mem::zeroed();
             let size = mem::size_of::<ProcVnodePathInfo>() as i32;
@@ -1310,10 +1325,10 @@ mod platform {
                 &mut info as *mut _ as *mut c_void,
                 size,
             );
-            if result <= 0 {
+            if result != size {
                 return None;
             }
-            let cstr = CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr() as *const c_char);
+            let cstr = CStr::from_bytes_until_nul(&info.pvi_cdir.vip_path).ok()?;
             let path = cstr.to_str().ok()?.to_owned();
             if path.is_empty() { None } else { Some(path) }
         }
@@ -1324,6 +1339,8 @@ mod platform {
 
     impl HostPort {
         fn acquire() -> Option<Self> {
+            // SAFETY: mach_host_self takes no arguments. A nonzero returned
+            // send right is transferred directly to this non-Clone guard.
             match unsafe { mach_host_self() } {
                 0 => None,
                 port => Some(Self(port)),
@@ -1333,6 +1350,8 @@ mod platform {
 
     impl Drop for HostPort {
         fn drop(&mut self) {
+            // SAFETY: Release the one host send right acquired in this task.
+            // The task port is borrowed from libSystem and remains live.
             unsafe {
                 mach_port_deallocate(mach_task_self_, self.0);
             }
@@ -1344,9 +1363,12 @@ mod platform {
     /// instants when deriving traffic rates in the collector.
     pub fn memory_counters() -> Option<HostVmCounters> {
         let host = HostPort::acquire()?;
+        // SAFETY: The guard keeps the host right live. Darwin's vm_size_t is
+        // pointer-sized. HOST_VM_INFO64 takes the aligned statistics buffer's
+        // capacity in integer_t words, not bytes. Both outputs are exclusive.
         unsafe {
-            let mut page_size = 0u32;
-            if host_page_size(host.0, &mut page_size as *mut u32) != KERN_SUCCESS {
+            let mut page_size = 0usize;
+            if host_page_size(host.0, &mut page_size) != KERN_SUCCESS {
                 return None;
             }
 
@@ -1414,6 +1436,8 @@ mod platform {
 
     impl Drop for ProcessorInfo {
         fn drop(&mut self) {
+            // SAFETY: host_processor_info transfers a single VM region to
+            // this task. Its u32 count is in i32 words and fits usize on macOS.
             unsafe {
                 vm_deallocate(
                     mach_task_self_,
@@ -1429,40 +1453,41 @@ mod platform {
         let Some(host) = HostPort::acquire() else {
             return Vec::new();
         };
-        unsafe {
-            let mut core_count: u32 = 0;
-            let mut info: *mut i32 = ptr::null_mut();
-            let mut info_count: u32 = 0;
-            let result = host_processor_info(
+        let mut core_count: u32 = 0;
+        let mut info: *mut i32 = ptr::null_mut();
+        let mut info_count: u32 = 0;
+        // SAFETY: The host guard outlives the synchronous call. The three
+        // disjoint out-pointers receive the core count, region and word count.
+        let result = unsafe {
+            host_processor_info(
                 host.0,
                 PROCESSOR_CPU_LOAD_INFO,
                 &mut core_count,
                 &mut info,
                 &mut info_count,
-            );
-            if result != KERN_SUCCESS || info.is_null() {
-                return Vec::new();
-            }
-            let info = ProcessorInfo {
-                data: info,
-                count: info_count as usize,
-            };
-            let values = std::slice::from_raw_parts(info.data, info.count);
-            let mut cores = Vec::with_capacity(core_count as usize);
-            for core in 0..core_count as usize {
-                let base = core * CPU_STATE_MAX;
-                if base + CPU_STATE_NICE >= values.len() {
-                    break;
-                }
-                cores.push(CoreTicks {
-                    user: values[base + CPU_STATE_USER] as u32 as u64,
-                    system: values[base + CPU_STATE_SYSTEM] as u32 as u64,
-                    idle: values[base + CPU_STATE_IDLE] as u32 as u64,
-                    nice: values[base + CPU_STATE_NICE] as u32 as u64,
-                });
-            }
-            cores
+            )
+        };
+        if result != KERN_SUCCESS || info.is_null() {
+            return Vec::new();
         }
+        let info = ProcessorInfo {
+            data: info,
+            count: info_count as usize,
+        };
+        // SAFETY: A successful Mach call returns an aligned, initialized
+        // array of info_count integer_t words. Its byte size fits isize on
+        // 64-bit macOS and the guard owns it until the copied ticks are built.
+        let values = unsafe { std::slice::from_raw_parts(info.data, info.count) };
+        values
+            .chunks_exact(CPU_STATE_MAX)
+            .take(core_count as usize)
+            .map(|core| CoreTicks {
+                user: core[CPU_STATE_USER] as u32 as u64,
+                system: core[CPU_STATE_SYSTEM] as u32 as u64,
+                idle: core[CPU_STATE_IDLE] as u32 as u64,
+                nice: core[CPU_STATE_NICE] as u32 as u64,
+            })
+            .collect()
     }
 
     /// `(performance, efficiency)` logical-core counts via sysctl. `(0, 0)` on
@@ -1478,6 +1503,8 @@ mod platform {
         let cname = std::ffi::CString::new(name).ok()?;
         let mut value: u32 = 0;
         let mut size = mem::size_of::<u32>();
+        // SAFETY: The name is NUL-terminated and the read-only request gives
+        // the kernel exclusive access to one u32 and its exact byte capacity.
         let result = unsafe {
             sysctlbyname(
                 cname.as_ptr(),
@@ -1487,7 +1514,7 @@ mod platform {
                 0,
             )
         };
-        (result == 0).then_some(value)
+        (result == 0 && size == mem::size_of::<u32>()).then_some(value)
     }
 
     /// macOS `rusage_info_v4` — a strict superset of v2 that adds QoS
@@ -1547,6 +1574,9 @@ mod platform {
         ri_runnable_time: u64,
     }
 
+    // proc_pid_rusage has no caller-supplied length: guard this ABI at build time.
+    const _: () = assert!(mem::size_of::<RUsageInfoV4>() == 296);
+
     #[repr(C)]
     #[derive(Default)]
     struct VmStatistics64 {
@@ -1577,7 +1607,7 @@ mod platform {
     }
 
     fn thermal_state() -> ThermalState {
-        match unsafe { ns_process_info_thermal_state() } {
+        match ns_process_info_thermal_state() {
             1 => ThermalState::Fair,
             2 => ThermalState::Serious,
             3 => ThermalState::Critical,
@@ -1586,7 +1616,18 @@ mod platform {
     }
 
     fn low_power_mode_enabled() -> bool {
-        unsafe { ns_process_info_low_power_mode_enabled() }
+        ns_process_info_low_power_mode_enabled()
+    }
+
+    /// One non-null reference returned under Core Foundation's Create/Copy rule.
+    struct OwnedCf<T>(*const T);
+
+    impl<T> Drop for OwnedCf<T> {
+        fn drop(&mut self) {
+            // SAFETY: Each owner wraps one retained Create/Copy result. Get
+            // results are borrowed separately and never passed to this guard.
+            unsafe { CFRelease(self.0.cast()) };
+        }
     }
 
     /// Read one pass of power-source info from IOKit.
@@ -1605,6 +1646,9 @@ mod platform {
     /// values outside `-40..=100°C` are dropped as obvious garbage.
     #[allow(clippy::collapsible_if)]
     fn power_state() -> PowerState {
+        // SAFETY: The snapshot and list own the Copy results until all
+        // borrowed power-source descriptions have been read. Only pass
+        // in-bounds members of this snapshot's list to its description API.
         unsafe {
             let snapshot = IOPSCopyPowerSourcesInfo();
             if snapshot.is_null() {
@@ -1615,17 +1659,23 @@ mod platform {
                 };
             }
 
-            let providing_type = cfstring_to_rust_string(IOPSGetProvidingPowerSourceType(snapshot));
+            let snapshot = OwnedCf(snapshot);
+            let providing_type =
+                cfstring_to_rust_string(IOPSGetProvidingPowerSourceType(snapshot.0));
             let on_battery = providing_type.as_deref() != Some(K_IO_PM_AC_POWER_KEY);
             let mut charge_percent = None;
             let mut health: Option<BatteryHealthSnapshot> = None;
 
-            let list = IOPSCopyPowerSourcesList(snapshot);
+            let list = IOPSCopyPowerSourcesList(snapshot.0);
             if !list.is_null() {
-                let count = CFArrayGetCount(list);
+                let list = OwnedCf(list);
+                let count = CFArrayGetCount(list.0);
                 for index in 0..count {
-                    let source = CFArrayGetValueAtIndex(list, index);
-                    let description = IOPSGetPowerSourceDescription(snapshot, source);
+                    let source = CFArrayGetValueAtIndex(list.0, index);
+                    if source.is_null() {
+                        continue;
+                    }
+                    let description = IOPSGetPowerSourceDescription(snapshot.0, source);
                     if description.is_null()
                         || !cf_dictionary_bool(description, K_IOPS_IS_PRESENT_KEY)
                     {
@@ -1709,10 +1759,8 @@ mod platform {
                     }
                     break;
                 }
-                CFRelease(list.cast());
             }
 
-            CFRelease(snapshot);
             PowerState {
                 on_battery,
                 charge_percent,
@@ -1721,7 +1769,9 @@ mod platform {
         }
     }
 
-    unsafe fn ns_process_info_thermal_state() -> isize {
+    fn ns_process_info_thermal_state() -> isize {
+        // SAFETY: -[NSProcessInfo thermalState] takes only self and the
+        // registered selector and returns an NSInteger on supported macOS.
         unsafe {
             let process_info = ns_process_info();
             let selector = sel_registerName(c"thermalState".as_ptr().cast());
@@ -1731,17 +1781,26 @@ mod platform {
         }
     }
 
-    unsafe fn ns_process_info_low_power_mode_enabled() -> bool {
+    fn ns_process_info_low_power_mode_enabled() -> bool {
+        #[cfg(target_arch = "aarch64")]
+        type ObjcBool = bool;
+        #[cfg(not(target_arch = "aarch64"))]
+        type ObjcBool = i8;
+        // SAFETY: -[NSProcessInfo isLowPowerModeEnabled] takes no explicit
+        // arguments. Its BOOL return uses C bool on arm64 and signed char on Intel.
         unsafe {
             let process_info = ns_process_info();
             let selector = sel_registerName(c"isLowPowerModeEnabled".as_ptr().cast());
-            let send: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8 =
+            let send: unsafe extern "C" fn(*mut c_void, *mut c_void) -> ObjcBool =
                 mem::transmute(objc_msgSend as *const ());
-            send(process_info, selector) != 0
+            send(process_info, selector) != ObjcBool::default()
         }
     }
 
-    unsafe fn ns_process_info() -> *mut c_void {
+    fn ns_process_info() -> *mut c_void {
+        // SAFETY: Foundation provides the named class. +processInfo takes
+        // only Class and SEL and returns its borrowed, process-wide singleton.
+        // Both lookup names are static NUL-terminated strings.
         unsafe {
             let cls = objc_getClass(c"NSProcessInfo".as_ptr().cast());
             let selector = sel_registerName(c"processInfo".as_ptr().cast());
@@ -1751,44 +1810,45 @@ mod platform {
         }
     }
 
-    fn cf_dictionary_bool(dictionary: CFDictionaryRef, key: &str) -> bool {
+    fn cf_dictionary_value(dictionary: CFDictionaryRef, key: &str) -> Option<CFTypeRef> {
+        let key = std::ffi::CString::new(key).ok()?;
+        // SAFETY: The UTF-8 bytes stay NUL-terminated through Create, which
+        // copies them. The caller holds the IOPS or registry dictionary live
+        // while reading the borrowed value. Only the created key is ours.
         unsafe {
-            let Some(key_ref) = cfstring_from_str(key) else {
-                return false;
-            };
-            let mut value: *const c_void = ptr::null();
-            let found = CFDictionaryGetValueIfPresent(
-                dictionary,
-                key_ref.cast(),
-                &mut value as *mut *const c_void,
-            );
-            CFRelease(key_ref.cast());
-
-            if found == 0 || value.is_null() {
-                return false;
+            let key =
+                CFStringCreateWithCString(kCFAllocatorDefault, key.as_ptr(), kCFStringEncodingUTF8);
+            if key.is_null() {
+                return None;
             }
-
-            CFBooleanGetValue(value.cast::<c_void>() as CFBooleanRef)
+            let key = OwnedCf(key);
+            let mut value = ptr::null();
+            let found = CFDictionaryGetValueIfPresent(dictionary, key.0.cast(), &mut value);
+            (found != 0 && !value.is_null()).then_some(value)
         }
     }
 
+    fn cf_dictionary_bool(dictionary: CFDictionaryRef, key: &str) -> bool {
+        let Some(value) = cf_dictionary_value(dictionary, key) else {
+            return false;
+        };
+        // SAFETY: The dictionary retains this non-null CF object. Only
+        // actual CFBoolean instances can reach the Boolean accessor.
+        unsafe { CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value.cast()) }
+    }
+
     fn cf_dictionary_i32(dictionary: CFDictionaryRef, key: &str) -> Option<i32> {
+        let value = cf_dictionary_value(dictionary, key)?;
+        // SAFETY: This dictionary-owned object must be a CFNumber before
+        // conversion. The output's type and size match kCFNumberSInt32Type.
         unsafe {
-            let key_ref = cfstring_from_str(key)?;
-            let mut value: *const c_void = ptr::null();
-            let found = CFDictionaryGetValueIfPresent(
-                dictionary,
-                key_ref.cast(),
-                &mut value as *mut *const c_void,
-            );
-            CFRelease(key_ref.cast());
-            if found == 0 || value.is_null() {
+            if CFGetTypeID(value) != CFNumberGetTypeID() {
                 return None;
             }
 
             let mut number = 0i32;
             let success = CFNumberGetValue(
-                value.cast::<c_void>() as CFNumberRef,
+                value.cast(),
                 kCFNumberSInt32Type,
                 &mut number as *mut i32 as *mut c_void,
             );
@@ -1802,52 +1862,34 @@ mod platform {
     /// strings ("Good", "Fair", "Poor", "Service Battery"). The caller maps
     /// those strings to our typed `BatteryCondition` enum.
     fn cf_dictionary_string(dictionary: CFDictionaryRef, key: &str) -> Option<String> {
-        unsafe {
-            let key_ref = cfstring_from_str(key)?;
-            let mut value: *const c_void = ptr::null();
-            let found = CFDictionaryGetValueIfPresent(
-                dictionary,
-                key_ref.cast(),
-                &mut value as *mut *const c_void,
-            );
-            CFRelease(key_ref.cast());
-            if found == 0 || value.is_null() {
-                return None;
-            }
-            cfstring_to_rust_string(value.cast::<c_void>() as CFStringRef)
-        }
+        cfstring_to_rust_string(cf_dictionary_value(dictionary, key)?.cast())
     }
 
     fn cfstring_to_rust_string(value: CFStringRef) -> Option<String> {
+        // SAFETY: The IOPS snapshot or dictionary owns this borrowed CF
+        // object. Check its runtime type before copying at most buffer.len()
+        // bytes and require a terminator within that allocation.
         unsafe {
-            if value.is_null() {
+            if value.is_null() || CFGetTypeID(value.cast()) != CFStringGetTypeID() {
                 return None;
             }
 
-            let mut buffer = [0i8; 256];
+            let mut buffer = [0u8; 256];
             let success = CFStringGetCString(
                 value,
-                buffer.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
                 buffer.len() as isize,
                 kCFStringEncodingUTF8,
             );
-            (success != 0).then(|| {
-                CStr::from_ptr(buffer.as_ptr())
+            if success == 0 {
+                return None;
+            }
+            Some(
+                CStr::from_bytes_until_nul(&buffer)
+                    .ok()?
                     .to_string_lossy()
-                    .into_owned()
-            })
-        }
-    }
-
-    fn cfstring_from_str(value: &str) -> Option<CFStringRef> {
-        let bytes = std::ffi::CString::new(value).ok()?;
-        unsafe {
-            let string = CFStringCreateWithCString(
-                kCFAllocatorDefault,
-                bytes.as_ptr(),
-                kCFStringEncodingUTF8,
-            );
-            (!string.is_null()).then_some(string)
+                    .into_owned(),
+            )
         }
     }
 
@@ -1890,61 +1932,89 @@ mod platform {
         disks
     }
 
-    fn native_whole_disk_identifiers() -> Option<Vec<String>> {
-        let class_name = std::ffi::CString::new("IOMedia").ok()?;
+    struct OwnedIoObject(IoObject);
+
+    impl Drop for OwnedIoObject {
+        fn drop(&mut self) {
+            // SAFETY: Each successful match iterator and each nonzero Next
+            // result transfers one IOKit reference to a separate guard.
+            unsafe { IOObjectRelease(self.0) };
+        }
+    }
+
+    fn registry_samples<T>(
+        class_name: &CStr,
+        read: impl Fn(&OwnedIoObject, CFDictionaryRef) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        // SAFETY: The class name is NUL-terminated for the synchronous lookup.
         let matching = unsafe { IOServiceMatching(class_name.as_ptr()) };
         if matching.is_null() {
             return None;
         }
 
         let mut iterator: IoIterator = 0;
+        // SAFETY: IOKit consumes the matching dictionary even on error.
+        // Port zero requests the default master port. The iterator out-slot
+        // is unique and read only when the call succeeds.
         let result = unsafe { IOServiceGetMatchingServices(0, matching, &mut iterator) };
         if result != KERN_SUCCESS || iterator == 0 {
             return None;
         }
 
-        let mut identifiers = Vec::new();
+        let iterator = OwnedIoObject(iterator);
+        let mut samples = Vec::new();
         loop {
-            let entry = unsafe { IOIteratorNext(iterator) };
+            // SAFETY: The guard owns this nonzero iterator through traversal.
+            let entry = unsafe { IOIteratorNext(iterator.0) };
             if entry == 0 {
                 break;
             }
-            if let Some(identifier) = native_whole_disk_identifier(entry) {
-                identifiers.push(identifier);
+            let entry = OwnedIoObject(entry);
+            let mut properties: CFMutableDictionaryRef = ptr::null_mut();
+            // SAFETY: The entry remains owned during the call. A successful
+            // call writes a retained dictionary to our exclusive out-pointer.
+            let result = unsafe {
+                IORegistryEntryCreateCFProperties(entry.0, &mut properties, kCFAllocatorDefault, 0)
+            };
+            if result != KERN_SUCCESS || properties.is_null() {
+                continue;
             }
-            let _ = unsafe { IOObjectRelease(entry) };
+            let properties = OwnedCf(properties.cast_const());
+            if let Some(sample) = read(&entry, properties.0) {
+                samples.push(sample);
+            }
         }
-        let _ = unsafe { IOObjectRelease(iterator) };
+        Some(samples)
+    }
+
+    fn native_whole_disk_identifiers() -> Option<Vec<String>> {
+        let mut identifiers = registry_samples(c"IOMedia", native_whole_disk_identifier)?;
         identifiers.sort();
         identifiers.dedup();
         Some(identifiers)
     }
 
-    fn native_whole_disk_identifier(entry: IoRegistryEntry) -> Option<String> {
-        let mut properties: CFMutableDictionaryRef = ptr::null_mut();
-        let result = unsafe {
-            IORegistryEntryCreateCFProperties(entry, &mut properties, kCFAllocatorDefault, 0)
-        };
-        if result != KERN_SUCCESS || properties.is_null() {
-            return None;
-        }
-
+    fn native_whole_disk_identifier(
+        entry: &OwnedIoObject,
+        properties: CFDictionaryRef,
+    ) -> Option<String> {
         let entry_name = io_registry_entry_name(entry).unwrap_or_default();
         let whole = cf_dictionary_bool(properties, "Whole");
         let bsd_name = cf_dictionary_string(properties, "BSD Name");
         let content = cf_dictionary_string(properties, "Content");
-        unsafe { CFRelease(properties.cast()) };
-
         accept_iomedia_disk_identifier(&entry_name, bsd_name.as_deref(), content.as_deref(), whole)
     }
 
-    fn io_registry_entry_name(entry: IoRegistryEntry) -> Option<String> {
-        let mut buffer = [0i8; 256];
-        let result = unsafe { IORegistryEntryGetName(entry, buffer.as_mut_ptr()) };
+    fn io_registry_entry_name(entry: &OwnedIoObject) -> Option<String> {
+        let mut buffer = [0u8; 256];
+        // SAFETY: The entry remains retained and the writable buffer covers
+        // the complete io_name_t. Decode only within that buffer on success.
+        let result = unsafe { IORegistryEntryGetName(entry.0, buffer.as_mut_ptr().cast()) };
         if result != KERN_SUCCESS {
             return None;
         }
-        Some(unsafe { CStr::from_ptr(buffer.as_ptr()) })
+        CStr::from_bytes_until_nul(&buffer)
+            .ok()
             .map(|name| name.to_string_lossy().trim().to_owned())
             .filter(|name| !name.is_empty())
     }
@@ -2299,48 +2369,10 @@ mod platform {
     /// `AppleDeviceManagementHIDEventService` entries with `BatteryPercent`,
     /// `Product`, `DeviceAddress`, and `Transport` properties.
     pub fn sample_bluetooth_devices() -> Vec<BluetoothDeviceBattery> {
-        let Ok(class_name) = std::ffi::CString::new("AppleDeviceManagementHIDEventService") else {
-            return Vec::new();
-        };
-
-        let matching = unsafe { IOServiceMatching(class_name.as_ptr()) };
-        if matching.is_null() {
-            return Vec::new();
-        }
-
-        let mut iterator: IoIterator = 0;
-        let result = unsafe { IOServiceGetMatchingServices(0, matching, &mut iterator) };
-        if result != KERN_SUCCESS || iterator == 0 {
-            return Vec::new();
-        }
-
-        let mut devices = Vec::new();
-        loop {
-            let entry = unsafe { IOIteratorNext(iterator) };
-            if entry == 0 {
-                break;
-            }
-            if let Some(device) = read_bluetooth_device(entry) {
-                devices.push(device);
-            }
-            let _ = unsafe { IOObjectRelease(entry) };
-        }
-        let _ = unsafe { IOObjectRelease(iterator) };
-        devices
-    }
-
-    fn read_bluetooth_device(entry: IoRegistryEntry) -> Option<BluetoothDeviceBattery> {
-        let mut properties: CFMutableDictionaryRef = ptr::null_mut();
-        let result = unsafe {
-            IORegistryEntryCreateCFProperties(entry, &mut properties, kCFAllocatorDefault, 0)
-        };
-        if result != KERN_SUCCESS || properties.is_null() {
-            return None;
-        }
-
-        let device = bluetooth_device_from_properties(properties);
-        unsafe { CFRelease(properties.cast()) };
-        device
+        registry_samples(c"AppleDeviceManagementHIDEventService", |_, properties| {
+            bluetooth_device_from_properties(properties)
+        })
+        .unwrap_or_default()
     }
 
     fn bluetooth_device_from_properties(
@@ -2556,6 +2588,43 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn registry_values_require_the_expected_cf_type() {
+            use core_foundation_sys::{
+                dictionary::{
+                    CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks,
+                    kCFTypeDictionaryValueCallBacks,
+                },
+                number::kCFBooleanTrue,
+            };
+            // SAFETY: Create copies the static key bytes. The two one-element
+            // arrays point to live CF objects and the dictionary callbacks
+            // retain both. The Boolean singleton is borrowed.
+            let properties = unsafe {
+                let key = CFStringCreateWithCString(
+                    kCFAllocatorDefault,
+                    c"Whole".as_ptr(),
+                    kCFStringEncodingUTF8,
+                );
+                assert!(!key.is_null());
+                let key = OwnedCf(key);
+                let dict = CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    [key.0.cast()].as_ptr(),
+                    [kCFBooleanTrue.cast()].as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks,
+                    &kCFTypeDictionaryValueCallBacks,
+                );
+                assert!(!dict.is_null());
+                OwnedCf(dict)
+            };
+            assert!(cf_dictionary_bool(properties.0, "Whole"));
+            assert_eq!(cf_dictionary_i32(properties.0, "Whole"), None);
+            assert_eq!(cf_dictionary_string(properties.0, "Whole"), None);
+            assert!(!cf_dictionary_bool(properties.0, "Absent"));
+        }
 
         #[test]
         fn parses_whole_disk_identifiers() {
