@@ -60,6 +60,48 @@ pub struct BenchmarkBudgetResult {
     pub violations: Vec<String>,
 }
 
+fn benchmark_host(host: &crate::RawHostSample) -> aetower_model::HostSnapshot {
+    aetower_model::HostSnapshot {
+        cpu_percent: host.cpu_percent,
+        memory_used_bytes: host.memory_used_bytes,
+        memory_total_bytes: host.memory_total_bytes,
+        swap_used_bytes: host.swap_used_bytes,
+        compressed_memory_bytes: host.compressed_memory_bytes,
+        memory_pagein_bps: host.memory_pagein_bps,
+        memory_pageout_bps: host.memory_pageout_bps,
+        memory_swapin_bps: host.memory_swapin_bps,
+        memory_swapout_bps: host.memory_swapout_bps,
+        memory_compression_bps: host.memory_compression_bps,
+        memory_decompression_bps: host.memory_decompression_bps,
+        disk_read_bps: host.disk_read_bps,
+        disk_write_bps: host.disk_write_bps,
+        network_receive_bps: host.network_receive_bps,
+        network_send_bps: host.network_send_bps,
+        wakeups_per_second: host.wakeups_per_second,
+        thermal_state: host.thermal_state,
+        on_battery: host.on_battery,
+        battery_charge_percent: host.battery_charge_percent,
+        battery_health: host.battery_health.clone(),
+        low_power_mode: host.low_power_mode,
+        frontmost_app_name: None,
+        frontmost_window_title: None,
+        ai_agent_friction: 0.0,
+        ai_agent_count: 0,
+        gpu_percent: 0.0,
+        ane_percent: 0.0,
+        gpu_memory_bytes: 0,
+        gpu_temperature_celsius: None,
+        fans: Vec::new(),
+        cpu_temperatures: Vec::new(),
+        power_readings: Vec::new(),
+        boot_session: host.boot_session.clone(),
+        bluetooth_devices: host.bluetooth_devices.clone(),
+        network_interfaces: host.network_interfaces.clone(),
+        disks: host.disks.clone(),
+        per_core_cpu: host.per_core_cpu.clone(),
+    }
+}
+
 pub fn run_benchmark(config: BenchmarkConfig) -> BenchmarkReport {
     let iterations = config.iterations.max(1);
     let mut collector = Collector::new();
@@ -74,45 +116,7 @@ pub fn run_benchmark(config: BenchmarkConfig) -> BenchmarkReport {
 
     for _ in 0..config.warmup_iterations {
         let raw = collector.collect();
-        let host = aetower_model::HostSnapshot {
-            cpu_percent: raw.host.cpu_percent,
-            memory_used_bytes: raw.host.memory_used_bytes,
-            memory_total_bytes: raw.host.memory_total_bytes,
-            swap_used_bytes: raw.host.swap_used_bytes,
-            compressed_memory_bytes: raw.host.compressed_memory_bytes,
-            memory_pagein_bps: raw.host.memory_pagein_bps,
-            memory_pageout_bps: raw.host.memory_pageout_bps,
-            memory_swapin_bps: raw.host.memory_swapin_bps,
-            memory_swapout_bps: raw.host.memory_swapout_bps,
-            memory_compression_bps: raw.host.memory_compression_bps,
-            memory_decompression_bps: raw.host.memory_decompression_bps,
-            disk_read_bps: raw.host.disk_read_bps,
-            disk_write_bps: raw.host.disk_write_bps,
-            network_receive_bps: raw.host.network_receive_bps,
-            network_send_bps: raw.host.network_send_bps,
-            wakeups_per_second: raw.host.wakeups_per_second,
-            thermal_state: raw.host.thermal_state,
-            on_battery: raw.host.on_battery,
-            battery_charge_percent: raw.host.battery_charge_percent,
-            battery_health: raw.host.battery_health.clone(),
-            low_power_mode: raw.host.low_power_mode,
-            frontmost_app_name: None,
-            frontmost_window_title: None,
-            ai_agent_friction: 0.0,
-            ai_agent_count: 0,
-            gpu_percent: 0.0,
-            ane_percent: 0.0,
-            gpu_memory_bytes: 0,
-            gpu_temperature_celsius: None,
-            fans: Vec::new(),
-            cpu_temperatures: Vec::new(),
-            power_readings: Vec::new(),
-            boot_session: raw.host.boot_session.clone(),
-            bluetooth_devices: raw.host.bluetooth_devices.clone(),
-            network_interfaces: raw.host.network_interfaces.clone(),
-            disks: raw.host.disks.clone(),
-            per_core_cpu: raw.host.per_core_cpu.clone(),
-        };
+        let host = benchmark_host(&raw.host);
         let identity = identity::resolve(&raw.processes);
         let mut entities = attribution::build_entities(&raw.processes, &identity, None);
         friction::apply(&host, &mut entities);
@@ -125,45 +129,7 @@ pub fn run_benchmark(config: BenchmarkConfig) -> BenchmarkReport {
         let raw = collector.collect();
         collect_timings.push(elapsed_millis(collect_started_at));
 
-        let host = aetower_model::HostSnapshot {
-            cpu_percent: raw.host.cpu_percent,
-            memory_used_bytes: raw.host.memory_used_bytes,
-            memory_total_bytes: raw.host.memory_total_bytes,
-            swap_used_bytes: raw.host.swap_used_bytes,
-            compressed_memory_bytes: raw.host.compressed_memory_bytes,
-            memory_pagein_bps: raw.host.memory_pagein_bps,
-            memory_pageout_bps: raw.host.memory_pageout_bps,
-            memory_swapin_bps: raw.host.memory_swapin_bps,
-            memory_swapout_bps: raw.host.memory_swapout_bps,
-            memory_compression_bps: raw.host.memory_compression_bps,
-            memory_decompression_bps: raw.host.memory_decompression_bps,
-            disk_read_bps: raw.host.disk_read_bps,
-            disk_write_bps: raw.host.disk_write_bps,
-            network_receive_bps: raw.host.network_receive_bps,
-            network_send_bps: raw.host.network_send_bps,
-            wakeups_per_second: raw.host.wakeups_per_second,
-            thermal_state: raw.host.thermal_state,
-            on_battery: raw.host.on_battery,
-            battery_charge_percent: raw.host.battery_charge_percent,
-            battery_health: raw.host.battery_health.clone(),
-            low_power_mode: raw.host.low_power_mode,
-            frontmost_app_name: None,
-            frontmost_window_title: None,
-            ai_agent_friction: 0.0,
-            ai_agent_count: 0,
-            gpu_percent: 0.0,
-            ane_percent: 0.0,
-            gpu_memory_bytes: 0,
-            gpu_temperature_celsius: None,
-            fans: Vec::new(),
-            cpu_temperatures: Vec::new(),
-            boot_session: raw.host.boot_session.clone(),
-            power_readings: Vec::new(),
-            bluetooth_devices: raw.host.bluetooth_devices.clone(),
-            network_interfaces: raw.host.network_interfaces.clone(),
-            disks: raw.host.disks.clone(),
-            per_core_cpu: raw.host.per_core_cpu.clone(),
-        };
+        let host = benchmark_host(&raw.host);
         let identity_started_at = Instant::now();
         let identity = identity::resolve(&raw.processes);
         identity_timings.push(elapsed_millis(identity_started_at));
@@ -314,6 +280,21 @@ fn current_process_memory_bytes() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::{BenchmarkBudget, BenchmarkBudgetResult, BenchmarkReport, BenchmarkStats};
+
+    #[test]
+    fn benchmark_host_keeps_collected_values_and_omits_unsampled_sensors() {
+        let host = super::benchmark_host(&crate::RawHostSample {
+            memory_used_bytes: 4096,
+            battery_charge_percent: Some(33),
+            low_power_mode: true,
+            ..Default::default()
+        });
+        assert_eq!(host.memory_used_bytes, 4096);
+        assert_eq!(host.battery_charge_percent, Some(33));
+        assert!(host.low_power_mode);
+        assert_eq!(host.gpu_percent, 0.0);
+        assert!(host.fans.is_empty() && host.power_readings.is_empty());
+    }
 
     fn report() -> BenchmarkReport {
         BenchmarkReport {
