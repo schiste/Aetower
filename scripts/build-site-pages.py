@@ -334,8 +334,9 @@ def split_table_row(row: str) -> list[str]:
     return [cell.strip() for cell in row.strip().strip("|").split("|")]
 
 
-def markdown_to_html(source: pathlib.Path) -> str:
-    lines = source.read_text().splitlines()
+def markdown_to_html(source: pathlib.Path, lines: list[str] | None = None) -> str:
+    if lines is None:
+        lines = source.read_text().splitlines()
     out: list[str] = []
     in_code = False
     paragraph: list[str] = []
@@ -439,11 +440,11 @@ def markdown_to_html(source: pathlib.Path) -> str:
     return "\n".join(out)
 
 
-def doc_metadata(source: pathlib.Path) -> tuple[str, str]:
+def doc_metadata(source: pathlib.Path, lines: list[str]) -> tuple[str, str]:
     """(title, description) from the first H1 and first paragraph."""
     title = source.stem.replace("-", " ").title()
     description = ""
-    for line in source.read_text().splitlines():
+    for line in lines:
         stripped = line.strip()
         if stripped.startswith("# "):
             title = stripped[2:].strip()
@@ -568,7 +569,8 @@ def iter_pages():
     index_entries: dict[str, tuple[str, str, str]] = {}
     for source in sorted(DOCS.glob("*.md")):
         stem = source.stem
-        title, description = doc_metadata(source)
+        lines = source.read_text().splitlines()
+        title, description = doc_metadata(source, lines)
         url = doc_url(stem)
         index_entries[stem] = (url, title, description)
         pages.append(
@@ -577,7 +579,7 @@ def iter_pages():
                 f"{title} · Aetower docs",
                 description or f"Aetower documentation: {title}.",
                 "Docs",
-                markdown_to_html(source),
+                markdown_to_html(source, lines),
             )
         )
 

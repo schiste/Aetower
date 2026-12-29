@@ -686,3 +686,7 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 - `infra/release-router/src/worker.js:30–106` serializes cache miss, origin fetch and cache verification for conditional responses by necessity. Background writes already overlap ordinary responses. Static HTML has no render-time fetches.
 - `scripts/deploy-website.sh:32–45` serializes 15 independent HEAD requests and checks the appcast twice. Medium. Bound parallel reads with ordered reporting and check both appcast fields on one response. Test with local fakes only.
 - `scripts/build-site-pages.py:338,446,569–580` reads each document twice. Low. Reuse its lines for metadata and rendering. Check identical generated pages and count reads.
+
+### #3 · B–D · Website generation
+
+- Counted Markdown input reads before rendering. The real gate failed in 0.249 s. Each of 27 documentation sources now supplies both metadata and HTML from the same lines, reducing document reads from 54 to 27. The four standalone Markdown pages still read once each. The check passed in 0.219 s. All 35 generated HTML pages and the sitemap matched byte for byte. Shell links, destinations and page order are unchanged.
