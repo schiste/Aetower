@@ -28,7 +28,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 ## Wave 4 · Latency, CPU and memory
 
 - [x] #2 Memory leaks and resource cleanup — yellow · scoped checks passed
-- [ ] #3 Data fetching, I/O cascades and sequential async work — yellow
+- [x] #3 Data fetching, I/O cascades and sequential async work — yellow · scoped checks passed
 - [ ] #6 Over-fetching and payload bloat — green
 - [ ] #10 CPU hotspots and render thrashing — yellow
 - [ ] #15 Cache invalidation, stampedes and memory bounds — yellow
@@ -694,3 +694,8 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 ### #3 · B–D · Await-in-loop guard
 
 - The Swift and Worker gate rejected serial item loads, repeated probes and network calls in synthetic braced loops. A Swift argument label initially caused false positives, now covered. The clean scan took 0.163 s. It permits paced delays and a counted list of polling operations from browser readiness, status polling and device login. The lexical check cannot infer transitive I/O through helper calls or arbitrary unbraced JavaScript. Rust runtime I/O is synchronous, guarded by the query and overlap tests above.
+
+### #3 · B–D · Website smoke checks and closeout
+
+- The gate rejected the former serial script and synthetic duplicate appcast reads. Six checks passed in 0.351 s. A four-process barrier proved overlap. Fifteen pages now run in bounded groups, followed by one appcast request checking status and marker on the same final response. The test excluded proxy headers and verified ordered output, nonzero curl status, early failure and reaped children. No live network or deployment was used.
+- Rechecked the shell, diff, failure handling and the full suite of 371 Python tests (two platform skips). Rust and Swift regression evidence is above. PRs #170–179 contain the native batches. The remaining three batches cover documentation, loop review and deployment verification. No change to endpoints, response schemas or release content.
