@@ -1415,8 +1415,10 @@ impl AetowerMcpServer {
         }
     }
 
-    fn execute_dynamic_request(&self, request: &DynamicToolRequest) -> Result<Value, String> {
-        process_dynamic_tool_request(&*self.data_source, request)
+    fn execute_dynamic_request(&self, request: &DynamicToolRequest) -> Result<Value, Value> {
+        let report =
+            process_dynamic_tool_request(&*self.data_source, request).map_err(tool_error)?;
+        tool_response(report)
     }
 }
 
@@ -1440,9 +1442,15 @@ impl SnapshotEnvelope {
     }
 }
 
+fn structured_content(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(&value).map_err(|error| format!("serialize structured content: {error}"))
+}
+
 pub(crate) fn tool_json<T: Serialize>(value: T) -> Result<Value, Value> {
-    let structured = serde_json::to_value(&value)
-        .map_err(|error| tool_error(format!("serialize structured content: {error}")))?;
+    tool_response(structured_content(value).map_err(tool_error)?)
+}
+
+fn tool_response(structured: Value) -> Result<Value, Value> {
     let compact = serde_json::to_vec(&structured)
         .map_err(|error| tool_error(format!("serialize tool result: {error}")))?;
     let text = if compact.len() <= MAX_INLINE_TEXT_BYTES {
@@ -4229,7 +4237,74 @@ mod tests {
             }))
             .expect("unknown tool response");
         assert_eq!(hidden["isError"], true);
-        assert!(reports::process::extract_tool_error_message(&hidden).contains("Unknown tool"));
+        assert_eq!(
+            hidden["content"][0]["text"],
+            "Unknown tool: aetower_process_action"
+        );
+    }
+
+    #[test]
+    fn dynamic_report_is_wrapped_once_at_tool_dispatch() {
+        let server = fake_server();
+        let request = DynamicToolRequest::ProcessActionHistory {
+            window_minutes: 15,
+            limit: 10,
+        };
+        let report = process_dynamic_tool_request(&*server.data_source, &request).expect("report");
+        assert_eq!(
+            report,
+            json!({"window_minutes": 15, "returned": 0, "actions": []})
+        );
+        let result = server
+            .handle_tool_call(json!({
+                "name": "aetower_process_action_history",
+                "arguments": {"window_minutes": 15, "limit": 10}
+            }))
+            .expect("tool result");
+        assert_eq!(result["structuredContent"], report);
+        assert_eq!(
+            result["content"][0]["text"],
+            serde_json::to_string_pretty(&report).expect("JSON")
+        );
+    }
+
+    #[test]
+    fn dynamic_report_errors_are_distinct_from_invalid_arguments() {
+        let server = fake_server();
+        let inspect = |pid| {
+            server
+                .handle_tool_call(json!({
+                    "name": "aetower_process_inspect", "arguments": {"pid": pid}
+                }))
+                .expect_err("rejected process inspection")
+        };
+        assert_eq!(inspect(json!("invalid"))["code"], -32602);
+        let protected = inspect(json!(1));
+        assert_eq!(protected["isError"], true);
+        assert_eq!(
+            protected["content"][0]["text"],
+            "Refusing to inspect or signal protected pid 1."
+        );
+        let invalid = std::collections::BTreeMap::from([((1, 2), 3)]);
+        let message = structured_content(&invalid).expect_err("non-string JSON key");
+        assert!(message.starts_with("serialize structured content: "));
+        assert_eq!(tool_json(invalid), Err(tool_error(message)));
+    }
+
+    #[test]
+    fn tool_response_caps_inline_text_by_compact_json_bytes() {
+        for bytes in [MAX_INLINE_TEXT_BYTES, MAX_INLINE_TEXT_BYTES + 1] {
+            let report = json!("x".repeat(bytes - 2)); // Include both JSON quotes.
+            let response = tool_response(report.clone()).expect("report response");
+            assert_eq!(response, tool_json(&report).expect("tool response"));
+            assert_eq!(response["structuredContent"], report);
+            let expected = if bytes == MAX_INLINE_TEXT_BYTES {
+                report.to_string()
+            } else {
+                format!("Structured result attached ({bytes} bytes JSON).")
+            };
+            assert_eq!(response["content"][0]["text"], expected);
+        }
     }
 
     #[test]
