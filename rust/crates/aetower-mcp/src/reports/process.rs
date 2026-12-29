@@ -47,7 +47,8 @@ pub use resources::{
 };
 #[cfg(test)]
 pub(crate) use sampling::parse_sample_threads;
-pub(crate) use sampling::{build_entity_profile, build_process_sample, build_wakeup_attribution};
+use sampling::{ProcessSampleLimits, build_process_sample};
+pub(crate) use sampling::{build_entity_profile, build_wakeup_attribution};
 pub use sampling::{process_sample_json, profile_entity_json, wakeup_attribution_json};
 
 pub(crate) fn process_dynamic_tool_request(
@@ -100,8 +101,7 @@ pub(crate) fn process_dynamic_tool_request(
             top_stacks,
         } => tool_json(build_process_sample(
             *pid,
-            (*duration_seconds).clamp(1, MAX_PROFILE_DURATION_SECONDS),
-            *top_stacks,
+            ProcessSampleLimits::new(*duration_seconds, *top_stacks),
         )?)
         .map_err(|error| extract_tool_error_message(&error)),
         DynamicToolRequest::ProcessActionHistory {

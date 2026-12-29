@@ -120,8 +120,8 @@ impl AetowerMcpServer {
         let args: Args = parse_args(arguments)?;
         let request = DynamicToolRequest::ProcessSample {
             pid: args.pid,
-            duration_seconds: args.duration_seconds.clamp(1, MAX_PROFILE_DURATION_SECONDS),
-            top_stacks: args.top_stacks.max(1),
+            duration_seconds: args.duration_seconds,
+            top_stacks: args.top_stacks,
         };
         let result = self.execute_dynamic_request(&request).map_err(tool_error)?;
         Ok(result)

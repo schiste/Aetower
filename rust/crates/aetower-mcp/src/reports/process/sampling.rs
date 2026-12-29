@@ -220,10 +220,23 @@ pub fn wakeup_attribution_json(
     serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
-pub(crate) fn build_process_sample(
-    pid: u32,
+pub(super) struct ProcessSampleLimits {
     duration_seconds: u64,
     top_stacks: usize,
+}
+
+impl ProcessSampleLimits {
+    pub(super) fn new(duration_seconds: u64, top_stacks: usize) -> Self {
+        Self {
+            duration_seconds: duration_seconds.clamp(1, MAX_PROFILE_DURATION_SECONDS),
+            top_stacks: top_stacks.max(1),
+        }
+    }
+}
+
+pub(super) fn build_process_sample(
+    pid: u32,
+    limits: ProcessSampleLimits,
 ) -> Result<ProcessSampleReport, String> {
     validate_pid(pid)?;
     if !process_exists(pid) {
@@ -233,13 +246,13 @@ pub(crate) fn build_process_sample(
         "/usr/bin/sample",
         &[
             pid.to_string(),
-            duration_seconds.to_string(),
+            limits.duration_seconds.to_string(),
             "1".to_owned(),
         ],
     )?;
     let mut stack_reports = parse_sample_threads(&output);
     stack_reports.sort_by(|left, right| right.sample_count.cmp(&left.sample_count));
-    stack_reports.truncate(top_stacks.max(1));
+    stack_reports.truncate(limits.top_stacks);
     let summary = if let Some(first) = stack_reports.first() {
         format!(
             "Top sampled thread {} accounted for {} samples and is classified as {}.",
@@ -251,7 +264,7 @@ pub(crate) fn build_process_sample(
     Ok(ProcessSampleReport {
         captured_at_millis: current_unix_millis().unwrap_or_default(),
         pid,
-        duration_seconds,
+        duration_seconds: limits.duration_seconds,
         thread_count: stack_reports.len(),
         top_stacks: stack_reports,
         summary,
@@ -263,11 +276,7 @@ pub fn process_sample_json(
     duration_seconds: u64,
     top_stacks: usize,
 ) -> Result<String, String> {
-    let report = build_process_sample(
-        pid,
-        duration_seconds.clamp(1, MAX_PROFILE_DURATION_SECONDS),
-        top_stacks.max(1),
-    )?;
+    let report = build_process_sample(pid, ProcessSampleLimits::new(duration_seconds, top_stacks))?;
     serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
@@ -667,6 +676,28 @@ fn parse_key_f32_with_suffix(input: &str, key: &str, suffix: &str) -> Option<f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_sample_limits_preserve_the_existing_bounds() {
+        for (duration, stacks, expected) in [
+            (0, 0, (1, 1)),
+            (3, 5, (3, 5)),
+            (
+                u64::MAX,
+                usize::MAX,
+                (MAX_PROFILE_DURATION_SECONDS, usize::MAX),
+            ),
+        ] {
+            let limits = ProcessSampleLimits::new(duration, stacks);
+            assert_eq!((limits.duration_seconds, limits.top_stacks), expected);
+        }
+    }
+
+    #[test]
+    fn process_sample_json_still_rejects_protected_pids() {
+        let error = process_sample_json(1, 0, 0).expect_err("protected process");
+        assert!(error.contains("protected pid"));
+    }
 
     #[test]
     fn classify_sample_frames_identifies_metal_render_loop() {
