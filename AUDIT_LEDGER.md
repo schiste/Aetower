@@ -1180,3 +1180,8 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - The new source check identified all three missing disclosures in 0.002 s and detects a missing destination in a synthetic notice. The notice covers automatic update checks, provider API and OAuth requests, public and local Scorecard runs, hash and key transmission, configured endpoints, MCP tools and Fleet reachability. The security policy distinguishes MCP consent and the administrator retry. The README explains occupied paths.
 - Ten disclosure, source and site generation cases passed. Review compared the wording with the actual listener, snapshot serializer, request builders, updater prerequisites, installer and retry. No transport, permission defaults, provider requests or release operations changed.
+
+### Public disclosures · B–D · Website and onboarding
+
+- The site gate caught each of the four existing pages or generator inputs in 0.008 s. The onboarding check caught both introductory documents in 0.011 s. The home page describes the shared snapshot, the FAQ mentions automatic update checks and the comparison pages distinguish local monitoring from external access. The initial setup documents link to the current privacy notice and explain CLI path conflicts.
+- Twenty-two focused checks passed. Seventeen site cases included an isolated 35-page build. No page was deployed, URL changed or external service contacted in these checks.

@@ -35,9 +35,11 @@ Expected public artifact:
 3. For the DMG, open it and drag `Aetower.app` to `Applications`.
 4. Launch from Finder.
 5. Open **Settings -> Setup** and review the readiness checklist.
-6. Confirm CLI access with `aetower top`, `aetower storage`, and
-   `aetower repos`. If the CLI is not on `PATH`, open
-   **Settings -> AI Clients -> Install Command Line Tool**.
+6. Check which executable `command -v aetower` finds before running
+   `aetower top`, `aetower storage` or `aetower repos`. If it finds no
+   command, open **Settings → AI Clients → Install Command Line Tool**.
+   The installer preserves existing entries, including broken links.
+   Review the owner of any conflicting command before moving it.
 
 Homebrew users can install the same app bundle through the official tap:
 
@@ -56,8 +58,10 @@ notarized build. Do not bypass Gatekeeper for a public preview artifact.
 ## Privacy At A Glance
 
 Aetower observes local system and process metadata so it can explain runtime
-pressure. Data stays local unless you explicitly export it, enable telemetry,
-or share logs/support bundles yourself.
+pressure. Direct downloads configured with Sparkle can check for updates
+automatically. Integrations can share data. In particular, Fleet serves a
+host and process snapshot to reachable clients without authentication or
+encryption. Enable it only on a trusted network.
 
 Default public-preview behavior:
 

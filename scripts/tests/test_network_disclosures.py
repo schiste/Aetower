@@ -63,3 +63,10 @@ class NetworkDisclosureTests(unittest.TestCase):
         for claim in ("It never leaves the Mac.", "Every outbound channel is opt-in.",
                       "Every channel that could leave the machine is opt-in.", "Not unless you opt in."):
             self.assertRegex(claim, UNQUALIFIED)
+
+    def test_onboarding_and_limits(self):
+        for path in ("docs/download.md", "docs/known-limitations.md"):
+            with self.subTest(path=path):
+                page = read(path)
+                self.assertNotIn("data stays local unless", page.lower())
+                self.assertEqual(gaps(page, ("Fleet", "Sparkle", "PRIVACY.md")), [])
