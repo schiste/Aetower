@@ -677,6 +677,20 @@ impl EngineState {
         )
     }
 
+    /// Only the publishing lock establishes the order against capability
+    /// edits. Return the retired snapshot for destruction outside that lock.
+    fn publish_collected(
+        &mut self,
+        mut collected: SystemSnapshot,
+    ) -> (Arc<SystemSnapshot>, Arc<SystemSnapshot>) {
+        self.sequence = self.sequence.saturating_add(1);
+        collected.sequence = self.sequence;
+        collected.capabilities = self.capabilities.values().cloned().collect();
+        let published = Arc::new(collected);
+        let retired = std::mem::replace(&mut self.latest_snapshot, Arc::clone(&published));
+        (published, retired)
+    }
+
     fn publish_mutation(&mut self) {
         self.sequence = self.sequence.saturating_add(1);
         Arc::make_mut(&mut self.latest_snapshot).sequence = self.sequence;
@@ -1053,13 +1067,35 @@ impl Engine {
                         .lock()
                         .update(captured_at_millis, &host, &mut entities);
                 let history_update_millis = history_started.elapsed().as_secs_f64() * 1000.0;
+                let ai_repo_summaries = adapters.ai_repo_summaries();
+                let chau7_sessions = adapters.chau7_session_summaries(&entities);
+                let resource_cost_rollups = build_resource_cost_rollups(
+                    &host,
+                    &entities,
+                    &ai_repo_summaries,
+                    &chau7_sessions,
+                );
+                let collected = SystemSnapshot {
+                    sequence: 0,
+                    captured_at_millis,
+                    host,
+                    host_trend,
+                    capabilities: Vec::new(),
+                    entities,
+                    timeline,
+                    ai_repo_summaries,
+                    chau7_sessions,
+                    resource_cost_rollups,
+                    thermal_forecast,
+                };
                 let state_lock_started = Instant::now();
                 let mut guard = state.lock();
                 let state_lock_wait_millis = state_lock_started.elapsed().as_secs_f64() * 1000.0;
-                guard.sequence += 1;
-                let sequence = guard.sequence;
+                let (latest_snapshot, retired) = guard.publish_collected(collected);
                 drop(guard);
-                let history_millis = history_started.elapsed().as_secs_f64() * 1000.0;
+                drop(retired);
+                let sequence = latest_snapshot.sequence;
+                let history_millis = history_update_millis + state_lock_wait_millis;
                 runtime_lag_metrics.history_millis = history_millis as f32;
                 // Surface long state-lock waits as a forensic breadcrumb.
                 // Threshold of 500 ms is well above normal (lock should be
@@ -1082,31 +1118,10 @@ impl Engine {
                             "history_update_millis",
                             format!("{history_update_millis:.3}"),
                         )
-                        .field("entities_processed", entities.len())
+                        .field("entities_processed", latest_snapshot.entities.len())
                         .build(),
                     );
                 }
-                let ai_repo_summaries = adapters.ai_repo_summaries();
-                let chau7_sessions = adapters.chau7_session_summaries(&entities);
-                let resource_cost_rollups = build_resource_cost_rollups(
-                    &host,
-                    &entities,
-                    &ai_repo_summaries,
-                    &chau7_sessions,
-                );
-                let latest_snapshot = Arc::new(SystemSnapshot {
-                    sequence,
-                    captured_at_millis,
-                    host,
-                    host_trend,
-                    capabilities: capabilities.values().cloned().collect(),
-                    entities,
-                    timeline,
-                    ai_repo_summaries,
-                    chau7_sessions,
-                    resource_cost_rollups,
-                    thermal_forecast,
-                });
                 let entity_count = latest_snapshot.entities.len();
                 let target_tick =
                     runtime_config.target_tick(&latest_snapshot.host, &latest_snapshot.entities);
@@ -1116,10 +1131,6 @@ impl Engine {
                     target_tick,
                     runtime_config.adaptive_cadence,
                 );
-                {
-                    let mut guard = state.lock();
-                    guard.latest_snapshot = Arc::clone(&latest_snapshot);
-                }
                 emit_boot_session_observed(
                     &diagnostics,
                     latest_snapshot.as_ref(),
@@ -3445,6 +3456,36 @@ mod tests {
             system_marker_worker: None,
             regression_worker: None,
         }
+    }
+
+    #[test]
+    fn collected_tick_cannot_undo_a_crossing_capability_publication() {
+        let engine = engine_with_test_capability();
+        // Begin work using the old capability map, then publish an edit
+        // while the collector is still producing the next host snapshot.
+        let mut collected = engine.latest_snapshot();
+        collected.captured_at_millis = 123;
+        engine.set_capability_state(
+            CapabilityKind::ChromiumDebug,
+            CapabilityState::Unavailable,
+            Some("edited during collection".to_owned()),
+        );
+        let edit = engine.latest_snapshot_arc();
+        let (published, retired) = engine.state.lock().publish_collected(collected);
+        assert!(Arc::ptr_eq(&edit, &retired));
+        assert_eq!(published.sequence, edit.sequence + 1);
+        let read = engine.latest_snapshot_arc_if_newer(edit.sequence).unwrap();
+        assert!(Arc::ptr_eq(&published, &read));
+        assert_eq!(read.captured_at_millis, 123);
+        assert_eq!(read.capabilities[0].detail, "edited during collection");
+        assert!(engine.latest_snapshot_if_newer(read.sequence).is_none());
+        engine.set_capability_state(
+            CapabilityKind::ChromiumDebug,
+            CapabilityState::Unknown,
+            Some("later".to_owned()),
+        );
+        assert_eq!(read.capabilities[0].detail, "edited during collection");
+        assert_eq!(engine.latest_snapshot().sequence, read.sequence + 1);
     }
 
     #[test]

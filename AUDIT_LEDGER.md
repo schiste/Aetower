@@ -1057,3 +1057,14 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - `macos/Sources/AetowerUI/StorageView.swift:142–148,321–347,641–657,1675–1719,7412–7647,7803–7863,9185–9218,11582–11762` reads search and paging state in a host responsible for unrelated cleanup and scan controls. Medium. The planner approved per-view observable browse state and child views that alone read the query. Keep focus shortcuts, server-page filtering, local moved-path filtering, applied sorting and page clamping. Keep destructive row actions in their existing owner.
 - `StorageView.swift:6887–7411,7723–7802,11521–11581` also handles map navigation and geometry. Medium. The approved next boundary is a child map with retained selection and expansion, lazy table content and a reveal callback.
+
+### Historical finding 15 · Engine ownership · A · Publication and workers
+
+- `rust/crates/aetower-core/src/engine.rs:891–896,1057–1061,1097–1122,1785–1814,2042–2051` reserves a sequence before building the snapshot. A capability edit between reservation and publication can make a later publication move backwards and drop the edited detail. High. The planner recommended assigning both the sequence and live capability list at the short publication lock. Use the same immutable snapshot for readers, diagnostics and persistence. Simulate an edit during collection deterministically.
+- `engine.rs:699–704,800–1633,1635–1678,2424` starts six workers inline. A partial failure can leave accepted workers alive. High. The planner approved per-role constructors, immediate handle registration, rollback on startup unwind and explicit restart. Preserve wake-before-join, reputation teardown and generation fencing of the nonblocking marker.
+- `engine.rs:839–1222` mixes tick collection and deferred persistence. Medium. Retain the newest deferred snapshot and first busy timestamp. On recovery flush once before handling the new snapshot. Avoid holding state during SQLite work or waits.
+
+### Engine ownership · B–D · Snapshot publication
+
+- The guard caught early reservation in 0.003 s. The collection tick now commits current capabilities and a new sequence together, then releases the retired snapshot after unlocking. A deterministic test crosses collection with two capability edits. It checks ordered reads, unchanged snapshots already handed to consumers and exact object identity. The guard passed three cases in 0.005 s and the core library passed 102 tests. Both strict Clippy targets passed. No lock is held while building rollups, emitting diagnostics or accessing SQLite.
+- Final native storage recheck after sharing columns passed 383 MCP tests with one manual case ignored. The exact commit archive ran 575 script cases with two Darwin skips. Per-commit duplication checks added no fingerprints.
