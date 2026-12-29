@@ -34,11 +34,14 @@ class GrowthQueryBudget(unittest.TestCase):
 
     def test_staged_read_count_and_prior_bytes(self):
         source = SOURCE.read_text()
+        schema = (SOURCE.with_suffix("") / "schema.rs").read_text()
+        columns = re.search(r'macro_rules! indexed_file_columns[^"]*"([^"]+)"', schema)[1]
+        schema = re.sub(r'",\s*indexed_file_columns!\(\),\s*"', columns, schema)
         sql = source.split("fn record_generation_growth_deltas(", 1)[1].split('"', 2)[1]
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         for table in ("storage_scan_generation_stage_file", "storage_file_index"):
-            ddl = re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \(.*?\);", source, re.S)[0]
+            ddl = re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \(.*?\);", schema, re.S)[0]
             db.execute(ddl)
         for count in (1, 1000):
             with self.subTest(paths=count):

@@ -13,12 +13,32 @@ def repeated(sql):
     return [name for name, count in Counter(name.lower() for name in CREATE.findall(sql)).items() if count > 1]
 
 
+def check_ownership(store, schema):
+    if CREATE.search(store) or "fn prepare_schema(" in store:
+        raise AssertionError("move schema installation out of state_store.rs")
+    if len(schema.splitlines()) > 950:
+        raise AssertionError("review schema responsibilities before extending past 950 lines")
+    if schema.count("fn prepare_schema(") != 1:
+        raise AssertionError("expected one canonical prepare_schema")
+
+
 class StorageSchemaTests(unittest.TestCase):
+    def test_owner(self):
+        for store, schema, reason in [
+            ("CREATE TABLE job(x);", "fn prepare_schema()", "move schema"),
+            ("", "fn prepare_schema()" + "\n" * 952, "950"),
+            ("", "", "canonical"),
+        ]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(AssertionError, reason):
+                check_ownership(store, schema)
+
     def test_one_definition_per_object(self):
-        body = SOURCE.read_text().split("fn prepare_schema(", 1)[1].split("pub(super) fn lookup(", 1)[0]
+        path = SOURCE.with_suffix("") / "schema.rs"
+        body = path.read_text() if path.exists() else ""
+        check_ownership(SOURCE.read_text(), body)
         for name in ("storage_dirty_path", "idx_storage_measurement_job_status", "idx_storage_measurement_job_lease"):
             self.assertIn(name, CREATE.findall(body))
-        self.assertFalse(duplicates := repeated(body), f"state_store.rs duplicate DDL: {duplicates}")
+        self.assertFalse(duplicates := repeated(body), f"schema.rs duplicate DDL: {duplicates}")
         self.assertNotRegex(body, r"schema_version',\s*\d|SET value = \d+ WHERE key = 'schema_version'")
 
     def test_duplicate_after_reset(self):
