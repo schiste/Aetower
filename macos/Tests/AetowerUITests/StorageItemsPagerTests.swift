@@ -64,8 +64,8 @@ struct StorageItemsPagerTests {
         }
         pager.load(key())
         await task.current?.value
-        let changedLimit = key(limit: 20)
-        pager.load(changedLimit)
+        let nextPage = key(offset: 100, limit: 20, sort: "path", descending: false)
+        pager.load(nextPage)
         await task.current?.value
         #expect(pager.errorMessage == "index unavailable")
         #expect(pager.page?.capturedAtMillis == 1)
@@ -73,7 +73,9 @@ struct StorageItemsPagerTests {
         #expect(pager.matches(reportStamp: 10, roots: ["/one"]))
         #expect(!pager.matches(reportStamp: 11, roots: ["/one"]))
         #expect(!pager.matches(reportStamp: 10, roots: ["/two"]))
-        pager.load(changedLimit)
+        let retry = try #require(pager.request)
+        #expect(retry == nextPage)
+        pager.load(retry)
         #expect(pager.errorMessage == nil)
         await task.current?.value
         #expect(pager.page?.capturedAtMillis == 3)
