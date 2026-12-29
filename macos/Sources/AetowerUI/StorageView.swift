@@ -9255,11 +9255,7 @@ public struct StorageView: View {
     }
 
     private func storageSignedBytes(_ bytes: Int64) -> String {
-        if bytes == 0 {
-            return "Flat"
-        }
-        let absolute = formatBytes(UInt64(abs(bytes)))
-        return bytes > 0 ? "+\(absolute)" : "-\(absolute)"
+        StorageByteGrowth.label(bytes, format: formatBytes)
     }
 
     private func storageGrowthEvents(
@@ -9321,7 +9317,7 @@ public struct StorageView: View {
         let minimumDeltaBytes: Int64 = 8 * 1024 * 1024
         return visibleStorageItems(from: report).compactMap { item in
             let previousBytes = previousItemsByID[item.id] ?? 0
-            let delta = Int64(clamping: item.sizeBytes) - Int64(clamping: previousBytes)
+            let delta = StorageByteGrowth.difference(current: item.sizeBytes, previous: previousBytes)
             guard delta >= minimumDeltaBytes else {
                 return nil
             }
@@ -9443,20 +9439,16 @@ public struct StorageView: View {
     }
 
     private func storageGrowthDelta(for footprint: StorageRepoFootprintModel) -> Int64? {
-        if let backendGrowth = footprint.growthBytes {
-            return backendGrowth
-        }
-        if let previous = state.previousStorageHygieneReport?.repoFootprints.first(where: {
-            $0.repoRoot == footprint.repoRoot
-        }) {
-            return Int64(clamping: footprint.currentSizeBytes) - Int64(clamping: previous.currentSizeBytes)
-        }
-        if let baseline = state.persistedStorageHygieneBaseline?.repoFootprints.first(where: {
-            $0.repoRoot == footprint.repoRoot
-        }) {
-            return Int64(clamping: footprint.currentSizeBytes) - Int64(clamping: baseline.currentSizeBytes)
-        }
-        return nil
+        StorageByteGrowth.resolve(
+            current: footprint.currentSizeBytes,
+            reported: footprint.growthBytes,
+            previous: state.previousStorageHygieneReport?.repoFootprints.first {
+                $0.repoRoot == footprint.repoRoot
+            }?.currentSizeBytes,
+            baseline: state.persistedStorageHygieneBaseline?.repoFootprints.first {
+                $0.repoRoot == footprint.repoRoot
+            }?.currentSizeBytes
+        )
     }
 
     private func storageGrowthLabel(for footprint: StorageRepoFootprintModel) -> String {
@@ -9466,19 +9458,14 @@ public struct StorageView: View {
         if delta == 0 {
             return "no growth since last scan"
         }
-        let absolute = formatBytes(UInt64(abs(delta)))
-        return delta > 0 ? "+\(absolute) since last scan" : "-\(absolute) since last scan"
+        return "\(storageSignedBytes(delta)) since last scan"
     }
 
     private func storageGrowthCompactValue(for footprint: StorageRepoFootprintModel) -> String {
         guard let delta = storageGrowthDelta(for: footprint) else {
             return "Pending"
         }
-        if delta == 0 {
-            return "Flat"
-        }
-        let absolute = formatBytes(UInt64(abs(delta)))
-        return delta > 0 ? "+\(absolute)" : "-\(absolute)"
+        return storageSignedBytes(delta)
     }
 
     private func storageGrowthWindow(for footprint: StorageRepoFootprintModel) -> String {
