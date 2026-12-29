@@ -4,7 +4,7 @@ import Foundation
 import Observation
 import AetowerBridge
 
-private struct LocalMcpSocketProbe {
+struct LocalMcpSocketProbe {
     let reachable: Bool
     let detail: String
 }
@@ -12,6 +12,14 @@ private struct LocalMcpSocketProbe {
 @MainActor
 @Observable
 final class LocalMcpController {
+    struct Operations {
+        let start: (Bool) -> String?
+        let stop: () -> Void
+        let probe: (String) -> LocalMcpSocketProbe
+        let inspect: () -> [LocalMcpClientRegistrationStatus]
+        let register: () -> LocalMcpClientRegistrationReport
+    }
+
     private(set) var clientStatuses: [LocalMcpClientRegistrationStatus] = []
     private(set) var registrationStatusMessage: String?
     private(set) var serverHealthy = false
@@ -25,7 +33,7 @@ final class LocalMcpController {
     private(set) var lastError: String?
 
     @ObservationIgnored
-    private let bridge: EngineBridge
+    private let operations: Operations
     @ObservationIgnored
     private var serverStarted = false
     @ObservationIgnored
@@ -49,8 +57,18 @@ final class LocalMcpController {
     @ObservationIgnored
     private var automaticRegistrationAttempted = false
 
-    init(bridge: EngineBridge) {
-        self.bridge = bridge
+    convenience init(bridge: EngineBridge) {
+        self.init(operations: Operations(
+            start: { bridge.startLocalMcpServer(operatorActionsEnabled: $0) },
+            stop: bridge.stopLocalMcpServer,
+            probe: Self.probeSocket,
+            inspect: { LocalMcpClientRegistrar.inspectStatuses() },
+            register: { LocalMcpClientRegistrar.registerSupportedClients() }
+        ))
+    }
+
+    init(operations: Operations) {
+        self.operations = operations
     }
 
     var socketPathDisplay: String {
@@ -61,15 +79,14 @@ final class LocalMcpController {
         autoRegisterClients: Bool = false,
         operatorActionsEnabled: Bool = true
     ) {
-        ensureServer(force: true, operatorActionsEnabled: operatorActionsEnabled)
+        _ = ensureListener(force: true, operatorActionsEnabled: operatorActionsEnabled)
+        // Registration already inspects the final configuration, even on partial failure.
+        if autoRegisterClients, ensureAutomaticClientRegistration() { return }
         refreshClientStatuses()
-        if autoRegisterClients {
-            ensureAutomaticClientRegistration()
-        }
     }
 
     func stop() {
-        bridge.stopLocalMcpServer()
+        operations.stop()
         serverStarted = false
         serverOperatorActionsEnabled = nil
         serverHealthy = false
@@ -85,6 +102,13 @@ final class LocalMcpController {
         force: Bool = false,
         operatorActionsEnabled: Bool = true
     ) {
+        if ensureListener(force: force, operatorActionsEnabled: operatorActionsEnabled) {
+            refreshClientStatuses()
+        }
+    }
+
+    /// True when the bridge accepted a start, even if its follow-up probe failed.
+    private func ensureListener(force: Bool, operatorActionsEnabled: Bool) -> Bool {
         let now = Date()
         let healthCheckInterval = serverHealthy
             ? healthyHealthCheckInterval
@@ -92,7 +116,7 @@ final class LocalMcpController {
         let modeChanged = serverOperatorActionsEnabled != nil
             && serverOperatorActionsEnabled != operatorActionsEnabled
         guard force || modeChanged || now.timeIntervalSince(lastHealthProbeDate) >= healthCheckInterval else {
-            return
+            return false
         }
         lastHealthProbeDate = now
         lastHealthCheckDate = now
@@ -115,17 +139,18 @@ final class LocalMcpController {
             || !serverStarted
             || (serverStarted && !probe.reachable && consecutiveProbeFailures >= restartFailureThreshold)
         guard shouldRestart else {
-            return
+            return false
         }
 
         let wasStarted = serverStarted
         lastStartAttemptDate = now
-        if let error = bridge.startLocalMcpServer(operatorActionsEnabled: operatorActionsEnabled) {
+        if let error = operations.start(operatorActionsEnabled) {
             serverStarted = false
             serverOperatorActionsEnabled = nil
             serverHealthy = false
             lastStartError = error
             lastError = error
+            return false
         } else {
             serverStarted = true
             serverOperatorActionsEnabled = operatorActionsEnabled
@@ -146,7 +171,7 @@ final class LocalMcpController {
             } else {
                 lastError = lastStartError
             }
-            refreshClientStatuses()
+            return true
         }
     }
 
@@ -159,11 +184,11 @@ final class LocalMcpController {
     }
 
     func refreshClientStatuses() {
-        clientStatuses = LocalMcpClientRegistrar.inspectStatuses()
+        clientStatuses = operations.inspect()
     }
 
     func registerSupportedClients() {
-        let report = LocalMcpClientRegistrar.registerSupportedClients()
+        let report = operations.register()
         clientStatuses = report.statuses
         if !report.updatedProviders.isEmpty {
             let names = report.updatedProviders.joined(separator: ", ")
@@ -206,18 +231,18 @@ final class LocalMcpController {
         return error
     }
 
-    private func ensureAutomaticClientRegistration() {
-        guard !automaticRegistrationAttempted else {
-            return
-        }
+    @discardableResult
+    private func ensureAutomaticClientRegistration() -> Bool {
+        guard !automaticRegistrationAttempted else { return false }
         automaticRegistrationAttempted = true
-        let report = LocalMcpClientRegistrar.registerSupportedClients()
+        let report = operations.register()
         clientStatuses = report.statuses
         if !report.updatedProviders.isEmpty {
             registrationStatusMessage = "Registered Aetower MCP in \(report.updatedProviders.joined(separator: ", "))."
         } else if !report.errors.isEmpty {
             registrationStatusMessage = report.errors.joined(separator: " ")
         }
+        return true
     }
 
     private func currentSocketProbe(forceFresh: Bool = false) -> LocalMcpSocketProbe {
@@ -227,13 +252,13 @@ final class LocalMcpController {
            now.timeIntervalSince(lastSocketProbeDate) < probeCacheInterval {
             return cachedProbe
         }
-        let probe = probeSocket()
+        let probe = operations.probe(socketPath)
         lastSocketProbeDate = now
         cachedSocketProbe = probe
         return probe
     }
 
-    private func probeSocket() -> LocalMcpSocketProbe {
+    private static func probeSocket(_ socketPath: String) -> LocalMcpSocketProbe {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             return LocalMcpSocketProbe(reachable: false, detail: "socket creation failed: \(socketErrorDetail(errno))")
@@ -323,7 +348,7 @@ final class LocalMcpController {
         return probe
     }
 
-    private func socketErrorDetail(_ errorNumber: Int32) -> String {
+    private static func socketErrorDetail(_ errorNumber: Int32) -> String {
         String(cString: strerror(errorNumber))
     }
 }
