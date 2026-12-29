@@ -458,6 +458,10 @@ brew install gitleaks swiftlint semgrep shellcheck jq ripgrep
 cargo install cargo-deny --version 0.19.0 --locked
 ```
 
+A yanked registry release blocks the dependency gate. Review the upstream
+change, update the affected packages in the lockfile, then rerun the serial
+Rust suite and check persisted data and public wire formats for compatibility.
+
 `cargo-deny` is required for pre-push and full runs. Both it and the
 optional `cargo-audit` cross-check use [deny.toml](../deny.toml) for reviewed
 exceptions. Each entry needs a RustSec ID and a reason. The preflight also
