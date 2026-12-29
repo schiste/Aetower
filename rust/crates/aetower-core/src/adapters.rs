@@ -24,10 +24,11 @@ use aetower_reputation::{RateLimiter, ReputationOutcome, VtClient, hash_file};
 use aetower_time as time;
 use parking_lot::Mutex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tungstenite::{Message, connect};
 use url::Url;
 
+mod cdp;
 mod registry;
 #[cfg(target_os = "macos")]
 mod version;
@@ -3658,18 +3659,13 @@ fn fetch_chromium_metrics(debug_socket: &str) -> Result<ChromiumMetrics, String>
     socket
         .send(Message::Text(enable_command.to_string().into()))
         .map_err(|error| format!("websocket enable failed: {error}"))?;
-    let _ = read_cdp_response(&mut socket, 1)?;
+    read_cdp_response::<cdp::Enabled>(&mut socket, 1)?;
 
     let metrics_command = json!({ "id": 2, "method": "Performance.getMetrics" });
     socket
         .send(Message::Text(metrics_command.to_string().into()))
         .map_err(|error| format!("websocket metrics failed: {error}"))?;
-    let payload = read_cdp_response(&mut socket, 2)?;
-    let metrics = payload
-        .get("result")
-        .and_then(|value| value.get("metrics"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| "cdp response missing metrics array".to_owned())?;
+    let performance = read_cdp_response::<cdp::Performance>(&mut socket, 2)?;
 
     let runtime_command = json!({
         "id": 3,
@@ -3682,57 +3678,22 @@ fn fetch_chromium_metrics(debug_socket: &str) -> Result<ChromiumMetrics, String>
     socket
         .send(Message::Text(runtime_command.to_string().into()))
         .map_err(|error| format!("websocket runtime evaluate failed: {error}"))?;
-    let runtime_payload = read_cdp_response(&mut socket, 3)?;
-
-    let metric = |name: &str| -> u64 {
-        metrics
-            .iter()
-            .find(|value| value.get("name").and_then(Value::as_str) == Some(name))
-            .and_then(|value| value.get("value"))
-            .and_then(Value::as_f64)
-            .map(|value| value.max(0.0) as u64)
-            .unwrap_or(0)
-    };
-    let metric_f64 = |name: &str| -> f64 {
-        metrics
-            .iter()
-            .find(|value| value.get("name").and_then(Value::as_str) == Some(name))
-            .and_then(|value| value.get("value"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-    };
-    let network_bytes = runtime_payload
-        .get("result")
-        .and_then(|value| value.get("result"))
-        .and_then(|value| value.get("value"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    Ok(ChromiumMetrics {
-        js_heap_used_bytes: metric("JSHeapUsedSize"),
-        js_heap_total_bytes: metric("JSHeapTotalSize"),
-        dom_nodes: metric("Nodes"),
-        documents: metric("Documents"),
-        frames: metric("Frames"),
-        task_duration_seconds: metric_f64("TaskDuration"),
-        network_bytes,
-    })
+    let evaluation = read_cdp_response::<cdp::Evaluation>(&mut socket, 3)?;
+    performance.snapshot(evaluation)
 }
 
-fn read_cdp_response(
+fn read_cdp_response<T: serde::de::DeserializeOwned>(
     socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
     expected_id: u64,
-) -> Result<Value, String> {
+) -> Result<T, String> {
     loop {
         let message = socket
             .read()
             .map_err(|error| format!("websocket read failed: {error}"))?;
         match message {
             Message::Text(text) => {
-                let payload: Value = serde_json::from_str(&text)
-                    .map_err(|error| format!("invalid cdp payload: {error}"))?;
-                if payload.get("id").and_then(Value::as_u64) == Some(expected_id) {
-                    return Ok(payload);
+                if let Some(result) = cdp::decode(&text, expected_id)? {
+                    return Ok(result);
                 }
             }
             Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
