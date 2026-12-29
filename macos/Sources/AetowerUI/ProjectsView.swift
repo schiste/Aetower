@@ -543,7 +543,7 @@ public struct ProjectsView: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: AetowerDesign.Spacing.md)
-            if repositoryRemoteIsGitHub(repository) {
+            if githubLink(for: repository) != nil {
                 AetowerBadge("GitHub", tone: AetowerDesign.Tone.cpu)
             }
             Button {
@@ -843,50 +843,22 @@ public struct ProjectsView: View {
         if let repository = inventory(for: project) {
             return githubLink(for: repository)
         }
-        return Self.githubLink(remote: project.repoRemote)
+        return GitHubRepositoryRemote.link(remote: project.repoRemote)
     }
 
     private func githubLink(for repository: StorageRepositoryInventoryModel) -> RepositoryProjectLinkModel? {
-        if repositoryRemoteIsGitHub(repository),
-           let owner = repository.gitRemoteOwner,
-           let repo = repository.gitRemoteName,
-           !owner.isEmpty,
-           !repo.isEmpty
-        {
-            return .githubRepository(owner: owner, repo: repo)
-        }
-        return Self.githubLink(remote: repository.gitRemoteOriginUrl ?? repository.gitRemoteKey ?? "")
-    }
-
-    private func repositoryRemoteIsGitHub(_ repository: StorageRepositoryInventoryModel) -> Bool {
-        let host = repository.gitRemoteHost?.lowercased() ?? ""
-        let remote = (repository.gitRemoteOriginUrl ?? repository.gitRemoteKey ?? "").lowercased()
-        return host == "github.com" || remote.contains("github.com")
+        GitHubRepositoryRemote.link(
+            remote: repository.gitRemoteOriginUrl ?? repository.gitRemoteKey ?? "",
+            host: repository.gitRemoteHost,
+            owner: repository.gitRemoteOwner,
+            name: repository.gitRemoteName
+        )
     }
 
     private func inventory(for project: RepositoryProjectModel) -> StorageRepositoryInventoryModel? {
         state.storageHygieneReport?.repositoryInventory.first {
             RepositoryProjectModel.normalizedRepoRoot($0.repoRoot) == project.primaryRepoRoot
         }
-    }
-
-    private static func githubLink(remote: String) -> RepositoryProjectLinkModel? {
-        let trimmed = remote.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let path: String
-        if trimmed.hasPrefix("git@github.com:") {
-            path = String(trimmed.dropFirst("git@github.com:".count))
-        } else if trimmed.hasPrefix("https://github.com/") {
-            path = String(trimmed.dropFirst("https://github.com/".count))
-        } else if trimmed.hasPrefix("http://github.com/") {
-            path = String(trimmed.dropFirst("http://github.com/".count))
-        } else {
-            return nil
-        }
-        let cleanPath = path.hasSuffix(".git") ? String(path.dropLast(4)) : path
-        let parts = cleanPath.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return nil }
-        return .githubRepository(owner: parts[0], repo: parts[1])
     }
 
     private func projectSurfaceLevel(_ project: RepositoryProjectModel) -> AetowerSurfaceLevel {
