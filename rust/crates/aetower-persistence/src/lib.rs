@@ -473,6 +473,53 @@ impl HistoryRetentionPolicy {
     fn cutoff_for(&self, newest_millis: u64, age_millis: u64) -> u64 {
         newest_millis.saturating_sub(age_millis)
     }
+
+    fn snapshot_cap(
+        &self,
+        count: u64,
+        report: &HistoryMaintenanceReport,
+    ) -> Option<(u64, &'static str)> {
+        let size_target = size_pressure_snapshot_target(
+            count,
+            report.store_bytes_after,
+            self.soft_max_store_bytes,
+        );
+        let over_budget = report.store_bytes_after > self.soft_max_store_bytes
+            || report.wal_bytes_after > self.max_wal_bytes
+            || count > self.soft_max_snapshot_count;
+        // Prefer the configured target when eligible. When both policies select
+        // the same count, retain the size-pressure reason in diagnostics.
+        if over_budget
+            && count > self.target_snapshot_count
+            && size_target != Some(self.target_snapshot_count)
+        {
+            return Some((self.target_snapshot_count, "target-snapshot-cap"));
+        }
+        if let Some(keep) = size_target {
+            return Some((keep, "size-pressure-snapshot-cap"));
+        }
+        (count > self.hard_max_snapshot_count)
+            .then_some((self.hard_max_snapshot_count, "snapshot-hard-cap"))
+    }
+}
+
+impl HistoryMaintenanceReport {
+    fn record_prune(&mut self, deleted: u64, reason: &str) {
+        self.pruned_rows = self.pruned_rows.saturating_add(deleted);
+        let reasons = self.aggressive_reason.get_or_insert_with(String::new);
+        if !reasons.is_empty() {
+            reasons.push(',');
+        }
+        reasons.push_str(reason);
+    }
+
+    fn record_post_prune_storage(&mut self, after: Self) {
+        self.store_bytes_after = after.store_bytes_after;
+        self.wal_bytes_after = after.wal_bytes_after;
+        self.vacuumed |= after.vacuumed;
+        self.checkpointed |= after.checkpointed;
+        self.cancelled = after.cancelled;
+    }
 }
 
 pub struct HistoryStore {
@@ -1268,96 +1315,19 @@ impl HistoryStore {
             }
             let deleted = self.writer.prune(emergency_cutoff)?;
             if deleted > 0 {
-                report.pruned_rows = report.pruned_rows.saturating_add(deleted);
-                let mut reasons = report.aggressive_reason.take().unwrap_or_default();
-                if !reasons.is_empty() {
-                    reasons.push(',');
-                }
-                reasons.push_str("emergency-retention");
-                report.aggressive_reason = Some(reasons);
+                report.record_prune(deleted, "emergency-retention");
             }
-            let post_emergency = self.maintain_storage_inner(true, cancel)?;
-            report.store_bytes_after = post_emergency.store_bytes_after;
-            report.wal_bytes_after = post_emergency.wal_bytes_after;
-            report.vacuumed = report.vacuumed || post_emergency.vacuumed;
-            report.checkpointed = report.checkpointed || post_emergency.checkpointed;
-            report.cancelled = post_emergency.cancelled;
-            report.elapsed_millis = started.elapsed().as_millis() as u64;
+            report.record_post_prune_storage(self.maintain_storage_inner(true, cancel)?);
             if report.cancelled {
+                report.elapsed_millis = started.elapsed().as_millis() as u64;
                 return Ok(report);
             }
         }
 
-        let snapshot_count_after = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map(|count| count as u64)
-            .map_err(|e| format!("snapshot count after maintenance: {e}"))?;
-        let size_pressure_target = size_pressure_snapshot_target(
-            snapshot_count_after,
-            report.store_bytes_after,
-            policy.soft_max_store_bytes,
-        );
-        let should_trim_to_target = report.store_bytes_after > policy.soft_max_store_bytes
-            || report.wal_bytes_after > policy.max_wal_bytes
-            || snapshot_count_after > policy.soft_max_snapshot_count;
-        let target_keep =
-            if should_trim_to_target && snapshot_count_after > policy.target_snapshot_count {
-                Some(policy.target_snapshot_count)
-            } else {
-                size_pressure_target
-            };
-        if let Some(target_keep) = target_keep.filter(|target| snapshot_count_after > *target) {
-            let deleted = self.writer.prune_keep_latest(target_keep)?;
-            report.pruned_rows = report.pruned_rows.saturating_add(deleted);
-            let mut reasons = report.aggressive_reason.take().unwrap_or_default();
-            if !reasons.is_empty() {
-                reasons.push(',');
-            }
-            if size_pressure_target == Some(target_keep) {
-                reasons.push_str("size-pressure-snapshot-cap");
-            } else {
-                reasons.push_str("target-snapshot-cap");
-            }
-            report.aggressive_reason = Some(reasons);
-            let post_trim = self.maintain_storage_inner(true, cancel)?;
-            report.store_bytes_after = post_trim.store_bytes_after;
-            report.wal_bytes_after = post_trim.wal_bytes_after;
-            report.vacuumed = report.vacuumed || post_trim.vacuumed;
-            report.checkpointed = report.checkpointed || post_trim.checkpointed;
-            report.cancelled = post_trim.cancelled;
+        self.apply_snapshot_cap(&policy, &mut report, cancel)?;
+        if report.cancelled {
             report.elapsed_millis = started.elapsed().as_millis() as u64;
-            if report.cancelled {
-                return Ok(report);
-            }
-        } else if snapshot_count_after > policy.hard_max_snapshot_count {
-            if cancellation_requested(cancel) {
-                report.cancelled = true;
-                report.elapsed_millis = started.elapsed().as_millis() as u64;
-                return Ok(report);
-            }
-            let deleted = self
-                .writer
-                .prune_keep_latest(policy.hard_max_snapshot_count)?;
-            report.pruned_rows = report.pruned_rows.saturating_add(deleted);
-            let mut reasons = report.aggressive_reason.take().unwrap_or_default();
-            if !reasons.is_empty() {
-                reasons.push(',');
-            }
-            reasons.push_str("snapshot-hard-cap");
-            report.aggressive_reason = Some(reasons);
-            let post_trim = self.maintain_storage_inner(true, cancel)?;
-            report.store_bytes_after = post_trim.store_bytes_after;
-            report.wal_bytes_after = post_trim.wal_bytes_after;
-            report.vacuumed = report.vacuumed || post_trim.vacuumed;
-            report.checkpointed = report.checkpointed || post_trim.checkpointed;
-            report.cancelled = post_trim.cancelled;
-            report.elapsed_millis = started.elapsed().as_millis() as u64;
-            if report.cancelled {
-                return Ok(report);
-            }
+            return Ok(report);
         }
 
         if quarantine_count > policy.hard_max_quarantine_rows {
@@ -1369,13 +1339,7 @@ impl HistoryStore {
             let deleted = self
                 .writer
                 .trim_quarantine_keep_latest(policy.hard_max_quarantine_rows)?;
-            report.pruned_rows = report.pruned_rows.saturating_add(deleted);
-            let mut reasons = report.aggressive_reason.take().unwrap_or_default();
-            if !reasons.is_empty() {
-                reasons.push(',');
-            }
-            reasons.push_str("quarantine-hard-cap");
-            report.aggressive_reason = Some(reasons);
+            report.record_prune(deleted, "quarantine-hard-cap");
         }
 
         report.elapsed_millis = started.elapsed().as_millis() as u64;
@@ -1417,6 +1381,32 @@ impl HistoryStore {
     }
 
     /// Delete snapshots older than `cutoff_millis`.
+    fn apply_snapshot_cap(
+        &self,
+        policy: &HistoryRetentionPolicy,
+        report: &mut HistoryMaintenanceReport,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<(), String> {
+        let count = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|e| format!("snapshot count after maintenance: {e}"))?;
+        let count = u64::try_from(count).map_err(|_| "negative maintenance metadata".to_owned())?;
+        let Some((keep, reason)) = policy.snapshot_cap(count, report) else {
+            return Ok(());
+        };
+        if cancellation_requested(cancel) {
+            report.cancelled = true;
+            return Ok(());
+        }
+        let deleted = self.writer.prune_keep_latest(keep)?;
+        report.record_prune(deleted, reason);
+        report.record_post_prune_storage(self.maintain_storage_inner(true, cancel)?);
+        Ok(())
+    }
+
     pub fn prune(&self, cutoff_millis: u64) -> Result<u64, String> {
         let deleted = self.writer.prune(cutoff_millis)?;
         if let Some(diagnostics) = self.diagnostics.as_ref() {
@@ -2306,6 +2296,8 @@ fn upsert_history_rollups(conn: &Connection, snapshot: &SystemSnapshot) -> Resul
 
 #[cfg(test)]
 mod tests {
+    mod retention;
+
     use super::*;
     use std::path::PathBuf;
 
