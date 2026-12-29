@@ -1,6 +1,20 @@
 import AetowerBridge
 import Foundation
 
+protocol StorageScanBridge: Sendable {
+    func storageScanStartJSON(
+        roots: [String], maxDepth: UInt32, limit: UInt32, mode: String,
+        throttleHint: String, dirtyPaths: [String]
+    ) -> JsonQueryResult
+    func storageScanStatusJSON(jobId: String) -> JsonQueryResult
+    func storageScanPauseJSON(jobId: String) -> JsonQueryResult
+    func storageScanResumeJSON(jobId: String) -> JsonQueryResult
+    func storageScanCancelJSON(jobId: String) -> JsonQueryResult
+    func storageScanResultJSON(jobId: String) -> JsonQueryResult
+}
+
+extension EngineBridge: StorageScanBridge {}
+
 @MainActor
 protocol StorageScanSink: AnyObject {
     func publishStorageScanJob(_ job: StorageScanJobResponseModel)
@@ -32,6 +46,7 @@ final class StorageScanMainActorPublisher {
 
     private weak var sink: (any StorageScanSink)?
     private(set) var phase: StorageScanPhase = .starting
+    private(set) var cancelDispatched = false
     private var pending: Ticket?
     private var lastPublished: StorageScanJobResponseModel?
 
@@ -58,6 +73,12 @@ final class StorageScanMainActorPublisher {
     func isCurrent(_ ticket: Ticket?) -> Bool {
         if let ticket { return pending?.id == ticket.id }
         return phase == .starting
+    }
+
+    func beginExecution(_ ticket: Ticket) -> Bool {
+        guard isCurrent(ticket) else { return false }
+        if ticket.request == .cancel { cancelDispatched = true }
+        return true
     }
 
     func publishJob(_ job: StorageScanJobResponseModel, for ticket: Ticket? = nil) {
@@ -132,14 +153,18 @@ final class StorageScanMainActorPublisher {
 
 @MainActor
 final class StorageScanController {
-    private let bridge: EngineBridge
+    private let bridge: any StorageScanBridge
     private weak var sink: (any StorageScanSink)?
     private var publisher: StorageScanMainActorPublisher?
+    // The next start waits only for bridge startup and teardown, never polling or decoding.
+    private var startupTask: Task<String?, Never>?
     private var pollTask: Task<Void, Never>?
     private var commandTask: Task<Void, Never>?
     private var activeJobId: String?
+    private var ownsJob = false
+    private var cancelWhenStarted = false
 
-    init(bridge: EngineBridge) {
+    init(bridge: any StorageScanBridge) {
         self.bridge = bridge
     }
 
@@ -159,8 +184,10 @@ final class StorageScanController {
         let bridge = self.bridge
         let publisher = StorageScanMainActorPublisher(sink)
         self.publisher = publisher
-        pollTask = Task.detached(priority: .background) {
-            guard !Task.isCancelled else { return }
+        let previous = startupTask
+        let startup = Task.detached(priority: .background) { [weak self] () -> String? in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return nil }
             let startResult = bridge.storageScanStartJSON(
                 roots: roots,
                 maxDepth: maxDepth,
@@ -169,23 +196,46 @@ final class StorageScanController {
                 throttleHint: throttleHint,
                 dirtyPaths: dirtyPaths
             )
-            guard let startJob = Self.decodeJob(startResult) else {
+            guard let job = Self.decodeJob(startResult) else {
                 await publisher.publishFailure(
                     startResult.errorMessage ?? "Storage scan job could not be started."
                 )
-                return
+                return nil
             }
-            await publisher.publishJob(startJob)
+            // Stop can win while the synchronous request is in the engine. A joined
+            // job belongs to another caller and must survive this view's teardown.
+            guard await self?.acceptStart(job, from: publisher) == true else {
+                if job.isActive, !job.coalesced {
+                    _ = bridge.storageScanCancelJSON(jobId: job.jobId)
+                }
+                return nil
+            }
+            return job.jobId
+        }
+        startupTask = startup
+        pollTask = Task.detached(priority: .background) {
+            guard let jobId = await startup.value, !Task.isCancelled else { return }
             await StorageScanController.selfPoll(
                 bridge: bridge,
                 publisher: publisher,
-                jobId: startJob.jobId,
+                jobId: jobId,
                 roots: roots,
                 maxDepth: maxDepth,
                 limit: limit,
                 mode: mode
             )
         }
+    }
+
+    private func acceptStart(_ job: StorageScanJobResponseModel, from owner: StorageScanMainActorPublisher) -> Bool {
+        guard publisher === owner else { return false }
+        activeJobId = job.isActive ? job.jobId : nil
+        ownsJob = !job.coalesced
+        let shouldCancel = cancelWhenStarted
+        cancelWhenStarted = false
+        owner.publishJob(job)
+        if shouldCancel, publisher === owner { send(.cancel) }
+        return true
     }
 
     func pause() {
@@ -198,6 +248,10 @@ final class StorageScanController {
 
     func cancel() {
         // The worker may already have completed. Keep the result owner alive.
+        if publisher?.phase == .starting {
+            cancelWhenStarted = true
+            return
+        }
         send(.cancel)
     }
 
@@ -213,16 +267,28 @@ final class StorageScanController {
     }
 
     func stop() {
+        let stopId = ownsJob && publisher?.cancelDispatched == false ? activeJobId : nil
         publisher?.invalidate()
         publisher = nil
+        startupTask?.cancel()
         pollTask?.cancel()
         pollTask = nil
-        commandTask?.cancel()
+        let command = commandTask
+        command?.cancel()
         commandTask = nil
-        if let activeJobId {
-            _ = bridge.storageScanCancelJSON(jobId: activeJobId)
+        if stopId != nil || command != nil {
+            let previous = startupTask
+            let bridge = self.bridge
+            startupTask = Task.detached(priority: .utility) {
+                _ = await previous?.value
+                await command?.value
+                if let stopId { _ = bridge.storageScanCancelJSON(jobId: stopId) }
+                return nil
+            }
         }
         activeJobId = nil
+        ownsJob = false
+        cancelWhenStarted = false
     }
 
     func setActiveJobId(_ jobId: String?) {
@@ -231,10 +297,10 @@ final class StorageScanController {
 
     nonisolated private static func execute(
         _ ticket: StorageScanMainActorPublisher.Ticket,
-        bridge: EngineBridge,
+        bridge: any StorageScanBridge,
         publisher: StorageScanMainActorPublisher
     ) async {
-        guard !Task.isCancelled, await publisher.isCurrent(ticket) else { return }
+        guard !Task.isCancelled, await publisher.beginExecution(ticket) else { return }
         let response = switch ticket.request {
         case .poll: bridge.storageScanStatusJSON(jobId: ticket.jobId)
         case .pause: bridge.storageScanPauseJSON(jobId: ticket.jobId)
@@ -249,7 +315,7 @@ final class StorageScanController {
     }
 
     nonisolated private static func selfPoll(
-        bridge: EngineBridge,
+        bridge: any StorageScanBridge,
         publisher: StorageScanMainActorPublisher,
         jobId: String,
         roots: [String],
@@ -270,7 +336,7 @@ final class StorageScanController {
             case .finalizing:
                 let result = bridge.storageScanResultJSON(jobId: jobId)
                 guard !Task.isCancelled, await publisher.phase == .finalizing else { return }
-                let prepared = StorageHygieneDecodePipeline.prepare(
+                let prepared = await StorageHygieneDecodePipeline.prepare(
                     result,
                     roots: roots,
                     maxDepth: maxDepth,
