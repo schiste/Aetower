@@ -69,3 +69,33 @@ fn broken_storage_migration_restores_prior_generation() -> rusqlite::Result<()> 
     assert_eq!(retained, (1, "saved".into()));
     Ok(())
 }
+
+#[test]
+fn legacy_measurement_jobs_get_retry_columns_before_indexes() -> rusqlite::Result<()> {
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(
+        "CREATE TABLE storage_measurement_job(
+             job_id TEXT PRIMARY KEY, root_key TEXT, status TEXT, updated_at_millis INTEGER
+         );
+         INSERT INTO storage_measurement_job VALUES ('saved', 'root', 'queued', 10);",
+    )?;
+    for _ in 0..2 {
+        StorageSizeIndex::prepare_schema(&connection)?;
+        let saved: (i64, Option<i64>, i64) = connection.query_row(
+            "SELECT next_attempt_millis, lease_until_millis, attempt_count
+             FROM storage_measurement_job INDEXED BY idx_storage_measurement_job_status
+             WHERE status='queued' AND job_id='saved'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(saved, (0, None, 0));
+        let queued: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM storage_measurement_job INDEXED BY idx_storage_measurement_job_lease
+             WHERE status='queued' AND lease_until_millis IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(queued, 1);
+    }
+    Ok(())
+}
