@@ -1085,6 +1085,7 @@ public final class AppState {
         processResponsiveness.stop()
         refreshTask.cancel()
         refreshFetchTask.cancel()
+        processActionController.stop()
         processActionRefreshTask?.cancel()
         processActionRefreshTask = nil
         browserTabAutomationTask?.cancel()
@@ -5567,9 +5568,9 @@ public final class AppState {
             actionID: actionID,
             expectedTargets: expectedTargets,
             restoreNiceValue: restoreNiceValue,
-            privilegedHelperApproved: privilegedHelperApproved
+            privilegedHelperApproved: privilegedHelperApproved,
+            onSettled: { [weak self] in self?.scheduleProcessActionSnapshotRefreshPulse() }
         )
-        scheduleProcessActionSnapshotRefreshPulse()
     }
 
     func runVerifiedProcessAction(
@@ -5584,9 +5585,9 @@ public final class AppState {
             action: action,
             reason: reason,
             actionID: actionID,
-            privilegedHelperApproved: privilegedHelperApproved
+            privilegedHelperApproved: privilegedHelperApproved,
+            onSettled: { [weak self] in self?.scheduleProcessActionSnapshotRefreshPulse() }
         )
-        scheduleProcessActionSnapshotRefreshPulse()
     }
 
     private func scheduleProcessActionSnapshotRefreshPulse() {
