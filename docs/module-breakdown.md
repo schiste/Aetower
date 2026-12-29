@@ -8,6 +8,7 @@ define the build. The current Rust members live under `rust/crates/`.
 | Responsibility | Rust members |
 | --- | --- |
 | Types, time and policy | `aetower-model`, `aetower-time`, `aetower-policy` |
+| Display units and precision | `aetower-byte-format` (internal only) |
 | Sampling and hardware | `aetower-collector`, `aetower-gpu`, `aetower-sensors` |
 | Process interpretation | `aetower-identity`, `aetower-attribution`, `aetower-friction`, `aetower-reputation` |
 | History and local storage | `aetower-history`, `aetower-persistence`, `aetower-regression` |
