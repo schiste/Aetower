@@ -33,6 +33,8 @@ use crate::{
     run_entity_pipeline,
 };
 
+mod workers;
+
 const ADAPTER_IDLE_SLEEP: Duration = Duration::from_secs(5);
 const TELEMETRY_DISABLED_SLEEP: Duration = Duration::from_secs(30);
 const HISTORY_MAINTENANCE_INITIAL_DELAY: Duration = Duration::from_secs(5 * 60);
@@ -718,6 +720,32 @@ pub struct Engine {
     regression_worker: Option<JoinHandle<()>>,
 }
 
+// Keep the real startup and rollback paths testable without running collectors.
+trait WorkerSpawner {
+    fn spawn(&mut self, work: impl FnOnce() + Send + 'static) -> JoinHandle<()>;
+}
+
+struct ThreadSpawner;
+
+impl WorkerSpawner for ThreadSpawner {
+    fn spawn(&mut self, work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+        thread::spawn(work)
+    }
+}
+
+struct StartupRollback<'a> {
+    engine: &'a mut Engine,
+    committed: bool,
+}
+
+impl Drop for StartupRollback<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.engine.stop();
+        }
+    }
+}
+
 impl Engine {
     pub fn new() -> Self {
         let app_support_dir = dirs::data_dir()
@@ -812,20 +840,44 @@ impl Engine {
     }
 
     pub fn start(&mut self) {
+        self.start_with(&mut ThreadSpawner);
+    }
+
+    fn start_with(&mut self, spawner: &mut impl WorkerSpawner) {
         if self.running.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.adapters.start_reputation_lookups();
-        self.history_maintenance_cancel
+
+        // Register each handle immediately. If spawning a later thread panics,
+        // the guard stops already-installed workers before the panic propagates.
+        let mut startup = StartupRollback {
+            engine: self,
+            committed: false,
+        };
+        let engine = &mut *startup.engine;
+        engine.adapters.start_reputation_lookups();
+        engine
+            .history_maintenance_cancel
             .store(false, Ordering::SeqCst);
 
+        engine.worker = Some(spawner.spawn(engine.tick_worker()));
+        engine.adapter_worker = Some(spawner.spawn(engine.adapter_worker()));
+        engine.telemetry_worker = Some(spawner.spawn(engine.telemetry_worker()));
+        engine.history_maintenance_worker =
+            Some(spawner.spawn(engine.history_maintenance_worker()));
+        engine.system_marker_worker = Some(spawner.spawn(engine.system_marker_worker()));
+        engine.regression_worker = Some(spawner.spawn(engine.regression_worker()));
+        startup.committed = true;
+    }
+
+    fn tick_worker(&self) -> impl FnOnce() + Send + 'static + use<> {
         let state = Arc::clone(&self.state);
         let history = Arc::clone(&self.history);
         let adapters = self.adapters.clone();
         let persistence = Arc::clone(&self.persistence);
         let running = Arc::clone(&self.running);
         let diagnostics = self.diagnostics.clone();
-        self.worker = Some(thread::spawn(move || {
+        move || {
             let mut collector = Collector::new();
             let mut gpu_sample = aetower_gpu::GpuSample::default();
             // Fans/temps/power are sampled on the slow ~30s cadence but the
@@ -1399,248 +1451,7 @@ impl Engine {
                     sleep_with_stop(&running, target_tick - elapsed);
                 }
             }
-        }));
-
-        let state = Arc::clone(&self.state);
-        let adapters = self.adapters.clone();
-        let running = Arc::clone(&self.running);
-        self.adapter_worker = Some(thread::spawn(move || {
-            while running.load(Ordering::SeqCst) {
-                let capabilities = {
-                    let guard = state.lock();
-                    guard.capabilities.clone()
-                };
-                let has_live_adapter = capabilities.values().any(|capability| {
-                    capability.state == CapabilityState::Granted
-                        && matches!(
-                            capability.kind,
-                            CapabilityKind::ChromiumDebug
-                                | CapabilityKind::DockerSocket
-                                | CapabilityKind::PrivilegedHelper
-                                | CapabilityKind::EndpointSecurity
-                                | CapabilityKind::Chau7
-                        )
-                });
-                if !has_live_adapter {
-                    sleep_with_stop(&running, ADAPTER_IDLE_SLEEP);
-                    continue;
-                }
-                adapters.refresh_caches(&capabilities);
-                sleep_with_stop(&running, ADAPTER_TICK);
-            }
-        }));
-
-        let state = Arc::clone(&self.state);
-        let telemetry = Arc::clone(&self.telemetry);
-        let running = Arc::clone(&self.running);
-        self.telemetry_worker = Some(thread::spawn(move || {
-            while running.load(Ordering::SeqCst) {
-                let (enabled, interval_secs) = {
-                    let exporter = telemetry.lock();
-                    (
-                        exporter.is_enabled(),
-                        exporter.config().export_interval_secs,
-                    )
-                };
-
-                if enabled {
-                    let (snapshot, lag_metrics) = {
-                        let guard = state.lock();
-                        (
-                            Arc::clone(&guard.latest_snapshot),
-                            guard.runtime_lag_metrics.clone(),
-                        )
-                    };
-                    let _ = telemetry.lock().export(snapshot.as_ref(), &lag_metrics);
-                }
-
-                let sleep_for = if enabled {
-                    Duration::from_secs(interval_secs as u64)
-                } else {
-                    TELEMETRY_DISABLED_SLEEP
-                };
-                sleep_with_stop(&running, sleep_for);
-            }
-        }));
-
-        let state = Arc::clone(&self.state);
-        let persistence = Arc::clone(&self.persistence);
-        let diagnostics = self.diagnostics.clone();
-        let running = Arc::clone(&self.running);
-        let maintenance_cancel = Arc::clone(&self.history_maintenance_cancel);
-        self.history_maintenance_worker = Some(thread::spawn(move || {
-            sleep_with_stop(&running, HISTORY_MAINTENANCE_INITIAL_DELAY);
-            let mut last_busy_defer_log_millis = 0;
-            while running.load(Ordering::SeqCst) {
-                if let Some(reason) = history_maintenance_busy_reason(&state) {
-                    let now = aet_time::now_millis();
-                    if now.saturating_sub(last_busy_defer_log_millis)
-                        >= HISTORY_MAINTENANCE_DEFER_LOG_INTERVAL_MILLIS
-                    {
-                        diagnostics.emit(
-                            DiagnosticsEvent::builder(
-                                DiagnosticsLevel::Info,
-                                DiagnosticsSubsystem::Persistence,
-                                "history-maintenance-deferred",
-                                "Deferred persisted history maintenance while runtime load was elevated.",
-                            )
-                            .field("reason", reason)
-                            .field(
-                                "defer_millis",
-                                HISTORY_MAINTENANCE_BUSY_DEFER_INTERVAL.as_millis(),
-                            )
-                            .build(),
-                        );
-                        last_busy_defer_log_millis = now;
-                    }
-                    sleep_with_stop(&running, HISTORY_MAINTENANCE_BUSY_DEFER_INTERVAL);
-                    continue;
-                }
-                let started = Instant::now();
-                let policy = default_history_retention_policy();
-                let result = if let Some(guard) = persistence.try_lock() {
-                    guard.as_ref().map(|store| {
-                        store.maintain_with_policy_cancellable(
-                            policy,
-                            Arc::clone(&maintenance_cancel),
-                        )
-                    })
-                } else {
-                    None
-                };
-                let elapsed_millis = started.elapsed().as_millis();
-                // Default cadence is HISTORY_MAINTENANCE_INTERVAL. Only when
-                // the post-maintenance store size still exceeds the soft cap
-                // do we accelerate to the aggressive interval so the pruner
-                // catches up before the warning threshold is reached.
-                let mut next_sleep = HISTORY_MAINTENANCE_INTERVAL;
-                match result {
-                    Some(Ok(report)) => {
-                        if report.store_bytes_after > policy.soft_max_store_bytes {
-                            next_sleep = HISTORY_MAINTENANCE_AGGRESSIVE_INTERVAL;
-                        }
-                        if report.cancelled {
-                            diagnostics.emit(
-                                DiagnosticsEvent::builder(
-                                    DiagnosticsLevel::Info,
-                                    DiagnosticsSubsystem::Persistence,
-                                    "history-maintenance-cancelled",
-                                    "Cancelled persisted history maintenance during shutdown.",
-                                )
-                                .field("elapsed_millis", elapsed_millis)
-                                .field("store_bytes_after", report.store_bytes_after)
-                                .field("wal_bytes_after", report.wal_bytes_after)
-                                .field("pruned_rows", report.pruned_rows)
-                                .build(),
-                            );
-                        } else if elapsed_millis >= 5_000 {
-                            diagnostics.emit(
-                                DiagnosticsEvent::builder(
-                                    DiagnosticsLevel::Warn,
-                                    DiagnosticsSubsystem::Persistence,
-                                    "history-maintenance-over-budget",
-                                    "Persisted history maintenance took longer than expected.",
-                                )
-                                .field("elapsed_millis", elapsed_millis)
-                                .field("store_bytes_after", report.store_bytes_after)
-                                .field("wal_bytes_after", report.wal_bytes_after)
-                                .field("pruned_rows", report.pruned_rows)
-                                .build(),
-                            );
-                        }
-                    }
-                    Some(Err(error)) => {
-                        diagnostics.emit(
-                            DiagnosticsEvent::builder(
-                                DiagnosticsLevel::Error,
-                                DiagnosticsSubsystem::Persistence,
-                                "history-maintenance-failed",
-                                "Persisted history maintenance failed.",
-                            )
-                            .field("error", error)
-                            .build(),
-                        );
-                    }
-                    None => {}
-                }
-                sleep_with_stop(&running, next_sleep);
-            }
-        }));
-
-        let diagnostics = self.diagnostics.clone();
-        let running = Arc::clone(&self.running);
-        let system_marker_generation = Arc::clone(&self.system_marker_generation);
-        let worker_generation = system_marker_generation
-            .fetch_add(1, Ordering::SeqCst)
-            .saturating_add(1);
-        self.system_marker_worker = Some(thread::spawn(move || {
-            let since_millis =
-                last_persisted_system_marker_millis(&diagnostics).unwrap_or_else(|| {
-                    aet_time::now_millis().saturating_sub(SYSTEM_MARKER_LOOKBACK_MILLIS)
-                });
-            ingest_recent_system_markers(
-                &diagnostics,
-                &running,
-                &system_marker_generation,
-                worker_generation,
-                since_millis,
-            );
-        }));
-
-        // Regression detector: off-tick, reads persisted history, emits
-        // Regression timeline events. Deduped per (bundle, kind) for the
-        // session so a standing regression isn't re-announced every cycle.
-        let persistence = Arc::clone(&self.persistence);
-        let history = Arc::clone(&self.history);
-        let running = Arc::clone(&self.running);
-        self.regression_worker = Some(thread::spawn(move || {
-            sleep_with_stop(&running, REGRESSION_INITIAL_DELAY);
-            let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
-            while running.load(Ordering::SeqCst) {
-                let now = aet_time::now_millis();
-                let window_start = now.saturating_sub(REGRESSION_WINDOW_MILLIS);
-                // Load without blocking ticks; skip this cycle if the store is busy.
-                let downsampled = match persistence.try_lock() {
-                    Some(guard) => guard
-                        .as_ref()
-                        .and_then(|store| {
-                            store
-                                .load_hourly_range(window_start, now, REGRESSION_MAX_SNAPSHOTS)
-                                .ok()
-                        })
-                        .unwrap_or_default(),
-                    None => Vec::new(),
-                };
-                if !downsampled.is_empty() {
-                    let findings = aetower_regression::detect_regressions(&downsampled, now);
-                    if !findings.is_empty() {
-                        let mut guard = history.lock();
-                        for finding in findings {
-                            let (kind_key, kind_title) = match finding.kind {
-                                aetower_regression::RegressionKind::Memory7dCreep => {
-                                    ("memory-creep", "Memory creep")
-                                }
-                                aetower_regression::RegressionKind::IdleCpuSinceUpdate => {
-                                    ("idle-cpu-update", "Idle CPU rose after update")
-                                }
-                            };
-                            let dedup_key = format!("{}:{kind_key}", finding.bundle_id);
-                            if emitted.insert(dedup_key) {
-                                guard.record_regression(
-                                    now,
-                                    &finding.bundle_id,
-                                    kind_key,
-                                    finding.severity,
-                                    format!("{}: {kind_title}", finding.display_name),
-                                    finding.summary,
-                                );
-                            }
-                        }
-                    }
-                }
-                sleep_with_stop(&running, REGRESSION_INTERVAL);
-            }
-        }));
+        }
     }
 
     pub fn stop(&mut self) {
@@ -3180,6 +2991,123 @@ mod tests {
             assert!(started.elapsed() >= duration);
         });
         worker.join().unwrap();
+    }
+
+    struct SyntheticWorkers<F> {
+        attempts: usize,
+        substitute: F,
+    }
+
+    impl<F: FnMut(usize) -> JoinHandle<()>> WorkerSpawner for SyntheticWorkers<F> {
+        fn spawn(&mut self, _work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+            self.attempts += 1;
+            (self.substitute)(self.attempts)
+        }
+    }
+
+    fn installed_workers(engine: &Engine) -> usize {
+        [
+            &engine.worker,
+            &engine.adapter_worker,
+            &engine.telemetry_worker,
+            &engine.history_maintenance_worker,
+            &engine.system_marker_worker,
+            &engine.regression_worker,
+        ]
+        .into_iter()
+        .filter(|slot| slot.is_some())
+        .count()
+    }
+
+    #[test]
+    fn duplicate_start_is_inert_and_restart_fences_the_old_marker() {
+        let mut engine = engine_with_test_capability();
+        let generation = Arc::clone(&engine.system_marker_generation);
+        let running = Arc::clone(&engine.running);
+        let (release, wait) = std::sync::mpsc::channel();
+        let (report, outcome) = std::sync::mpsc::channel();
+        let mut marker = Some((wait, report));
+        let mut workers = SyntheticWorkers {
+            attempts: 0,
+            substitute: |attempt| {
+                if attempt != 5 {
+                    return thread::spawn(|| {});
+                }
+                // Hold the original marker across stop and a complete restart.
+                let expected = generation.load(Ordering::SeqCst);
+                let generation = Arc::clone(&generation);
+                let running = Arc::clone(&running);
+                let (wait, report) = marker.take().unwrap();
+                thread::spawn(move || {
+                    if wait.recv_timeout(Duration::from_secs(10)).is_ok() {
+                        let current =
+                            system_marker_worker_is_current(&running, &generation, expected);
+                        report.send(current).unwrap();
+                    }
+                })
+            },
+        };
+        engine.start_with(&mut workers);
+        let first = generation.load(Ordering::SeqCst);
+        assert!(system_marker_worker_is_current(
+            &running,
+            &generation,
+            first
+        ));
+        engine.start_with(&mut workers);
+        assert_eq!(workers.attempts, 6);
+        assert_eq!(installed_workers(&engine), 6);
+        assert_eq!(generation.load(Ordering::SeqCst), first);
+
+        engine.stop();
+        assert_eq!(installed_workers(&engine), 0);
+        assert_ne!(generation.load(Ordering::SeqCst), first);
+        engine.start_with(&mut workers);
+        assert_eq!(workers.attempts, 12);
+        assert!(running.load(Ordering::SeqCst));
+        release
+            .send(())
+            .expect("stop must not join an unfinished marker");
+        assert!(!outcome.recv_timeout(Duration::from_secs(10)).unwrap());
+        engine.stop();
+    }
+
+    #[test]
+    fn spawn_failure_rolls_back_before_an_explicit_restart() {
+        let mut engine = engine_with_test_capability();
+        let running = Arc::clone(&engine.running);
+        let (exit, exits) = std::sync::mpsc::channel();
+        let mut workers = SyntheticWorkers {
+            attempts: 0,
+            substitute: |attempt| {
+                assert_ne!(attempt, 4, "injected spawn failure");
+                if attempt > 4 {
+                    return thread::spawn(|| {});
+                }
+                let exit = exit.clone();
+                let running = Arc::clone(&running);
+                thread::spawn(move || {
+                    sleep_with_stop(&running, Duration::from_secs(10));
+                    exit.send(running.load(Ordering::SeqCst)).unwrap();
+                })
+            },
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.start_with(&mut workers);
+        }));
+        assert!(result.is_err());
+        assert_eq!(workers.attempts, 4);
+        assert!(!running.load(Ordering::SeqCst));
+        assert!(engine.history_maintenance_cancel.load(Ordering::SeqCst));
+        assert_eq!(installed_workers(&engine), 0);
+        assert_eq!(exits.try_iter().collect::<Vec<_>>(), [false; 3]);
+
+        engine.start_with(&mut workers);
+        assert_eq!(workers.attempts, 10);
+        assert_eq!(installed_workers(&engine), 6);
+        assert!(running.load(Ordering::SeqCst));
+        assert!(!engine.history_maintenance_cancel.load(Ordering::SeqCst));
+        engine.stop();
     }
 
     #[test]
