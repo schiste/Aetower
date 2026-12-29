@@ -1609,6 +1609,97 @@ fn repository_inventory_roots_projection_preserves_scope_and_reports_read_errors
 }
 
 #[test]
+fn scoped_report_reads_filter_before_decoding_and_preserve_order() -> rusqlite::Result<()> {
+    let guard = storage_index_test_guard();
+    let index = StorageSizeIndex::open();
+    let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    // An out-of-scope payload raises an SQLite error if it reaches projection.
+    sql.execute_batch(
+        "CREATE TABLE scoped_fixture (path TEXT PRIMARY KEY, stamp INTEGER);
+         INSERT INTO scoped_fixture VALUES
+            ('/WorkAX', 0), ('/Work_%', 1), ('/Work_%/sub', 3), ('/Work_%/child', 3),
+            ('/Work_%-sibling', 0), ('/work_%/sub', 0);
+         CREATE VIEW scoped_payload AS
+            SELECT path, stamp, CASE WHEN stamp = 0 THEN json('broken') ELSE '[]' END AS payload
+            FROM scoped_fixture;
+         DROP TABLE storage_repository_inventory_cache;
+         CREATE VIEW storage_repository_inventory_cache AS
+            SELECT path AS repo_root, payload AS discovered_root, '' AS repository_fingerprint,
+                   stamp AS last_seen_millis, stamp AS last_scan_millis FROM scoped_payload;
+         DROP TABLE storage_repository_workspace_rollup;
+         CREATE VIEW storage_repository_workspace_rollup AS
+            SELECT path AS root_path, 0 AS logical_bytes, 0 AS physical_bytes, 0 AS entry_count,
+                   0 AS repository_count, stamp AS measured_at_millis, 0 AS duration_millis,
+                   1 AS complete, payload AS sub_buckets_json FROM scoped_payload;
+         DROP TABLE storage_index_summary;
+         CREATE VIEW storage_index_summary AS
+            SELECT path AS source_root, stamp AS captured_at_millis, length(payload) AS item_count,
+                   0 AS inventory_size_bytes, 0 AS safe_reclaimable_bytes,
+                   0 AS maybe_reclaimable_bytes, 0 AS review_required_bytes,
+                   0 AS dangerous_user_data_bytes FROM scoped_payload;",
+    )?;
+    let roots = [PathBuf::from("/Work_%"), PathBuf::from("/Work_%/sub")];
+    let paths = ["/Work_%", "/Work_%/child", "/Work_%/sub"];
+    assert_eq!(
+        index
+            .load_repository_inventory_cache(&roots)
+            .into_keys()
+            .collect::<Vec<_>>(),
+        paths
+    );
+    assert_eq!(
+        index
+            .load_repository_workspace_rollups(&roots)
+            .into_iter()
+            .map(|rollup| rollup.root_path)
+            .collect::<Vec<_>>(),
+        paths
+    );
+    assert_eq!(
+        index
+            .load_index_summaries(&roots)
+            .into_iter()
+            .map(|row| row.source_root)
+            .collect::<Vec<_>>(),
+        [paths[1], paths[2], paths[0]]
+    );
+    sql.execute("UPDATE scoped_fixture SET stamp = 1", [])?;
+    assert_eq!(index.load_repository_inventory_cache(&[]).len(), 6);
+    assert_eq!(index.load_repository_workspace_rollups(&[]).len(), 6);
+    assert_eq!(index.load_index_summaries(&[]).len(), 6);
+    Ok(())
+}
+
+#[test]
+fn failed_inventory_key_probe_bypasses_cached_report_sections() -> rusqlite::Result<()> {
+    let guard = storage_index_test_guard();
+    let root = guard.directory.display().to_string();
+    let report = || build_storage_hygiene_report_from_index(vec![root.clone()], 2, 1);
+    let initial = report();
+    assert!(
+        !initial
+            .diagnostics
+            .storage_index_status
+            .contains("probe_failed")
+    );
+    let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    // A non-UTF8 key is unreadable, even though its binary prefix matches the root.
+    sql.execute(
+        "INSERT INTO storage_repository_inventory_cache (
+            repo_root, discovered_root, git_config_fingerprint, git_index_fingerprint,
+            first_seen_millis, last_seen_millis, last_scan_millis
+         ) VALUES (CAST(?1 || '/' || x'80' AS TEXT), '', '', '', 1, 1, 1)",
+        params![root],
+    )?;
+    let failed = report();
+    let status = &failed.diagnostics.storage_index_status;
+    assert!(status.contains("repository_inventory_probe_failed"));
+    assert!(status.contains("+sections_fresh"));
+    assert!(!status.contains(&root));
+    Ok(())
+}
+
+#[test]
 fn storage_ownership_generation_activation_is_atomic_and_durable() {
     let guard = storage_index_test_guard();
     let index = StorageSizeIndex::open();

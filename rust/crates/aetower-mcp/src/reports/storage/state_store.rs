@@ -4240,15 +4240,18 @@ impl StorageSizeIndex {
         let Some(connection) = self.connection.as_ref() else {
             return BTreeMap::new();
         };
-        let Ok(mut statement) = connection.prepare(
+        let Ok((predicate, roots_json)) = exact_roots_predicate(roots, "repo_root") else {
+            return BTreeMap::new();
+        };
+        let Ok(mut statement) = connection.prepare(&format!(
             "SELECT repo_root, discovered_root, repository_fingerprint,
                     last_seen_millis, last_scan_millis
              FROM storage_repository_inventory_cache
-             ORDER BY last_seen_millis DESC, repo_root ASC",
-        ) else {
+             WHERE {predicate}"
+        )) else {
             return BTreeMap::new();
         };
-        let Ok(rows) = statement.query_map([], |row| {
+        let Ok(rows) = statement.query_map([roots_json], |row| {
             let repo_root: String = row.get(0)?;
             let entry = RepositoryInventoryCacheEntry {
                 discovered_root: row.get(1)?,
@@ -4261,18 +4264,7 @@ impl StorageSizeIndex {
             return BTreeMap::new();
         };
 
-        let mut repositories = BTreeMap::new();
-        for row in rows.flatten() {
-            let (repo_root, entry) = row;
-            if roots.is_empty()
-                || roots
-                    .iter()
-                    .any(|root| path_is_under_root(&repo_root, root))
-            {
-                repositories.insert(repo_root, entry);
-            }
-        }
-        repositories
+        rows.flatten().collect()
     }
 
     pub(super) fn store_repository_inventory_cache(
@@ -4332,16 +4324,20 @@ impl StorageSizeIndex {
         let Some(connection) = self.connection.as_ref() else {
             return Vec::new();
         };
-        let Ok(mut statement) = connection.prepare(
+        let Ok((predicate, roots_json)) = exact_roots_predicate(roots, "root_path") else {
+            return Vec::new();
+        };
+        let Ok(mut statement) = connection.prepare(&format!(
             "SELECT root_path, logical_bytes, physical_bytes, entry_count,
                     repository_count, measured_at_millis, duration_millis,
                     complete, sub_buckets_json
              FROM storage_repository_workspace_rollup
-             ORDER BY root_path ASC",
-        ) else {
+             WHERE {predicate}
+             ORDER BY root_path ASC"
+        )) else {
             return Vec::new();
         };
-        let Ok(rows) = statement.query_map([], |row| {
+        let Ok(rows) = statement.query_map([roots_json], |row| {
             let sub_buckets_json: String = row.get(8)?;
             Ok(StorageRepositoryWorkspaceRollup {
                 root_path: row.get(0)?,
@@ -4357,14 +4353,7 @@ impl StorageSizeIndex {
         }) else {
             return Vec::new();
         };
-        rows.flatten()
-            .filter(|rollup| {
-                roots.is_empty()
-                    || roots
-                        .iter()
-                        .any(|root| path_is_under_root(&rollup.root_path, root))
-            })
-            .collect()
+        rows.flatten().collect()
     }
 
     pub(super) fn load_repository_workspace_roots(&self) -> Vec<StorageRepositoryWorkspaceRoot> {
@@ -5665,26 +5654,23 @@ impl StorageSizeIndex {
         let Some(connection) = self.connection.as_ref() else {
             return Vec::new();
         };
-        let Ok(mut statement) = connection.prepare(
+        let Ok((predicate, roots_json)) = exact_roots_predicate(roots, "source_root") else {
+            return Vec::new();
+        };
+        let Ok(mut statement) = connection.prepare(&format!(
             "SELECT source_root, item_count, inventory_size_bytes,
                     safe_reclaimable_bytes, maybe_reclaimable_bytes, review_required_bytes,
                     dangerous_user_data_bytes
              FROM storage_index_summary
-             ORDER BY captured_at_millis DESC, source_root ASC",
-        ) else {
+             WHERE {predicate}
+             ORDER BY captured_at_millis DESC, source_root ASC"
+        )) else {
             return Vec::new();
         };
-        let Ok(rows) = statement.query_map([], storage_index_summary_row_from_sql) else {
+        let Ok(rows) = statement.query_map([roots_json], storage_index_summary_row_from_sql) else {
             return Vec::new();
         };
-        rows.flatten()
-            .filter(|row| {
-                roots.is_empty()
-                    || roots
-                        .iter()
-                        .any(|root| path_is_under_root(&row.source_root, root))
-            })
-            .collect()
+        rows.flatten().collect()
     }
 
     pub(super) fn load_top_offenders(

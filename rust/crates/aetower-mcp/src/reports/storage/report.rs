@@ -900,15 +900,15 @@ pub(super) fn invalidate_index_report_sections_memo() {
 fn repository_fingerprint_memo_key(
     storage_index: &StorageSizeIndex,
     requested_roots: &[PathBuf],
-) -> Vec<(String, String)> {
-    storage_index
-        .load_repository_inventory_cache(requested_roots)
-        .into_keys()
+) -> Result<Vec<(String, String)>, String> {
+    let roots = storage_index.load_repository_inventory_roots(requested_roots)?;
+    Ok(roots
+        .into_iter()
         .map(|repo_root| {
             let fingerprint = repository_inventory_fingerprint(Path::new(&repo_root));
             (repo_root, fingerprint)
         })
-        .collect()
+        .collect())
 }
 
 fn compute_index_report_sections(
@@ -970,15 +970,20 @@ fn index_report_sections(
         .iter()
         .map(|root| root.display().to_string())
         .collect::<Vec<_>>();
+    // A failed probe must never match or populate a valid empty inventory.
     let repository_fingerprint_key =
-        repository_fingerprint_memo_key(storage_index, requested_roots);
+        repository_fingerprint_memo_key(storage_index, requested_roots).inspect_err(|_| {
+            metrics
+                .storage_index_status
+                .push_str(":repository_inventory_probe_failed")
+        });
     let mut memo = lock_or_recover(&INDEX_REPORT_SECTIONS_MEMO);
     let dirty_stamp = INDEX_REPORT_SECTIONS_DIRTY.load(AtomicOrdering::Acquire);
-    if let Some(entry) = memo.as_ref()
+    if let (Some(entry), Ok(key)) = (memo.as_ref(), &repository_fingerprint_key)
         && entry.dirty_stamp == dirty_stamp
         && generation.is_some_and(|generation| generation == entry.generation)
         && entry.roots_key == roots_key
-        && entry.repository_fingerprint_key == repository_fingerprint_key
+        && &entry.repository_fingerprint_key == key
     {
         metrics.discovered_repository_count = entry.sections.discovered_repository_count;
         return (entry.sections.clone(), true);
@@ -991,7 +996,9 @@ fn index_report_sections(
         now_millis,
         metrics,
     );
-    if let Some(generation) = generation {
+    if let (Some(generation), Ok(repository_fingerprint_key)) =
+        (generation, repository_fingerprint_key)
+    {
         // Stored under the stamp read before the compute: if a writer bumped
         // the counter mid-compute, the entry stops matching on its next probe.
         *memo = Some(IndexReportSectionsMemo {
