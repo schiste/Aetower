@@ -34,7 +34,7 @@ pub(super) struct StorageScanPersistedRecord {
 }
 
 /// Directory holding the persistent storage index database. Unit tests get a
-/// process-scoped temporary directory so they neither pollute the user's live
+/// thread-local temporary directory shared with their workers so they neither pollute the user's live
 /// index nor race the running app for the WAL writer lock.
 #[cfg(not(test))]
 fn storage_index_directory() -> Option<PathBuf> {
@@ -45,32 +45,117 @@ fn storage_index_directory() -> Option<PathBuf> {
 thread_local! {
     pub(super) static DIRTY_ROLLUP_READS: Cell<usize> = const { Cell::new(0) };
     pub(super) static PRIOR_ROLLUP_READS: Cell<usize> = const { Cell::new(0) };
-    static STORAGE_INDEX_TEST_DIRECTORY_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static TEST_INDEX: RefCell<Option<Arc<TestIndex>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct TestIndex {
+    pub(super) directory: PathBuf,
+}
+
+#[cfg(test)]
+impl TestIndex {
+    pub(super) fn fresh() -> Arc<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        loop {
+            let directory = std::env::temp_dir().join(format!(
+                "aetower-storage-index-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+            ));
+            // Never remove a pre-existing directory, even after PID reuse.
+            match fs::DirBuilder::new().mode(0o700).create(&directory) {
+                Ok(()) => return Arc::new(Self { directory }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create private test index: {error}"),
+            }
+        }
+    }
+
+    pub(super) fn current() -> Arc<Self> {
+        TEST_INDEX.with(|slot| Arc::clone(slot.borrow_mut().get_or_insert_with(Self::fresh)))
+    }
+
+    pub(super) fn enter(self: &Arc<Self>) -> TestIndexScope {
+        TestIndexScope {
+            previous: TEST_INDEX.replace(Some(Arc::clone(self))),
+            _thread_bound: std::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestIndex {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.directory)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("remove test index {}: {error}", self.directory.display());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) struct TestIndexScope {
+    previous: Option<Arc<TestIndex>>,
+    // The override must be restored by the same thread that installed it.
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(test)]
+impl Drop for TestIndexScope {
+    fn drop(&mut self) {
+        TEST_INDEX.set(self.previous.take());
+    }
 }
 
 #[cfg(test)]
 fn storage_index_directory() -> Option<PathBuf> {
-    if let Some(directory) =
-        STORAGE_INDEX_TEST_DIRECTORY_OVERRIDE.with(|override_dir| override_dir.borrow().clone())
-    {
-        return Some(directory);
-    }
-    static TEST_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    Some(
-        TEST_DIRECTORY
-            .get_or_init(|| {
-                std::env::temp_dir()
-                    .join(format!("aetower-storage-index-test-{}", std::process::id()))
-            })
-            .clone(),
-    )
+    Some(TestIndex::current().directory.clone())
 }
 
 #[cfg(test)]
-pub(super) fn replace_storage_index_directory_for_test(
-    directory: Option<PathBuf>,
-) -> Option<PathBuf> {
-    STORAGE_INDEX_TEST_DIRECTORY_OVERRIDE.with(|override_dir| override_dir.replace(directory))
+#[test]
+fn explicit_index_scope_is_inherited_and_restored() {
+    let owner = TestIndex::fresh();
+    let path = owner.directory.clone();
+    let child = Arc::clone(&owner);
+    let worker = std::thread::spawn(move || {
+        let local = storage_index_directory();
+        {
+            let _scope = child.enter();
+            assert_eq!(storage_index_directory().as_ref(), Some(&child.directory));
+            assert_ne!(storage_index_directory(), local);
+            assert!(child.directory.exists());
+        }
+        assert_eq!(storage_index_directory(), local);
+    });
+    drop(owner);
+    worker.join().expect("index owner thread");
+    assert!(!path.exists());
+}
+
+#[cfg(test)]
+#[test]
+fn test_indexes_are_private_and_reclaimed() {
+    let source = include_str!("state_store.rs");
+    assert!(
+        !source.contains(concat!("static TEST_DIRECTORY:", " OnceLock<PathBuf>")),
+        "a process-wide test database leaks state between tests"
+    );
+    let parent = storage_index_directory().expect("test index");
+    let other = std::thread::spawn(|| {
+        let path = storage_index_directory().expect("independent test index");
+        std::fs::create_dir_all(&path).expect("create fixture");
+        assert_eq!(storage_index_directory().as_ref(), Some(&path));
+        path
+    })
+    .join()
+    .expect("test index worker");
+    assert_ne!(parent, other);
+    assert!(!other.exists(), "an exited test left its index behind");
 }
 
 pub(super) struct StorageScanStateStore;

@@ -797,9 +797,13 @@ impl StorageScanJobManager {
         }
 
         let job_for_thread = Arc::clone(&job);
+        #[cfg(test)]
+        let index = state_store::TestIndex::current();
         match thread::Builder::new()
             .name("aetower-storage-scan".to_owned())
             .spawn(move || {
+                #[cfg(test)]
+                let _scope = index.enter();
                 run_storage_scan_job(self, Arc::clone(&job_for_thread));
                 self.retire(&job_for_thread);
                 self.expire_finished();

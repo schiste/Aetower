@@ -1336,3 +1336,17 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - Both panels failed the ownership guard in 0.191 s. Each appearance now registers a stable view identifier and each disappearance removes only that identifier. Independent history and diagnostics sets notify AppState on the first arrival and last departure. Existing public setters retain separate ownership from SwiftUI. The history filter itself remains shared.
 - Three window lifetime tests and a Swift fixture using the actual visibility methods passed. The fixture covered two owners, duplicate arrivals, unmatched closures, reopening and interleaving with the public setters. Eleven targeted static cases, parser, reachability and strict SwiftLint passed. Reviewed for state changes between registering and canceling a view, including canceled tasks.
 - Integrated local checks passed 386 MCP and 346 other Rust cases, 647 script cases including two Darwin-only skips, strict Apple-target and Linux Clippy, dependency policy, Semgrep, ShellCheck and production duplication limits (1.35% Rust and 0.87% Swift). The final native result must come from the single integration run. None of the follow-up PRs requests a Mac runner.
+
+## Rust test isolation · Storage SQLite ownership
+
+### A · Discovery on 2949fdc
+
+- `rust/crates/aetower-mcp/src/reports/storage/state_store.rs:45–74` uses a process-wide fallback SQLite path outside explicit fixtures. Eight-thread baseline passed all 386 automatic cases, but left a 4,116,480-byte shared database on disk. A successful run cannot rule out interference. Use distinct test-thread ownership with cleanup after the last user.
+- `storage/tests/mod.rs:5–16,60–76` serializes even independent databases and deletes predictable directories before claiming them. Use atomic private directory creation and scoped, nestable ownership. Preserve repeated fresh fixtures inside the same test.
+- `storage/jobs.rs:799–805` and `storage/jobs/concurrency_tests.rs:6–18` launch workers and ten callers that must share the initiating test's database. Carry the owner explicitly across those threads. Keep production paths, SQLite settings, the real concurrent writes and the hosted test runner unchanged until verified.
+
+### B–D · Independent SQLite lifetimes
+
+- The isolated Rust gate failed on the process-wide fallback in 0.446 s. Two native tests then passed in 0.460 s including compilation. Independent threads get separate private directories. Explicit nested scopes restore prior ownership. Workers and concurrent callers hold the originating reference until completion.
+- Atomic directory creation skips existing entries without deleting them. Last-owner cleanup reported no errors. Both fresh eight-thread and serial runs passed 388 automatic MCP tests with one manual harness ignored and zero residual test-index directories, compared with one shared database before. The test-specific global mutex is gone. Production database and scan behavior is unchanged.
+- Both strict Rust targets, rustfmt, reachability, quality guard, 647 script cases including two Darwin skips and both duplication checks passed. Reviewed worker lifetime, early returns, unwind and sharing of real SQLite writes. The shared report cache and other process-level test state remain reasons to retain serial CI until wider stress testing.

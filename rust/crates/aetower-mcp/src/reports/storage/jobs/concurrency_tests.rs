@@ -5,12 +5,15 @@ const CALLERS: usize = 10;
 
 fn simultaneous<T: Send>(submit: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let barrier = Barrier::new(CALLERS);
+    let owner = state_store::TestIndex::current();
     thread::scope(|scope| {
         let workers = (0..CALLERS)
             .map(|index| {
                 let submit = &submit;
                 let barrier = &barrier;
+                let owner = &owner;
                 scope.spawn(move || {
+                    let _scope = owner.enter();
                     barrier.wait();
                     submit(index)
                 })
