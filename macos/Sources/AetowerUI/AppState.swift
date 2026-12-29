@@ -6,6 +6,69 @@ import UniformTypeIdentifiers
 import UserNotifications
 import AetowerBridge
 
+/// Components and lineage can describe the same PID. A zero is missing
+/// evidence, while two different positive starts are ambiguous.
+enum ProcessReportStart: Equatable, Sendable {
+    case absent, unknown, known(UInt64), conflicting
+
+    mutating func include(_ millis: UInt64) {
+        guard millis > 0 else {
+            if self == .absent { self = .unknown }
+            return
+        }
+        switch self {
+        case .absent, .unknown: self = .known(millis)
+        case .known(let previous) where previous != millis: self = .conflicting
+        default: break
+        }
+    }
+}
+
+enum ProcessReportIdentity: Equatable, Sendable {
+    case native(UInt64)
+    case snapshot(UInt64)
+
+    init?(start: ProcessReportStart, nativeMicros: UInt64?) {
+        if let nativeMicros, nativeMicros > 0 {
+            self = .native(nativeMicros)
+            guard matches(start) else { return nil }
+        } else if case .known(let millis) = start, millis > 0 {
+            self = .snapshot(millis)
+        } else {
+            return nil
+        }
+    }
+
+    func matches(_ start: ProcessReportStart) -> Bool {
+        switch (self, start) {
+        case (_, .conflicting): return false
+        case (.snapshot(let expected), .known(let millis)): return expected == millis
+        case (.snapshot, _): return false
+        case (.native(let micros), .known(let millis)):
+            // The collector currently exposes whole seconds. Keep any finer
+            // precision present on an inspection or future snapshot.
+            return millis % 1_000 == 0
+                ? micros / 1_000_000 == millis / 1_000
+                : micros / 1_000 == millis
+        case (.native, _): return true
+        }
+    }
+
+    func matches(start: ProcessReportStart, nativeMicros: UInt64?) -> Bool {
+        self == Self(start: start, nativeMicros: nativeMicros)
+    }
+
+    func accepts(_ reportedPID: UInt32, for pid: UInt32, startMillis: UInt64? = nil) -> Bool {
+        guard reportedPID == pid else { return false }
+        guard let startMillis, startMillis > 0 else { return true }
+        return matches(.known(startMillis))
+    }
+}
+
+func pruneExpiredCooldowns(_ dates: inout [String: Date], now: Date, interval: TimeInterval) {
+    dates = dates.filter { now.timeIntervalSince($0.value) < interval }
+}
+
 /// Notification categories driven by the unified timeline evaluator. `rawValue`
 /// is used in cooldown keys; `notificationTitle` is the user-facing heading.
 private enum NotificationCategory: String {
@@ -604,7 +667,9 @@ public final class AppState {
     /// key must be absent from the live snapshot on two consecutive passes
     /// (operator-state cadence, ~30s apart) before its cached report is dropped.
     private var stalePruneEntityIds: Set<String> = []
-    private var stalePrunePids: Set<UInt32> = []
+    @ObservationIgnored private var stalePrunePids: Set<UInt32> = []
+    @ObservationIgnored private var processReportStarts: [UInt32: ProcessReportStart] = [:]
+    @ObservationIgnored private var processReportIdentities: [UInt32: ProcessReportIdentity] = [:]
     /// Live tokens from views that need the full SystemSnapshot decode.
     /// While empty, the expensive full fetch drops to the evaluator floor
     /// cadence (every `fullSnapshotFloorTicks` refreshes) so automation,
@@ -637,6 +702,7 @@ public final class AppState {
     private let bridgeRequests = BridgeRequests()
     private let historyWorker = BridgeReadQueue("history")
     private let inspectionWorker = BridgeReadQueue("inspection")
+    private let processIdentityWorker = BridgeReadQueue("process-identity")
     private let samplingWorker = BridgeReadQueue("sampling")
     private let telemetryWorker = BridgeReadQueue("telemetry")
     @ObservationIgnored
@@ -800,7 +866,6 @@ public final class AppState {
     private var lastOperatorStateRefreshDate = Date.distantPast
     @ObservationIgnored
     private var entityAnalysisLoadingKeys = Set<String>()
-    @ObservationIgnored
     private var entityAnalysisErrorMessages: [String: String] = [:]
     @ObservationIgnored
     private var entityAnalysisUpdatedAtByKey: [String: Date] = [:]
@@ -2033,6 +2098,10 @@ public final class AppState {
                 diagnosticsOverview = operatorState.diagnosticsOverview
                 historyStoreSummary = operatorState.historyStoreSummary
                 lastOperatorStateRefreshDate = Date()
+                let now = lastOperatorStateRefreshDate
+                pruneExpiredCooldowns(&lastAnomalyNotificationDates, now: now, interval: anomalyNotificationCooldown)
+                pruneExpiredCooldowns(&lastBudgetBreachDates, now: now, interval: anomalyNotificationCooldown)
+                pruneExpiredCooldowns(&lastTimelineNotificationDates, now: now, interval: anomalyNotificationCooldown)
                 localMcpController.refreshHealthSnapshot()
                 refreshRepositoryInventorySignalsIfQuiescent()
                 refreshStorageEstimateIfQuiescent()
@@ -2686,9 +2755,6 @@ public final class AppState {
     /// subjects (plus one grace pass) caps long-session memory growth.
     private func pruneOnDemandReportCaches(snapshot: SystemSnapshot) {
         let liveEntityIds = Set(snapshot.entities.map(\.entityId))
-        let componentPids = snapshot.entities.flatMap { $0.components.compactMap(\.processId) }
-        let lineagePids = snapshot.entities.flatMap { $0.processLineage.map(\.pid) }
-        let livePids = Set(componentPids + lineagePids)
 
         let entityKeys = Set(entityAnomalyExplanations.keys)
             .union(entityProcessTreeReports.keys)
@@ -2705,16 +2771,88 @@ public final class AppState {
         }
         stalePruneEntityIds = missingEntityIds
 
-        let pidKeys = Set(processInspections.keys)
-            .union(processOpenResources.keys)
-            .union(processSamples.keys)
-        let missingPids = pidKeys.subtracting(livePids)
+        let missingPids = Set(processReportStarts.compactMap { $0.value == .absent ? $0.key : nil })
         for pid in stalePrunePids.intersection(missingPids) {
-            processInspections.removeValue(forKey: pid)
-            processOpenResources.removeValue(forKey: pid)
-            processSamples.removeValue(forKey: pid)
+            retireProcessReports(pid)
         }
-        stalePrunePids = missingPids
+        stalePrunePids = missingPids.intersection(processReportStarts.keys)
+        recheckNativeProcessReports()
+    }
+
+    // Two launches can share the collector's whole-second timestamp. Recheck
+    // only tracked native starts on the slower operator cadence, off the UI.
+    private func recheckNativeProcessReports() {
+        let expected = processReportIdentities.filter { pid, identity in
+            guard case .native = identity else { return false }
+            return processReportStarts[pid] != .absent
+        }
+        guard !expected.isEmpty else { return }
+        let worker = processIdentityWorker
+        bridgeRequests.replace(.analysis("process-report-launches")) { [weak self] in
+            guard let changed = await worker.read({
+                expected.compactMap { pid, identity -> UInt32? in
+                    guard !Task.isCancelled, let start = Self.nativeProcessStart(pid),
+                          identity != .native(start) else { return nil }
+                    return pid
+                }
+            }), !Task.isCancelled, let self else { return }
+            for pid in changed where self.processReportIdentities[pid] == expected[pid] {
+                self.retireProcessReports(pid)
+            }
+        }
+    }
+
+    private func processStarts(in snapshot: SystemSnapshot, for pids: Set<UInt32>) -> [UInt32: ProcessReportStart] {
+        var starts: [UInt32: ProcessReportStart] = [:]
+        for entity in snapshot.entities {
+            for component in entity.components where component.kind != .adapterContext {
+                if let pid = component.processId, pids.contains(pid) {
+                    starts[pid, default: .unknown].include(component.startTimeMillis)
+                }
+            }
+            for node in entity.processLineage where pids.contains(node.pid) {
+                starts[node.pid, default: .unknown].include(node.startTimeMillis)
+            }
+        }
+        return starts
+    }
+
+    private func pruneProcessReports(snapshot: SystemSnapshot) {
+        guard !processReportStarts.isEmpty else { return }
+        let tracked = Set(processReportStarts.keys)
+        let starts = processStarts(in: snapshot, for: tracked)
+        for pid in tracked {
+            let current = starts[pid] ?? .absent
+            // Absent rows retain the existing two-pass grace. Reuse never does.
+            if current != .absent {
+                stalePrunePids.remove(pid)
+                let matches = processReportIdentities[pid]?.matches(current)
+                    ?? (processReportStarts[pid] == current)
+                if !matches {
+                    retireProcessReports(pid)
+                    continue
+                }
+            }
+            processReportStarts[pid] = current
+        }
+    }
+
+    private func retireProcessReports(_ pid: UInt32, keeping active: EntityAnalysisKind? = nil) {
+        processReportIdentities[pid] = nil
+        processReportStarts[pid] = nil
+        stalePrunePids.remove(pid)
+        processInspections[pid] = nil
+        processOpenResources[pid] = nil
+        processSamples[pid] = nil
+        for kind in [EntityAnalysisKind.processInspect, .processResources, .processSample] {
+            let key = entityAnalysisKey(processAnalysisKey(pid), kind: kind)
+            if kind != active {
+                bridgeRequests.cancel(.analysis(key))
+                entityAnalysisLoadingKeys.remove(key)
+            }
+            entityAnalysisErrorMessages[key] = nil
+            entityAnalysisUpdatedAtByKey[key] = nil
+        }
     }
 
     public func setHistoryWindow(seconds: TimeInterval) {
@@ -5128,47 +5266,95 @@ public final class AppState {
         return parts.joined(separator: "|")
     }
 
+    private nonisolated static func nativeProcessStart(_ pid: UInt32) -> UInt64? {
+        guard let value = Int32(exactly: pid), value > 0 else { return nil }
+        return WindowServerResponsivenessProbe.startTimeMicros(pid: value)
+    }
+
+    private func rejectProcessReport(_ pid: UInt32, kind: EntityAnalysisKind) {
+        let start = processReportStarts[pid] ?? .absent
+        retireProcessReports(pid)
+        processReportStarts[pid] = start
+        let key = entityAnalysisKey(processAnalysisKey(pid), kind: kind)
+        entityAnalysisErrorMessages[key] = "Could not verify the process start time. Refresh the process list and try again."
+    }
+
+    private func beginProcessReport(
+        _ pid: UInt32, kind: EntityAnalysisKind, nativeMicros: UInt64?
+    ) -> ProcessReportIdentity? {
+        let start = processReportStarts[pid] ?? .absent
+        guard let identity = ProcessReportIdentity(start: start, nativeMicros: nativeMicros) else {
+            rejectProcessReport(pid, kind: kind)
+            return nil
+        }
+        if let previous = processReportIdentities[pid], previous != identity {
+            retireProcessReports(pid, keeping: kind)
+            processReportStarts[pid] = start
+        }
+        processReportIdentities[pid] = identity
+        return identity
+    }
+
+    private func runProcessReport(
+        pid: UInt32,
+        kind: EntityAnalysisKind,
+        fallback: String,
+        operation: @escaping @MainActor () async -> JsonQueryResult?,
+        publish: @escaping @MainActor (AppState, JsonQueryResult, ProcessReportIdentity) -> Bool
+    ) {
+        if processReportStarts[pid] == nil {
+            processReportStarts[pid] = processStarts(in: snapshot, for: [pid])[pid] ?? .absent
+        }
+        let probe = processIdentityWorker
+        let key = entityAnalysisKey(processAnalysisKey(pid), kind: kind)
+        setEntityAnalysisLoading(processAnalysisKey(pid), kind: kind, isLoading: true)
+        bridgeRequests.replace(.analysis(key)) { [weak self] in
+            guard let before = await probe.read({ Self.nativeProcessStart(pid) }), !Task.isCancelled,
+                  let identity = self?.beginProcessReport(pid, kind: kind, nativeMicros: before),
+                  let result = await operation(), !Task.isCancelled,
+                  let after = await probe.read({ Self.nativeProcessStart(pid) }), !Task.isCancelled,
+                  let self, self.processReportIdentities[pid] == identity else { return }
+
+            guard identity.matches(start: self.processReportStarts[pid] ?? .absent, nativeMicros: after),
+                  publish(self, result, identity) else {
+                self.rejectProcessReport(pid, kind: kind)
+                return
+            }
+            self.finishEntityAnalysis(self.processAnalysisKey(pid), kind: kind, result: result, fallback: fallback)
+        }
+    }
+
     func runProcessInspection(pid: UInt32) {
         let worker = inspectionWorker
         let bridge = self.bridge
-        setEntityAnalysisLoading(processAnalysisKey(pid), kind: .processInspect, isLoading: true)
-        bridgeRequests.replace(.analysis(entityAnalysisKey(processAnalysisKey(pid), kind: .processInspect))) { [weak self] in
-            guard let result = await worker.read({
-                bridge.processInspectJSON(pid: pid)
-            }), !Task.isCancelled else { return }
-            guard let self else { return }
-            self.processInspections[pid] = self.decodeJsonQueryResult(
-                result,
-                as: ProcessInspectionReportModel.self
-            )
-            self.finishEntityAnalysis(
-                self.processAnalysisKey(pid),
-                kind: .processInspect,
-                result: result,
-                fallback: "Process inspection could not be collected."
-            )
+        runProcessReport(
+            pid: pid, kind: .processInspect, fallback: "Process inspection could not be collected.",
+            operation: {
+                await worker.read({ bridge.processInspectJSON(pid: pid) })
+            }
+        ) { state, result, identity in
+            let report = state.decodeJsonQueryResult(result, as: ProcessInspectionReportModel.self)
+            if let report, !identity.accepts(report.pid, for: pid, startMillis: report.startTimeMillis) {
+                return false
+            }
+            state.processInspections[pid] = report
+            return true
         }
     }
 
     func runProcessOpenResources(pid: UInt32, limit: UInt32 = 80) {
         let worker = inspectionWorker
         let bridge = self.bridge
-        setEntityAnalysisLoading(processAnalysisKey(pid), kind: .processResources, isLoading: true)
-        bridgeRequests.replace(.analysis(entityAnalysisKey(processAnalysisKey(pid), kind: .processResources))) { [weak self] in
-            guard let result = await worker.read({
-                bridge.processOpenResourcesJSON(pid: pid, limit: limit)
-            }), !Task.isCancelled else { return }
-            guard let self else { return }
-            self.processOpenResources[pid] = self.decodeJsonQueryResult(
-                result,
-                as: ProcessOpenResourcesReportModel.self
-            )
-            self.finishEntityAnalysis(
-                self.processAnalysisKey(pid),
-                kind: .processResources,
-                result: result,
-                fallback: "Open files and sockets could not be collected."
-            )
+        runProcessReport(
+            pid: pid, kind: .processResources, fallback: "Open files and sockets could not be collected.",
+            operation: {
+                await worker.read({ bridge.processOpenResourcesJSON(pid: pid, limit: limit) })
+            }
+        ) { state, result, identity in
+            let report = state.decodeJsonQueryResult(result, as: ProcessOpenResourcesReportModel.self)
+            if let report, !identity.accepts(report.pid, for: pid) { return false }
+            state.processOpenResources[pid] = report
+            return true
         }
     }
 
@@ -5211,26 +5397,18 @@ public final class AppState {
     func runProcessSample(pid: UInt32, durationSeconds: UInt32 = 3, topStacks: UInt32 = 6) {
         let worker = samplingWorker
         let bridge = self.bridge
-        setEntityAnalysisLoading(processAnalysisKey(pid), kind: .processSample, isLoading: true)
-        bridgeRequests.replace(.analysis(entityAnalysisKey(processAnalysisKey(pid), kind: .processSample))) { [weak self] in
-            guard let result = await worker.read({
-                bridge.processSampleJSON(
-                    pid: pid,
-                    durationSeconds: durationSeconds,
-                    topStacks: topStacks
-                )
-            }), !Task.isCancelled else { return }
-            guard let self else { return }
-            self.processSamples[pid] = self.decodeJsonQueryResult(
-                result,
-                as: ProcessSampleReportModel.self
-            )
-            self.finishEntityAnalysis(
-                self.processAnalysisKey(pid),
-                kind: .processSample,
-                result: result,
-                fallback: "Process sample could not be collected."
-            )
+        runProcessReport(
+            pid: pid, kind: .processSample, fallback: "Process sample could not be collected.",
+            operation: {
+                await worker.read({
+                    bridge.processSampleJSON(pid: pid, durationSeconds: durationSeconds, topStacks: topStacks)
+                })
+            }
+        ) { state, result, identity in
+            let report = state.decodeJsonQueryResult(result, as: ProcessSampleReportModel.self)
+            if let report, !identity.accepts(report.pid, for: pid) { return false }
+            state.processSamples[pid] = report
+            return true
         }
     }
 
@@ -6067,6 +6245,7 @@ public final class AppState {
         publishHotSlices: Bool = true,
         forceHotPublication: Bool = false
     ) -> Bool {
+        pruneProcessReports(snapshot: snapshot)
         let didPublishHotSlices = publishHotSlices
             && shouldPublishHotSlices(snapshot, force: forceHotPublication)
         if didPublishHotSlices {

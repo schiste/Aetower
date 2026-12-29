@@ -107,7 +107,7 @@ final class WindowServerResponsivenessProbe: @unchecked Sendable {
         return String(validating: path.lazy.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
-    private static func startTimeMicros(pid: Int32) -> UInt64? {
+    static func startTimeMicros(pid: Int32) -> UInt64? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
