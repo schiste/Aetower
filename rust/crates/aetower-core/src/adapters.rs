@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     net::TcpStream,
@@ -29,6 +29,7 @@ use url::Url;
 mod cdp;
 mod registry;
 mod reputation;
+mod signing;
 #[cfg(target_os = "macos")]
 mod version;
 mod version_cache;
@@ -124,11 +125,7 @@ struct AdapterState {
     chau7_consecutive_failures: u32,
     chau7_last_error: Option<String>,
     cached_chau7_snapshot: Option<crate::chau7::Chau7Snapshot>,
-    /// Code-signing verdicts keyed by executable path. Resolving a signature
-    /// forks `codesign` (~10-30ms), so we cache per binary and only ever
-    /// resolve for entities that currently hold network connections — keeping
-    /// the cost off the hot snapshot path and within the bench budget.
-    signing_cache: HashMap<String, (String, bool)>,
+    signing_cache: Arc<signing::Cache>,
     reputation: reputation::Reputation,
     /// App version (`CFBundleShortVersionString`) keyed by `.app` bundle path.
     version_cache: Arc<version_cache::VersionCache>,
@@ -339,7 +336,7 @@ impl Default for AdapterManager {
             chau7_consecutive_failures: 0,
             chau7_last_error: None,
             cached_chau7_snapshot: None,
-            signing_cache: HashMap::new(),
+            signing_cache: Arc::default(),
             reputation: reputation::Reputation::default(),
             version_cache: Arc::default(),
         }));
@@ -778,7 +775,7 @@ impl AdapterManager {
             privileged_helper_sample,
             endpoint_security_sample,
             chau7_snapshot,
-            mut signing_cache,
+            mut signing,
             version_cache,
         ) = {
             let guard = self.state.lock();
@@ -810,17 +807,10 @@ impl AdapterManager {
                 privileged_helper_sample,
                 endpoint_security_sample,
                 chau7_snapshot,
-                guard.signing_cache.clone(),
+                signing::SigningPass::new(Arc::clone(&guard.signing_cache)),
                 guard.version_cache.clone(),
             )
         };
-        // Tracks paths resolved during this pass so we can write them back into
-        // the shared cache after the entity loop (codesign runs lock-free).
-        let mut newly_signed: Vec<(String, (String, bool))> = Vec::new();
-        // Remaining budget for background (non-connected) codesign resolutions
-        // this pass — bounds the amortized coverage fill so no single tick spikes.
-        let mut signing_budget = MAX_BACKGROUND_SIGNING_PER_TICK;
-
         for entity in entities.iter_mut() {
             if matches!(
                 entity.entity_kind,
@@ -1002,34 +992,8 @@ impl AdapterManager {
                 }
             }
 
-            // Resolve code-signing classification with amortized full coverage.
-            // A cached verdict is always applied (a pure hash hit). On a miss we
-            // resolve eagerly for network-connected entities — the bounded set
-            // the firewall-lite rules care about, classified with no delay — and
-            // otherwise resolve under a small per-tick budget so coverage extends
-            // to the rest of the running set over a handful of ticks without
-            // spiking any single snapshot. Each resolved verdict is cached, so
-            // steady state is all hash hits.
-            if let Some(path) = entity.executable_path.clone() {
-                let connected = !entity.network_connections.is_empty();
-                let verdict = if let Some(hit) = signing_cache.get(&path) {
-                    Some(hit.clone())
-                } else if connected || signing_budget > 0 {
-                    let resolved = resolve_signing_classification(&path);
-                    signing_cache.insert(path.clone(), resolved.clone());
-                    newly_signed.push((path, resolved.clone()));
-                    if !connected {
-                        signing_budget -= 1;
-                    }
-                    Some(resolved)
-                } else {
-                    None
-                };
-                if let Some(verdict) = verdict {
-                    entity.signing_classification = verdict.0;
-                    entity.is_adhoc = verdict.1;
-                }
-            }
+            // The helper may have just populated the entity's network connections.
+            signing.enrich(entity);
 
             // App version: for .app-bundled apps, resolve CFBundleShortVersion
             // String once per bundle (cached) so the regression detector can
@@ -1228,13 +1192,7 @@ impl AdapterManager {
             }
         }
 
-        // Persist any signatures resolved this pass so future snapshots are a
-        // pure cache hit. A concurrent writer is fine — verdicts are stable per
-        // binary, so last-writer-wins is correct.
         let mut guard = self.state.lock();
-        for (path, verdict) in newly_signed {
-            guard.signing_cache.insert(path, verdict);
-        }
         let AdapterState {
             reputation,
             diagnostics,
@@ -1722,27 +1680,6 @@ fn resolve_app_version_cli(bundle_path: &str) -> Option<String> {
     }
     let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (!version.is_empty()).then_some(version)
-}
-
-/// Resolve a binary's code-signing verdict via `codesign -dvvv`, reusing the
-/// shared model classifier so the engine and the on-demand inspector agree.
-/// `codesign` writes its detail (including `Authority=` lines) to stderr.
-fn resolve_signing_classification(executable_path: &str) -> (String, bool) {
-    let output = Command::new("/usr/bin/codesign")
-        .args(["-dvvv", executable_path])
-        .output();
-    match output {
-        Ok(output) => {
-            let details = String::from_utf8_lossy(&output.stderr);
-            let authority = details
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("Authority="))
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            aetower_model::classify_signature(output.status.success(), &authority)
-        }
-        Err(_) => ("unknown".to_owned(), false),
-    }
 }
 
 fn parse_iso_millis(iso: &str) -> Result<u64, String> {
