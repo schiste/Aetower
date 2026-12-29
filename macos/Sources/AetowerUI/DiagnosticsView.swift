@@ -492,7 +492,8 @@ public struct DiagnosticsView: View {
 
     private var recommendations: some View {
         let items = buildOperatorRecommendations(
-            snapshot: state.snapshot,
+            host: state.hostState,
+            entities: state.entitiesState,
             diagnostics: state.diagnosticsOverview,
             history: state.historyStoreSummary ?? state.historyRangeSummary,
             runtime: state.runtimeLagMetrics
