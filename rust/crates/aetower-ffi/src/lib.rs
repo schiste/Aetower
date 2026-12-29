@@ -1580,7 +1580,6 @@ impl MonitorEngine {
         });
         match start_local_socket_server(data_source, &resolved_path, operator_actions_enabled) {
             Ok(handle) => {
-                let path_display = resolved_path.display().to_string();
                 if let Ok(mut slot) = self.mcp_server.lock() {
                     *slot = Some(handle);
                 }
@@ -1592,7 +1591,7 @@ impl MonitorEngine {
                             "mcp-server-started",
                             "Started local MCP server",
                         )
-                        .field("path", path_display)
+                        .field("path", "<redacted>")
                         .field("operator_actions_enabled", operator_actions_enabled)
                         .build(),
                     );
@@ -1600,7 +1599,7 @@ impl MonitorEngine {
                 String::new()
             }
             Err(error) => {
-                let path_display = resolved_path.display().to_string();
+                // The caller needs the socket error, but it can include a private path.
                 if let Ok(engine) = self.inner.lock() {
                     engine.record_diagnostics_event(
                         diagnostics::DiagnosticsEvent::builder(
@@ -1609,8 +1608,8 @@ impl MonitorEngine {
                             "mcp-server-start-failed",
                             "Failed to start local MCP server",
                         )
-                        .field("path", path_display)
-                        .field("error", &error)
+                        .field("path", "<redacted>")
+                        .field("error", "<redacted>")
                         .build(),
                     );
                 }
