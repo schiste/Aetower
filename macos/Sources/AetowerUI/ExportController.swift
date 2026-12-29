@@ -73,28 +73,35 @@ final class ExportController {
     }
 
     func exportSnapshotCSV(snapshot: SystemSnapshot) {
-        let csv = snapshotCSV(snapshot: snapshot)
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "aetower-processes.csv"
         if panel.runModal() == .OK, let url = panel.url {
-            Self.save(csv, to: url)
+            Self.save(snapshotCSV(snapshot: snapshot), to: url)
         }
     }
 
     func snapshotCSV(snapshot: SystemSnapshot) -> String {
+        Self.processCSV(entities: snapshot.entities)
+    }
+
+    static func processCSV(entities: [EntitySnapshot]) -> String {
         let header = [
             "entity", "entity_id", "pid", "process", "cpu_percent", "memory_bytes",
             "memory_footprint_bytes", "user", "start_time_millis", "executable_path",
             "command_line", "entity_friction", "entity_energy_nj_per_s",
         ]
-        var rows = [header.map(csvField).joined(separator: ",")]
-        for entity in snapshot.entities {
+        var csv = header.joined(separator: ",")
+        for entity in entities {
+            // Entities with no process rows need neither field group.
+            lazy var identity = [entity.displayName, entity.entityId].map(csvField).joined(separator: ",")
+            lazy var metrics = [
+                String(format: "%.1f", entity.friction.totalScore),
+                String(format: "%.0f", entity.metrics.energyNjPerS),
+            ].map(csvField).joined(separator: ",")
             for component in entity.components where component.kind != .adapterContext {
                 guard let pid = component.processId else { continue }
                 let fields = [
-                    entity.displayName,
-                    entity.entityId,
                     String(pid),
                     component.title,
                     String(format: "%.1f", component.cpuPercent),
@@ -104,13 +111,12 @@ final class ExportController {
                     String(component.startTimeMillis),
                     component.executablePath ?? "",
                     component.commandLine ?? "",
-                    String(format: "%.1f", entity.friction.totalScore),
-                    String(format: "%.0f", entity.metrics.energyNjPerS),
                 ]
-                rows.append(fields.map(csvField).joined(separator: ","))
+                let process = fields.map(csvField).joined(separator: ",")
+                csv += "\n\(identity),\(process),\(metrics)"
             }
         }
-        return rows.joined(separator: "\n")
+        return csv
     }
 
     func exportDiagnostics(privacyTier: ExportPrivacyTier, limit: UInt32 = 1000) {
@@ -155,7 +161,7 @@ final class ExportController {
         }
     }
 
-    private func csvField(_ value: String) -> String {
+    private static func csvField(_ value: String) -> String {
         if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
             return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
         }
@@ -164,8 +170,8 @@ final class ExportController {
 
     private func supportBundlePayload(
         _ settings: SettingsStore,
-        snapshotJson: String,
-        diagnosticsJson: String,
+        snapshot: PreparedJSON,
+        diagnostics: PreparedJSON,
         context: ExportSupportBundleContext
     ) throws -> [String: Any] {
         let privacyTier = settings.exportPrivacyTier
@@ -183,8 +189,8 @@ final class ExportController {
             "uiPerformanceBudget": uiPerformanceBudgetSummary(context.uiPerformanceBudgetDiagnostics),
             "sessionHealth": protected(sessionHealthSummary(context)),
             "historySummary": protected(historySummary(context)),
-            "snapshot": try parseJsonObject(snapshotJson),
-            "diagnostics": try Self.parseJsonValue(diagnosticsJson),
+            "snapshot": try snapshot.object(),
+            "diagnostics": diagnostics.value,
         ]
     }
 
@@ -396,15 +402,21 @@ final class ExportController {
         value ?? NSNull()
     }
 
-    private func parseJsonObject(_ json: String) throws -> [String: Any] {
-        guard let object = try Self.parseJsonValue(json) as? [String: Any] else {
-            throw NSError(
-                domain: "AetowerSupportBundle",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Expected JSON object while building support bundle."]
-            )
+    /// One controlled value feeds the embedded bundle and its standalone file.
+    struct PreparedJSON {
+        let value: Any
+        let data: Data
+
+        func object() throws -> [String: Any] {
+            guard let object = value as? [String: Any] else {
+                throw NSError(
+                    domain: "AetowerSupportBundle",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Expected JSON object while building support bundle."]
+                )
+            }
+            return object
         }
-        return object
     }
 
     private struct ExportPrivacyError: LocalizedError {
@@ -413,13 +425,26 @@ final class ExportController {
         }
     }
 
-    private static func parseJsonValue(_ json: String) throws -> Any {
+    static func prepareJSON(_ json: String, privacyTier: ExportPrivacyTier) throws -> PreparedJSON {
+        let source = Data(json.utf8)
+        let value: Any
         do {
-            return try JSONSerialization.jsonObject(with: Data(json.utf8))
+            value = try JSONSerialization.jsonObject(with: source)
         } catch {
             // Parser errors can include the original payload.
             throw ExportPrivacyError()
         }
+        if privacyTier == .full {
+            return PreparedJSON(value: value, data: source)
+        }
+        let redacted = exportControlledValue(value, privacyTier: privacyTier)
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: redacted,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else {
+            throw ExportPrivacyError()
+        }
+        return PreparedJSON(value: redacted, data: data)
     }
 
     static func protectedSupportMetadata(
@@ -444,12 +469,8 @@ final class ExportController {
         guard privacyTier != .full else {
             return json
         }
-        let value = try parseJsonValue(json)
-        let redacted = exportControlledValue(value, privacyTier: privacyTier)
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: redacted,
-            options: [.prettyPrinted, .sortedKeys]
-        ), let encoded = String(data: data, encoding: .utf8) else {
+        let prepared = try prepareJSON(json, privacyTier: privacyTier)
+        guard let encoded = String(data: prepared.data, encoding: .utf8) else {
             throw ExportPrivacyError()
         }
         return encoded
@@ -535,27 +556,17 @@ final class ExportController {
         }
     }
 
+    private static let sensitiveExportKeys: Set<String> = [
+        "commandline", "cwd", "executablepath", "frontmostwindowtitle", "activewindowtitle",
+        "windowtitle", "workspacepath", "reporoot", "sessionid", "telemetryendpoint",
+        "path", "url", "ports", "entities_preview",
+    ]
+
     private static func isSensitiveExportKey(_ key: String) -> Bool {
         if key.isEmpty {
             return false
         }
-        let exactMatches: Set<String> = [
-            "commandline",
-            "cwd",
-            "executablepath",
-            "frontmostwindowtitle",
-            "activewindowtitle",
-            "windowtitle",
-            "workspacepath",
-            "reporoot",
-            "sessionid",
-            "telemetryendpoint",
-            "path",
-            "url",
-            "ports",
-            "entities_preview",
-        ]
-        if exactMatches.contains(key) {
+        if sensitiveExportKeys.contains(key) {
             return true
         }
         return key.contains("command")
@@ -655,18 +666,18 @@ final class ExportController {
     ) throws {
         // Validate once before replacing an existing package. Its individual
         // files and embedded payload must describe the same capture.
-        let snapshotJson = try Self.exportControlledJson(
+        let snapshot = try Self.prepareJSON(
             bridge.exportSnapshotJSON(),
             privacyTier: settings.exportPrivacyTier
         )
-        let diagnosticsJson = try Self.exportControlledJson(
+        let diagnostics = try Self.prepareJSON(
             diagnosticsJSON(limit: diagnosticsLimit),
             privacyTier: settings.exportPrivacyTier
         )
         let payload = try supportBundlePayload(
             settings,
-            snapshotJson: snapshotJson,
-            diagnosticsJson: diagnosticsJson,
+            snapshot: snapshot,
+            diagnostics: diagnostics,
             context: context
         )
         let fileManager = FileManager.default
@@ -687,16 +698,8 @@ final class ExportController {
         ]
 
         try writeJsonObject(payload, to: packageURL.appendingPathComponent("bundle.json"))
-        try snapshotJson.write(
-            to: packageURL.appendingPathComponent("snapshot.json"),
-            atomically: true,
-            encoding: .utf8
-        )
-        try diagnosticsJson.write(
-            to: packageURL.appendingPathComponent("diagnostics.json"),
-            atomically: true,
-            encoding: .utf8
-        )
+        try snapshot.data.write(to: packageURL.appendingPathComponent("snapshot.json"), options: .atomic)
+        try diagnostics.data.write(to: packageURL.appendingPathComponent("diagnostics.json"), options: .atomic)
         try writeJsonObject(manifest, to: packageURL.appendingPathComponent("manifest.json"))
     }
 

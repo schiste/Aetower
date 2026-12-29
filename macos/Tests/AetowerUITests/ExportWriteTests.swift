@@ -1,8 +1,73 @@
+import AetowerBridge
 import Foundation
 import XCTest
 @testable import AetowerUI
 
 final class ExportWriteTests: XCTestCase {
+    @MainActor
+    func testProcessRowsShareEntityFieldsAndRetainQuotingAndOrder() async {
+        var entity = operatorFixtureEntity(4)
+        entity.displayName = "App, Editor"
+        entity.entityId = "en\"t"
+        entity.friction.totalScore = 3.5
+        entity.metrics.energyNjPerS = 18
+        let process = ComponentSnapshot(
+            kind: .process, title: "draft", detail: "", adapterContext: nil, provenance: nil,
+            processId: 7, startTimeMillis: 91, executablePath: nil, commandLine: "arg,cmd",
+            parentSummary: nil, launchedBy: nil, cpuPercent: 12.5, memoryBytes: 34,
+            memoryPhysicalFootprintBytes: 61, cwd: nil, user: "user", threadCount: 1
+        )
+        var adapter = process
+        adapter.kind = .adapterContext
+        var missing = process
+        missing.processId = nil
+        var other = process
+        other.processId = 9
+        entity.components = [adapter, process, missing, other]
+        let csv = ExportController.processCSV(entities: [operatorFixtureEntity(0), entity])
+        let header = ExportController.processCSV(entities: [])
+        XCTAssertEqual(csv, [
+            header,
+            #""App, Editor","en""t",7,draft,12.5,34,61,user,91,,"arg,cmd",3.5,18"#,
+            #""App, Editor","en""t",9,draft,12.5,34,61,user,91,,"arg,cmd",3.5,18"#,
+        ].joined(separator: "\n"))
+    }
+
+    @MainActor
+    func testBundleReusesTheSameControlledValuesAndFileBytes() async throws {
+        let fixtureMarker = "fixture-marker"
+        let snapshot = #"{"path":"/Users/example/app","token":"\#(fixtureMarker)","count":18446744073709551615}"#
+        let events = #"[{"sensitive":true,"message":"\#(fixtureMarker)","fields":[{"key":"token","value":"\#(fixtureMarker)"}]}]"#
+        for tier in ExportPrivacyTier.allCases {
+            for input in [snapshot, events] {
+                let document = try ExportController.prepareJSON(input, privacyTier: tier)
+                let attached = try JSONSerialization.jsonObject(with: document.data)
+                let embedded = try JSONSerialization.data(withJSONObject: document.value, options: .sortedKeys)
+                XCTAssertEqual(embedded, try JSONSerialization.data(withJSONObject: attached, options: .sortedKeys))
+                if tier == .full {
+                    XCTAssertEqual(document.data, Data(input.utf8))
+                } else {
+                    XCTAssertFalse(String(decoding: embedded, as: UTF8.self).contains(fixtureMarker))
+                }
+                if input == snapshot {
+                    let object = try document.object()
+                    XCTAssertEqual((object["count"] as? NSNumber)?.uint64Value, UInt64.max)
+                } else {
+                    XCTAssertThrowsError(try document.object())
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testBundleRejectsInvalidInputEvenAtFullTier() async {
+        for tier in ExportPrivacyTier.allCases {
+            XCTAssertThrowsError(try ExportController.prepareJSON("private-marker", privacyTier: tier)) { error in
+                XCTAssertFalse(error.localizedDescription.contains("private-marker"))
+            }
+        }
+    }
+
     @MainActor
     func testInvalidRestrictedExportsFailWithoutIncludingInputInError() throws {
         let malformed = #"{"command":"private-marker""#
