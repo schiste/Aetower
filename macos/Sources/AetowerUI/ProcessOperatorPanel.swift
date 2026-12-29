@@ -186,6 +186,12 @@ struct ProcessOperatorPanel: View {
                 Spacer()
             }
 
+            ForEach([EntityAnalysisKind.processInspect, .processResources, .processSample], id: \.self) { kind in
+                if let error = state.entityAnalysisError(processAnalysisKey(pid), kind: kind) {
+                    StatusLine(icon: "exclamationmark.triangle.fill", color: .orange, text: error)
+                }
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 Text("Signals")
                     .font(.caption)
