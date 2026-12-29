@@ -6,26 +6,13 @@ import SwiftUI
 /// per-repository token and cost breakdowns from local AI runtimes.
 package struct AIAgentsView: View {
     let state: AppState
+    @State private var runtimeHistory = AgentRuntimeHistory()
 
     package init(state: AppState) {
         self.state = state
     }
 
     // MARK: - Derived data
-
-    private struct RuntimeGroup: Identifiable {
-        let provider: String
-        let workspace: String?
-        let agents: [EntitySnapshot]
-        let totalCpuPercent: Float
-        let totalMemoryBytes: UInt64
-        let totalEnergyNjPerS: Double
-        let totalCostUsd: Float
-        let approvalCount: Int
-        let delegatingCount: Int
-
-        var id: String { "\(provider)|\(workspace ?? "-")" }
-    }
 
     private struct BurdenLeader: Identifiable {
         let id: String
@@ -34,16 +21,6 @@ package struct AIAgentsView: View {
         let valueLabel: String
         let color: Color
         let trend: [Double]
-    }
-
-    private struct HistoricalGroupTrend: Identifiable {
-        let id: String
-        let provider: String
-        let workspace: String?
-        let latestCpuPercent: Double
-        let latestMemoryBytes: UInt64
-        let cpuSamples: [Double]
-        let memorySamples: [Double]
     }
 
     private struct AgentNarrative: Identifiable {
@@ -101,9 +78,9 @@ package struct AIAgentsView: View {
         let sortedAiAgents: [EntitySnapshot]
         let sortedRepoSummaries: [AiRepoSummary]
         let aiTimelineEvents: [TimelineEvent]
-        let runtimeGroups: [RuntimeGroup]
+        let runtimeGroups: [AgentRuntimeGroup]
         let burdenLeaders: [BurdenLeader]
-        let historicalGroupTrends: [HistoricalGroupTrend]
+        let historicalGroupTrends: [AgentGroupTrend]
         let approvalQueue: [ApprovalItem]
         let delegationItems: [DelegationItem]
         let narratives: [AgentNarrative]
@@ -159,10 +136,12 @@ package struct AIAgentsView: View {
         let totalSessionEnergyNj = aiAgents.compactMap(\.agentCost?.sessionEnergyNj).reduce(0, +)
         let gpuMemoryUnifiedPercent = hostGpuMemoryUnifiedPercent
 
-        // Compute runtime groups once and pass to both the struct and
-        // the historical trend builder — previously buildRuntimeGroups
-        // was called twice per render.
-        let runtimeGroups = buildRuntimeGroups(from: sortedAiAgents)
+        let runtimeGroups = AgentRuntimeGroup.grouped(sortedAiAgents)
+        let trends = runtimeHistory.trends(
+            owner: state,
+            revision: state.historyRevision,
+            groups: runtimeGroups
+        ) { state.historySnapshots }
 
         return DerivedData(
             aiAgents: aiAgents,
@@ -173,7 +152,7 @@ package struct AIAgentsView: View {
             aiTimelineEvents: aiTimelineEvents,
             runtimeGroups: runtimeGroups,
             burdenLeaders: buildBurdenLeaders(from: sortedAiAgents),
-            historicalGroupTrends: buildHistoricalGroupTrends(groups: runtimeGroups),
+            historicalGroupTrends: trends,
             approvalQueue: buildApprovalQueue(from: sortedAiAgents),
             delegationItems: buildDelegationItems(from: sortedAiAgents),
             narratives: buildNarratives(from: sortedAiAgents, timeline: aiTimelineEvents),
@@ -375,7 +354,7 @@ package struct AIAgentsView: View {
     }
 
     @ViewBuilder
-    private func historicalTrendsSection(_ trends: [HistoricalGroupTrend]) -> some View {
+    private func historicalTrendsSection(_ trends: [AgentGroupTrend]) -> some View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
             sectionHeader("Historical Group Trends")
             if !trends.isEmpty {
@@ -384,7 +363,7 @@ package struct AIAgentsView: View {
                     ForEach(trends) { trend in
                         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
                             HStack(alignment: .firstTextBaseline) {
-                                Text(trend.provider)
+                                Text(trend.key.provider)
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
                                 Spacer()
@@ -392,7 +371,7 @@ package struct AIAgentsView: View {
                                     .font(.caption)
                                     .foregroundStyle(AetowerDesign.Tone.cpu)
                             }
-                            if let workspace = trend.workspace {
+                            if let workspace = trend.key.workspace {
                                 Text(agentShortenPath(workspace))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -506,16 +485,16 @@ package struct AIAgentsView: View {
         .padding(.horizontal, AetowerDesign.Spacing.lg)
     }
 
-    private func runtimeGroupsSection(_ groups: [RuntimeGroup]) -> some View {
+    private func runtimeGroupsSection(_ groups: [AgentRuntimeGroup]) -> some View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
             sectionHeader("Runtime Groups")
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(group.provider)
+                        Text(group.key.provider)
                             .font(.subheadline)
                             .fontWeight(.semibold)
-                        if let workspace = group.workspace {
+                        if let workspace = group.key.workspace {
                             Text("—")
                                 .foregroundStyle(.tertiary)
                             Text(agentShortenPath(workspace))
@@ -910,7 +889,7 @@ package struct AIAgentsView: View {
         return badges
     }
 
-    private func sourceBadges(for group: RuntimeGroup) -> [DataBadge] {
+    private func sourceBadges(for group: AgentRuntimeGroup) -> [DataBadge] {
         var badges = [DataBadge]()
         if group.agents.contains(where: { $0.metrics.estimatedGpuPercent > 0 }) {
             badges.append(DataBadge(label: "GPU inferred", color: AetowerDesign.Tone.gpu))
@@ -1120,78 +1099,6 @@ package struct AIAgentsView: View {
         }
 
         return false
-    }
-
-    private func buildRuntimeGroups(from agents: [EntitySnapshot]) -> [RuntimeGroup] {
-        let grouped = Dictionary(grouping: agents) { entity in
-            let provider = agentProviderLabel(for: entity) ?? "Unknown Provider"
-            let workspace = agentProjectContext(for: entity)
-            return "\(provider)|\(workspace ?? "-")"
-        }
-
-        return grouped.values.compactMap { members in
-            guard let first = members.first else { return nil }
-            let provider = agentProviderLabel(for: first) ?? "Unknown Provider"
-            let workspace = agentProjectContext(for: first)
-            return RuntimeGroup(
-                provider: provider,
-                workspace: workspace,
-                agents: members.sorted { $0.friction.totalScore > $1.friction.totalScore },
-                totalCpuPercent: members.reduce(0) { $0 + $1.metrics.cpuPercent },
-                totalMemoryBytes: members.reduce(0) { $0 + $1.metrics.memoryResidentBytes },
-                totalEnergyNjPerS: members.reduce(0) { $0 + $1.metrics.energyNjPerS },
-                totalCostUsd: members.compactMap(\.agentCost?.costUsd).reduce(0, +),
-                approvalCount: members.filter { $0.badges.contains("approval-needed") }.count,
-                delegatingCount: members.filter { $0.badges.contains("delegating") }.count
-            )
-        }
-        .sorted {
-            if $0.totalEnergyNjPerS != $1.totalEnergyNjPerS {
-                return $0.totalEnergyNjPerS > $1.totalEnergyNjPerS
-            }
-            if $0.totalCpuPercent != $1.totalCpuPercent {
-                return $0.totalCpuPercent > $1.totalCpuPercent
-            }
-            return $0.provider.localizedCaseInsensitiveCompare($1.provider) == .orderedAscending
-        }
-    }
-
-    /// Build sparkline trends for the top runtime groups using persisted
-    /// history snapshots. Accepts pre-computed groups to avoid calling
-    /// buildRuntimeGroups a second time per render.
-    private func buildHistoricalGroupTrends(groups: [RuntimeGroup]) -> [HistoricalGroupTrend] {
-        guard !state.historySnapshots.isEmpty else {
-            return []
-        }
-
-        return groups.prefix(4).compactMap { group in
-            let samples: [(cpu: Double, memory: UInt64)] = state.historySnapshots.suffix(24).map { snapshot in
-                let matching = snapshot.entities.filter { entity in
-                    entity.entityKind == .aiAgent
-                        && agentProviderLabel(for: entity) == group.provider
-                        && agentProjectContext(for: entity) == group.workspace
-                }
-                return (
-                    cpu: matching.reduce(0.0) { $0 + Double($1.metrics.cpuPercent) },
-                    memory: matching.reduce(0) { $0 + $1.metrics.memoryResidentBytes }
-                )
-            }
-
-            let latest = samples.last ?? (0, 0)
-            if samples.allSatisfy({ $0.cpu == 0 && $0.memory == 0 }) {
-                return nil
-            }
-
-            return HistoricalGroupTrend(
-                id: group.id,
-                provider: group.provider,
-                workspace: group.workspace,
-                latestCpuPercent: latest.cpu,
-                latestMemoryBytes: latest.memory,
-                cpuSamples: samples.map(\.cpu),
-                memorySamples: samples.map { Double($0.memory) }
-            )
-        }
     }
 
     private func buildApprovalQueue(from agents: [EntitySnapshot]) -> [ApprovalItem] {
