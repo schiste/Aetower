@@ -453,7 +453,7 @@ run_precommit_rust() {
     run "cargo fmt --check" "$CARGO_BIN" fmt --manifest-path "$ROOT/rust/Cargo.toml" --all -- --check
 
     if should_run_full_rust_gate; then
-        run "cargo clippy (workspace)" "$CARGO_BIN" clippy --locked --manifest-path "$ROOT/rust/Cargo.toml" --all-targets -- -D warnings
+        run "cargo clippy (workspace)" "$CARGO_BIN" clippy --locked --manifest-path "$ROOT/rust/Cargo.toml" --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
         run_workspace_tests
         return
     fi
@@ -465,8 +465,9 @@ run_precommit_rust() {
     fi
 
     for pkg in $packages; do
-        run "cargo clippy ($pkg)" "$CARGO_BIN" clippy --locked --manifest-path "$ROOT/rust/Cargo.toml" -p "$pkg" --all-targets -- -D warnings
-        run "cargo test ($pkg)" "$CARGO_BIN" test --locked --manifest-path "$ROOT/rust/Cargo.toml" -p "$pkg"
+        run "cargo clippy ($pkg)" "$CARGO_BIN" clippy --locked --manifest-path "$ROOT/rust/Cargo.toml" -p "$pkg" --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+        # Match the workspace gate's isolation of shared storage fixtures.
+        run "cargo test ($pkg)" "$CARGO_BIN" test --locked --manifest-path "$ROOT/rust/Cargo.toml" -p "$pkg" -- --test-threads=1
     done
 }
 
@@ -664,7 +665,7 @@ run_full_gate() {
     run_full_shellcheck
     run_full_semgrep
     run "cargo fmt --check" "$CARGO_BIN" fmt --manifest-path "$ROOT/rust/Cargo.toml" --all -- --check
-    run "cargo clippy" "$CARGO_BIN" clippy --locked --manifest-path "$ROOT/rust/Cargo.toml" --all-targets -- -D warnings
+    run "cargo clippy" "$CARGO_BIN" clippy --locked --manifest-path "$ROOT/rust/Cargo.toml" --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
     run_workspace_tests
     clean_swift_build_dir
     run "build Rust bridge" sh "$ROOT/scripts/build-rust.sh"
