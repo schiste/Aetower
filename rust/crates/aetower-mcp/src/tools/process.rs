@@ -227,8 +227,9 @@ impl AetowerMcpServer {
             restore_nice_value: approval.restore_nice_value,
             // The token is issued by the server, but the operator confirmation
             // below is still required before any signal or renice command.
-            privileged_helper_approved: true,
-            require_operator_confirmation: true,
+            retry_requested: true,
+            #[cfg(test)]
+            test_confirmation: None,
         };
         let report = build_process_action_with_context(
             &*self.data_source,

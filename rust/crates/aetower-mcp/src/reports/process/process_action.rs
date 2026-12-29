@@ -33,7 +33,11 @@ pub(crate) fn build_process_action_with_context(
     request_context: ProcessActionRequestContext,
 ) -> Result<ProcessActionReport, String> {
     validate_pid(pid)?;
-    let snapshot = data_source.latest_snapshot().ok();
+    let snapshot = match data_source.latest_snapshot() {
+        Ok(snapshot) => Some(snapshot),
+        Err(_) if dry_run => None,
+        Err(error) => return Err(format!("cannot verify process action targets: {error}")),
+    };
     let mut plan = process_action_plan(snapshot.as_ref(), pid, action)?;
     apply_restore_nice_value(&mut plan, pid, request_context.restore_nice_value);
     verify_expected_process_identities(
@@ -43,39 +47,20 @@ pub(crate) fn build_process_action_with_context(
         !dry_run,
     )?;
 
-    // A preview is advisory. Re-read the snapshot immediately before any
-    // command and verify both the stable identities and the expanded target
-    // set again so a PID reuse or a changing process tree cannot turn the
-    // preview into authorization for a different process.
-    let active_snapshot = if dry_run {
-        snapshot
-    } else {
-        let fresh_snapshot = data_source
-            .latest_snapshot()
-            .map_err(|error| format!("cannot revalidate process action targets: {error}"))?;
-        let mut fresh_plan = process_action_plan(Some(&fresh_snapshot), pid, action)?;
-        apply_restore_nice_value(&mut fresh_plan, pid, request_context.restore_nice_value);
-        verify_expected_process_identities(
-            Some(&fresh_snapshot),
-            &request_context.expected_targets,
-            &fresh_plan.target_pids,
-            true,
-        )?;
-        plan = fresh_plan;
-        Some(fresh_snapshot)
-    };
-    let context = active_snapshot
+    for target in &plan.target_pids {
+        validate_pid(*target)?;
+    }
+    let context = snapshot
         .as_ref()
         .and_then(|snapshot| process_component_context(snapshot, pid));
     let action_id = normalized_action_id(request_context.action_id.as_deref(), pid);
-    let target_identities =
-        process_action_target_identities(active_snapshot.as_ref(), &plan.target_pids);
+    let target_identities = process_action_target_identities(snapshot.as_ref(), &plan.target_pids);
     let blast_radius = process_action_blast_radius(&plan);
     let before_states = collect_process_action_target_states(&plan.target_pids);
     let mut safety_notes = Vec::new();
-    if request_context.privileged_helper_approved {
+    if request_context.retry_requested {
         safety_notes.push(
-            "Elevated process-action retry was explicitly approved. Aetower will request administrator authorization only if the normal macOS command path fails."
+            "Elevated retry was requested. Operator confirmation is required before execution."
                 .to_owned(),
         );
     }
@@ -103,10 +88,6 @@ pub(crate) fn build_process_action_with_context(
         }
     }
 
-    if !dry_run && request_context.require_operator_confirmation {
-        confirm_operator_process_action(&plan)?;
-    }
-
     if dry_run {
         let target_outcomes = process_action_preview_outcomes(&plan.target_pids, &before_states);
         return Ok(ProcessActionReport {
@@ -126,9 +107,7 @@ pub(crate) fn build_process_action_with_context(
             target_outcomes,
             follow_up_checks: Vec::new(),
             command_result: None,
-            privileged_helper_status: privileged_helper_status(
-                request_context.privileged_helper_approved,
-            ),
+            privileged_helper_status: privileged_helper_status(false),
             reason: request_context.reason,
             entity_id: context.as_ref().map(|context| context.entity_id.clone()),
             display_name: context.as_ref().map(|context| context.display_name.clone()),
@@ -138,28 +117,13 @@ pub(crate) fn build_process_action_with_context(
         });
     }
 
-    let (mut success, mut command_result, mut failure_message) =
-        run_process_action_command(&plan.program, &plan.args)?;
-    let mut privileged_helper_status =
-        privileged_helper_status(request_context.privileged_helper_approved);
-    if !success
-        && request_context.privileged_helper_approved
-        && process_action_command_requires_privilege(&command_result)
-    {
-        match run_privileged_process_action(&plan) {
-            Ok(helper_result) => {
-                success = true;
-                command_result = helper_result;
-                privileged_helper_status = "used".to_owned();
-            }
-            Err(error) => {
-                privileged_helper_status = "approved-but-failed".to_owned();
-                failure_message = format!(
-                    "{failure_message} Elevated authorization fallback did not complete: {error}"
-                );
-            }
-        }
-    }
+    let grant = OperatorGrant::confirm(pid, &plan, &target_identities, &request_context)?;
+    let DispatchOutcome {
+        success,
+        command_result,
+        failure_message,
+        privileged_helper_status,
+    } = grant.dispatch(data_source)?;
     if should_delay_process_action_verification(&plan.normalized_action, success) {
         std::thread::sleep(std::time::Duration::from_millis(
             PROCESS_ACTION_VERIFICATION_DELAY_MILLIS,
@@ -278,8 +242,9 @@ fn parse_process_action_request_context(reason: Option<String>) -> ProcessAction
             reason: envelope.reason,
             expected_targets: envelope.expected_targets,
             restore_nice_value: envelope.restore_nice_value,
-            privileged_helper_approved: envelope.privileged_helper_approved,
-            ..ProcessActionRequestContext::default()
+            retry_requested: envelope.retry_requested,
+            #[cfg(test)]
+            test_confirmation: None,
         };
     }
     ProcessActionRequestContext {
@@ -536,6 +501,177 @@ fn process_action_preview_outcomes(
         .collect()
 }
 
+/// This value can only be obtained after native consent and is consumed by
+/// dispatch. Neither an envelope nor a preview produces a reusable grant.
+struct OperatorGrant<'a> {
+    pid: u32,
+    plan: &'a ProcessActionPlan,
+    identities: &'a [ProcessActionTargetIdentity],
+    restore_nice_value: Option<i32>,
+    allow_retry: bool,
+    started: Instant,
+    #[cfg(target_os = "macos")]
+    native_starts: Option<Vec<(u64, u64)>>,
+}
+
+struct DispatchOutcome {
+    success: bool,
+    command_result: ProcessActionCommandResult,
+    failure_message: String,
+    privileged_helper_status: String,
+}
+
+impl<'a> OperatorGrant<'a> {
+    fn confirm(
+        pid: u32,
+        plan: &'a ProcessActionPlan,
+        identities: &'a [ProcessActionTargetIdentity],
+        request: &ProcessActionRequestContext,
+    ) -> Result<Self, String> {
+        let prompt = operator_prompt(plan, request.retry_requested);
+        let started = Instant::now();
+        #[cfg(not(test))]
+        let confirm = confirm_operator_process_action;
+        #[cfg(test)]
+        let confirm = request
+            .test_confirmation
+            .unwrap_or(confirm_operator_process_action);
+        #[cfg(target_os = "macos")]
+        let native_starts = {
+            #[cfg(test)]
+            let simulated = request.test_confirmation.is_some();
+            #[cfg(not(test))]
+            let simulated = false;
+            if simulated {
+                None
+            } else {
+                Some(live_target_starts(identities)?)
+            }
+        };
+        confirm(&prompt)?;
+        Ok(Self {
+            pid,
+            plan,
+            identities,
+            restore_nice_value: request.restore_nice_value,
+            allow_retry: request.retry_requested,
+            started,
+            #[cfg(target_os = "macos")]
+            native_starts,
+        })
+    }
+
+    fn revalidate(&self, source: &dyn AetowerMcpDataSource) -> Result<(), String> {
+        let snapshot = source
+            .latest_snapshot()
+            .map_err(|error| format!("cannot revalidate process action targets: {error}"))?;
+        let mut current =
+            process_action_plan(Some(&snapshot), self.pid, &self.plan.normalized_action)?;
+        apply_restore_nice_value(&mut current, self.pid, self.restore_nice_value);
+        verify_expected_process_identities(
+            Some(&snapshot),
+            self.identities,
+            &current.target_pids,
+            true,
+        )?;
+        if current.program != self.plan.program || current.args != self.plan.args {
+            return Err("Process action changed after confirmation.".to_owned());
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(starts) = &self.native_starts
+            && &live_target_starts(self.identities)? != starts
+        {
+            return Err("Live process identity changed after confirmation.".to_owned());
+        }
+        if self.started.elapsed() >= PROCESS_ACTION_APPROVAL_TTL {
+            return Err("Process confirmation expired. Request a new preview.".to_owned());
+        }
+        Ok(())
+    }
+
+    fn dispatch(self, source: &dyn AetowerMcpDataSource) -> Result<DispatchOutcome, String> {
+        self.revalidate(source)?;
+        let (mut success, mut command_result, mut failure_message) =
+            run_process_action_command(&self.plan.program, &self.plan.args)?;
+        let mut privileged_helper_status = privileged_helper_status(self.allow_retry);
+        if !success
+            && self.allow_retry
+            && process_action_command_requires_privilege(&command_result)
+        {
+            let revalidate = || self.revalidate(source);
+            match run_privileged_process_action(self.plan, revalidate) {
+                Ok(helper_result) => {
+                    success = true;
+                    command_result = helper_result;
+                    privileged_helper_status = "used".to_owned();
+                }
+                Err(error) => {
+                    privileged_helper_status = "approved-but-failed".to_owned();
+                    failure_message = format!(
+                        "{failure_message} Elevated authorization fallback did not complete: {error}"
+                    );
+                }
+            }
+        }
+        Ok(DispatchOutcome {
+            success,
+            command_result,
+            failure_message,
+            privileged_helper_status,
+        })
+    }
+}
+
+// Engine snapshots are periodically sampled. Pin the kernel's sub-second
+// start time across the dialog as well as checking the snapshot identity.
+#[cfg(target_os = "macos")]
+fn live_target_starts(targets: &[ProcessActionTargetIdentity]) -> Result<Vec<(u64, u64)>, String> {
+    targets
+        .iter()
+        .map(|target| {
+            let pid = i32::try_from(target.pid).map_err(|_| "Invalid target PID")?;
+            let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+            // SAFETY: proc_pidinfo gets aligned storage for exactly one BSD
+            // record. No fields are read unless the entire record was written.
+            let written = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    size,
+                )
+            };
+            if written != size {
+                return Err(format!("Cannot verify live start time for PID {pid}."));
+            }
+            // SAFETY: The returned byte count is the complete proc_bsdinfo.
+            let info = unsafe { info.assume_init() };
+            let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            // SAFETY: proc_pidpath borrows the initialized writable byte array
+            // for the duration of this call. Bounds are checked before slicing.
+            let length =
+                unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+            let path = usize::try_from(length)
+                .ok()
+                .and_then(|n| buffer.get(..n))
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(|s| s.trim_end_matches('\0'))
+                .filter(|path| !path.is_empty());
+            if path.is_none()
+                || path != target.executable_path.as_deref()
+                || target.start_time_millis.map(|ms| ms / 1_000) != Some(info.pbi_start_tvsec)
+            {
+                return Err(format!(
+                    "Live identity for PID {pid} does not match the preview."
+                ));
+            }
+            Ok((info.pbi_start_tvsec, info.pbi_start_tvusec))
+        })
+        .collect()
+}
+
 fn run_process_action_command(
     program: &str,
     args: &[String],
@@ -570,11 +706,13 @@ fn process_action_command_requires_privilege(result: &ProcessActionCommandResult
 
 fn run_privileged_process_action(
     plan: &ProcessActionPlan,
+    revalidate: impl Fn() -> Result<(), String>,
 ) -> Result<ProcessActionCommandResult, String> {
     let mut helper_failure = None;
     if let Some(helper_path) = bundled_privileged_helper_path() {
         let mut args = vec!["process-action".to_owned(), plan.signal.clone()];
         args.extend(plan.target_pids.iter().map(u32::to_string));
+        revalidate()?;
         match Command::new(&helper_path).args(&args).output() {
             Ok(output) if output.status.success() => {
                 return Ok(ProcessActionCommandResult {
@@ -597,6 +735,7 @@ fn run_privileged_process_action(
         }
     }
 
+    revalidate()?;
     match run_authorized_process_action(plan) {
         Ok(result) => Ok(result),
         Err(error) => match helper_failure {
@@ -611,7 +750,10 @@ fn run_privileged_process_action(
 fn run_authorized_process_action(
     plan: &ProcessActionPlan,
 ) -> Result<ProcessActionCommandResult, String> {
-    let script = administrator_authorization_script(&plan.command);
+    // Only the allowlisted program and generated numeric/signal arguments
+    // enter the existing administrator prompt. Never use presentation text.
+    let command = format!("{} {}", plan.program, plan.args.join(" "));
+    let script = administrator_authorization_script(&command);
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", script.as_str()])
         .output()
@@ -632,29 +774,30 @@ fn run_authorized_process_action(
     })
 }
 
-fn confirm_operator_process_action(plan: &ProcessActionPlan) -> Result<(), String> {
-    let target_list = plan
+fn operator_prompt(plan: &ProcessActionPlan, retry_requested: bool) -> String {
+    let targets = plan
         .target_pids
         .iter()
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let prompt = format!(
-        "Aetower requests permission to {} process{} (PID{} {}). Allow this action?",
-        plan.normalized_action,
-        if plan.target_pids.len() == 1 {
-            ""
-        } else {
-            "es"
-        },
-        if plan.target_pids.len() == 1 { "" } else { "s" },
-        target_list,
-    );
-    let script = operator_confirmation_script(&prompt);
-    let output = Command::new("/usr/bin/osascript")
-        .args(["-e", script.as_str()])
-        .output()
-        .map_err(|error| format!("failed to start operator confirmation dialog: {error}"))?;
+    let retry = if retry_requested {
+        " If permission is denied, allow an administrator retry for these same targets."
+    } else {
+        ""
+    };
+    format!(
+        "Aetower requests permission for {} ({}) on PID(s) {}.{} Allow this action?",
+        plan.normalized_action, plan.signal, targets, retry
+    )
+}
+
+fn confirm_operator_process_action(prompt: &str) -> Result<(), String> {
+    let script = operator_confirmation_script(prompt);
+    let mut command = Command::new("/usr/bin/osascript");
+    command.args(["-e", script.as_str()]);
+    let output = crate::reports::command::capture(command, None, PROCESS_ACTION_APPROVAL_TTL)
+        .map_err(|error| format!("operator confirmation unavailable: {error}"))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -695,7 +838,7 @@ fn bundled_privileged_helper_path() -> Option<std::path::PathBuf> {
 fn bounded_command_text(bytes: &[u8]) -> String {
     let mut text = String::from_utf8_lossy(bytes).trim().to_owned();
     if text.len() > PROCESS_ACTION_COMMAND_OUTPUT_LIMIT {
-        text.truncate(PROCESS_ACTION_COMMAND_OUTPUT_LIMIT);
+        text.truncate(text.floor_char_boundary(PROCESS_ACTION_COMMAND_OUTPUT_LIMIT));
         text.push_str("...");
     }
     text
@@ -1325,5 +1468,62 @@ mod tests {
                 stderr: "kill: 42: No such process".to_owned(),
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+    use crate::tests::{stable_process_action_target, stable_process_snapshot_source};
+
+    #[test]
+    fn legacy_retry_request_cannot_authorize_or_change_the_confirmation() -> Result<(), String> {
+        let mut request = parse_process_action_request_context(Some(
+            r#"{"aetower_process_action_context":1,"privileged_helper_approved":true,"reason":"untrusted note","restore_nice_value":-99}"#.to_owned()
+        ));
+        assert!(request.retry_requested);
+        assert!(request.test_confirmation.is_none());
+        request.test_confirmation = Some(|prompt| {
+            assert!(prompt.contains("administrator retry"));
+            assert!(prompt.contains("renice:-20"));
+            assert!(!prompt.contains("untrusted note"));
+            Err("operator declined".into())
+        });
+        let mut plan = process_action_plan(None, 42, "normal-priority")?;
+        apply_restore_nice_value(&mut plan, 42, request.restore_nice_value);
+        let identities = [stable_process_action_target(42, "/fixture")];
+        let result = OperatorGrant::confirm(42, &plan, &identities, &request);
+        assert!(matches!(result, Err(error) if error == "operator declined"));
+        Ok(())
+    }
+
+    #[test]
+    fn changed_or_expired_targets_fail_after_consent_before_dispatch() -> Result<(), String> {
+        let plan = process_action_plan(None, 42, "normal-priority")?;
+        let identities = [stable_process_action_target(42, "/before")];
+        let request = ProcessActionRequestContext {
+            test_confirmation: Some(|prompt| {
+                assert!(!prompt.contains("administrator retry"));
+                Ok(())
+            }),
+            ..Default::default()
+        };
+        let mut grant = OperatorGrant::confirm(42, &plan, &identities, &request)?;
+        let original = stable_process_snapshot_source(42, "/before");
+        grant.revalidate(&original)?;
+        let replacement = stable_process_snapshot_source(42, "/after");
+        assert!(grant.revalidate(&replacement).is_err());
+        grant.started -= PROCESS_ACTION_APPROVAL_TTL;
+        assert!(grant.revalidate(&original).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn truncate_diagnostics_at_a_valid_utf8_boundary() {
+        let prefix = "x".repeat(PROCESS_ACTION_COMMAND_OUTPUT_LIMIT - 1);
+        assert_eq!(
+            bounded_command_text(format!("{prefix}é").as_bytes()),
+            format!("{prefix}...")
+        );
     }
 }
