@@ -52,6 +52,10 @@ def check_batch(native, fast):
     push = events.partition("  push:\n")[2].split("\n  workflow_dispatch:", 1)[0]
     if keys != ["push", "workflow_dispatch"] or push.strip() != 'tags: ["**"]':
         raise AssertionError("reserve macOS for tags and integration batches")
+    if ("runs-on: ${{ inputs.intel && 'macos-15-intel' || 'macos-15' }}" not in native
+            or native.count("runs-on:") != 1 or "matrix:" in native
+            or "type: boolean\n        default: false" not in events):
+        raise AssertionError("require a single allowlisted runner")
     if "on: pull_request" not in fast or "macos-" in fast or "cancel-in-progress: true" not in fast:
         raise AssertionError("use one supersedable Linux check per PR")
     for command in ("scripts.tests.test_dependency_policy", "scripts/check-crate-layers.py",
@@ -64,6 +68,8 @@ class BundledGate(unittest.TestCase):
     def test_batch_events(self):
         fast = (ROOT / ".github/workflows/clones.yml").read_text()
         check_batch(WORKFLOW, fast)
+        with self.assertRaisesRegex(AssertionError, "allowlisted"):
+            check_batch(WORKFLOW.replace("macos-15-intel", "self-hosted"), fast)
         for event in ("  pull_request:\n", "  push:\n    branches: [master]\n"):
             with self.subTest(event=event), self.assertRaisesRegex(AssertionError, "reserve macOS"):
                 check_batch(WORKFLOW.replace("  push:\n", event + "  push:\n"), fast)

@@ -66,7 +66,7 @@ fetch command before a push to check the latest advisories, or whenever
 | Manual pre-push | `sh scripts/ci-local.sh --mode pre-push` | `pre-push` |
 | Full local battery | `sh scripts/ci-local.sh --mode full` | `full` |
 | Hosted PR | `.github/workflows/clones.yml` | source checks on `ubuntu-24.04` |
-| Integrated batch or tag | `.github/workflows/quality.yml` | `pre-push` on `macos-15` |
+| Integrated batch or tag | `.github/workflows/quality.yml` | `pre-push` on `macos-15` (manual dispatch accepts `-f intel=true` for one `macos-15-intel` runner if ARM capacity is unavailable) |
 
 ## Running Tests Directly
 
