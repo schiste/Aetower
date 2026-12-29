@@ -1250,3 +1250,17 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 
 - The gate failed on line 99 in 0.009 s and now passes four cases in 0.007 s. The fixture checks for buffered data using a nonblocking reader and bounded retries. EOF ends a probe, a silent live connection times out and a real request keeps every byte before arming read and write timeouts. Other errors still fail the test.
 - All 41 CLI tests passed. Twenty repetitions with eight test threads passed 240 dispatch cases and left zero socket directories. The integrated workspace passed 346 non-MCP and 386 MCP tests. Both strict Rust targets, rustfmt, Semgrep, reachability, layering and source duplication checks passed. Script discovery ran 639 cases with two Darwin skips. The production server already verifies closure with a nonblocking peek and required no change. Native confirmation of the test fix is pending.
+
+## Integrated review · CI workload
+
+### A · Queue and range inspection
+
+- `.github/workflows/quality.yml:3–10,18–33` ran a native suite per pull request and again for pushes to master. The per-ref concurrency group did not bound independent PRs. High confidence, 124 unfinished Mac checks. GitHub accepted 123 cancellations. The last job was already canceled with zero steps. Canceled 79 stale Linux runs from merged or closed audit branches too. A fresh repository-wide inventory returned zero running, pending, requested, waiting or queued checks.
+- `.github/workflows/clones.yml:2–20` already allocates one Ubuntu job per PR. Bundle fast source, architecture and policy tests there, cancel superseded heads and keep the expensive Mac suite for release tags and one manually selected integration revision. Keep coverage independent.
+- `scripts/ci-local.sh:343–391,570–573,632` and `scripts/quality-guard.py:169–175` can select HEAD or only the last merge on a hosted master checkout. High confidence. Validate the integration base as a strict ancestor and pass the full range to both scanners. Preserve local hook behavior and all blocking dependency checks. Nine existing policy and duplication cases passed before edits.
+
+### B–D · Integrated native verification
+
+- The trigger guard rejected the old workflow in 0.104 s. The new guard and a three-commit Git fixture passed in 0.324 s. Negative controls cover PR and branch triggers, missing or malformed bases, the head itself and an unknown commit. Manual dispatch and both tag paths pass the selected base into the guard and pre-push input.
+- One Ubuntu job now checks PR source changes and supersedes earlier heads of the same PR. The full Mac gate runs only for tags and deliberate integration dispatches. Manual runs share a concurrency group, preserving the active build. Verification of a merged revision requires that dispatch.
+- Actionlint 1.7.12 including ShellCheck passed. Thirteen fast test cases, reachability, layer checks, the working tree guard, whitespace and 641 script cases including two Darwin skips passed locally. Reviewed event inputs, quoting, access scope, blocking checks and the absence of changes to local hooks.

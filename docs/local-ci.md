@@ -16,18 +16,29 @@ that matches the scope of your change.
 - `full` adds packaged-app operator/MCP smoke and optional `cargo-audit`
   cross-checking.
 
-The [hosted workflow](../.github/workflows/quality.yml) runs on macOS 15 for
-pull requests, pushes to `master`, tags, and manual dispatches. It refreshes
-the advisory database on every run, even when it restores the pinned
-`cargo-deny` executable from cache. It runs `sh scripts/check-dependencies.sh`
-before restoring compiled Rust and Swift artifacts, then invokes the same
-unfiltered pre-push runner as the hook.
+### Hosted checks
 
-The workflow pins actions to commit SHAs and reads the Rust version from
-`rust-toolchain.toml`. It caches dependency sources separately from compiler
-outputs. The build cache keys include compiler and SDK versions, package
-inputs, and source fingerprints. Superseded pull request runs can be
-cancelled. Runs on `master` can finish saving their caches.
+Each PR runs [one Ubuntu job](../.github/workflows/clones.yml) for dependency
+policy tests, source checks, reachability, layer boundaries and duplication.
+New commits cancel superseded jobs on that PR. Merging does not start a Mac.
+
+Run the [macOS 15 gate](../.github/workflows/quality.yml) once for an integrated
+batch before release. Supply the full SHA of the preceding verified revision.
+For example, with that SHA in `BASE`, run the following from the checkout.
+
+```sh
+gh workflow run quality.yml --ref master -f diff_base="$BASE"
+```
+
+Check the run's head SHA against the intended revision. A passing PR job
+does not establish native compatibility. The workflow rejects non-ancestors
+and an empty range. Release tags also run the suite automatically, using the
+previous first-parent tag or the first commit as the comparison base.
+
+The gate scans the complete batch with the quality guard and Gitleaks,
+refreshes the advisories even on a cache hit, runs the dependency policy
+before restoring compiler outputs and runs the unfiltered pre-push suite.
+Actions use pinned SHAs. Cache keys include toolchains, SDKs and source inputs.
 
 ## Installation
 
@@ -54,7 +65,8 @@ fetch command before a push to check the latest advisories, or whenever
 | Manual pre-commit | `sh scripts/ci-local.sh --mode pre-commit` | `pre-commit` |
 | Manual pre-push | `sh scripts/ci-local.sh --mode pre-push` | `pre-push` |
 | Full local battery | `sh scripts/ci-local.sh --mode full` | `full` |
-| Hosted push/PR CI | `.github/workflows/quality.yml` | `pre-push` on `macos-15` |
+| Hosted PR | `.github/workflows/clones.yml` | source checks on `ubuntu-24.04` |
+| Integrated batch or tag | `.github/workflows/quality.yml` | `pre-push` on `macos-15` |
 
 ## Running Tests Directly
 

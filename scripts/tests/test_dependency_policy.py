@@ -1,6 +1,8 @@
 """Guard the hosted preflight and exercise local selection with fake tools."""
 from pathlib import Path
+import os
 import re
+import textwrap
 import shutil
 import subprocess
 import sys
@@ -31,7 +33,7 @@ def check_workflow(workflow):
     needed = [
         r"^          cargo deny fetch db --config \.\./deny\.toml\n        working-directory: rust$",
         r"^        run: sh scripts/check-dependencies\.sh$",
-        r"^        run: sh scripts/ci-local\.sh --mode pre-push$",
+        r'^        run: sh scripts/ci-local\.sh --mode pre-push --push-stdin-file "\$RUNNER_TEMP/batch\.refs"$',
     ]
     for requirement in needed:
         for index, step in enumerate(steps):
@@ -42,6 +44,63 @@ def check_workflow(workflow):
                 break
         else:
             raise AssertionError("expected fresh advisory DB, preflight and unfiltered pre-push in order")
+
+
+def check_batch(native, fast):
+    events = native.partition("\non:\n")[2].split("\npermissions:", 1)[0]
+    keys = re.findall(r"^  ([\w-]+):", events, re.M)
+    push = events.partition("  push:\n")[2].split("\n  workflow_dispatch:", 1)[0]
+    if keys != ["push", "workflow_dispatch"] or push.strip() != 'tags: ["**"]':
+        raise AssertionError("reserve macOS for tags and integration batches")
+    if "on: pull_request" not in fast or "macos-" in fast or "cancel-in-progress: true" not in fast:
+        raise AssertionError("use one supersedable Linux check per PR")
+    for command in ("scripts.tests.test_dependency_policy", "scripts/check-crate-layers.py",
+                    "scripts/check-swift-targets.py", 'quality-guard.py --mode pre-push --diff-base "$BASE"'):
+        if command not in fast:
+            raise AssertionError("missing fast check " + command)
+
+
+class BundledGate(unittest.TestCase):
+    def test_batch_events(self):
+        fast = (ROOT / ".github/workflows/clones.yml").read_text()
+        check_batch(WORKFLOW, fast)
+        for event in ("  pull_request:\n", "  push:\n    branches: [master]\n"):
+            with self.subTest(event=event), self.assertRaisesRegex(AssertionError, "reserve macOS"):
+                check_batch(WORKFLOW.replace("  push:\n", event + "  push:\n"), fast)
+
+    def test_batch_range(self):
+        step = WORKFLOW.split("      - name: Check the complete integration range\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=tmp, text=True, env=env).strip()
+
+            env = {"PATH": os.environ["PATH"], "HOME": tmp, "RUNNER_TEMP": tmp,
+                   "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_EVENT_NAME": "workflow_dispatch"}
+            git("init", "--quiet", "--template=")
+            ids = []
+            for name in ("before", "first", "second"):
+                git("-c", "user.name=CI", "-c", "user.email=ci@example.org",
+                    "commit", "--allow-empty", "-qm", name)
+                ids.append(git("rev-parse", "HEAD"))
+            env["GITHUB_SHA"] = ids[-1]
+            tools = Path(tmp, "scripts")
+            tools.mkdir()
+            (tools / "quality-guard.py").write_text(
+                "import sys\nassert sys.argv[1:] == ['--mode', 'pre-push', '--diff-base', '" + ids[0] + "']\n")
+            for base in ("", "HEAD~2", ids[-1], "0" * 40, ids[0]):
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp,
+                                        env={**env, "BASE": base}, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, base == ids[0], result.stderr)
+            refs = Path(tmp, "batch.refs")
+            self.assertEqual(refs.read_text().split(), ["HEAD", ids[-1], "BASE", ids[0]])
+            for tagged in (False, True):
+                if tagged:
+                    git("tag", "previous", ids[0])
+                refs.unlink()
+                subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp,
+                               env={**env, "GITHUB_EVENT_NAME": "push"}, check=True)
+                self.assertEqual(refs.read_text().split()[-1], ids[0])
 
 
 class DependencyGate(unittest.TestCase):
