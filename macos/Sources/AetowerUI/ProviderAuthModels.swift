@@ -58,9 +58,13 @@ public struct ProviderOAuthCredential: Equatable, Sendable {
     /// we refresh proactively instead of firing a request that 401s in flight.
     static let expiryskewBufferMillis: UInt64 = 60_000
 
+    fileprivate static func effectiveExpiry(_ expiry: UInt64?) -> UInt64? {
+        expiry.map { $0 - min($0, expiryskewBufferMillis) }
+    }
+
     public func isExpired(nowMillis: UInt64 = Self.currentMillis()) -> Bool {
-        guard let expiresAtMillis else { return false }
-        return nowMillis + Self.expiryskewBufferMillis >= expiresAtMillis
+        guard let deadline = Self.effectiveExpiry(expiresAtMillis) else { return false }
+        return nowMillis >= deadline
     }
 
     private static func normalizedOptional(_ value: String?) -> String? {
@@ -132,6 +136,22 @@ public struct ProviderCredentialMetadata: Codable, Equatable, Sendable {
     ) {
         self.source = source
         self.oauth = oauth
+    }
+}
+
+/// Non-secret routing information for use alongside the authority revision.
+/// A legacy account may or may not have a manual token in Keychain.
+enum ProviderCredentialSelection: Equatable, Sendable {
+    case invalid
+    case legacy
+    case manualToken
+    case oauth(ProviderOAuthCredentialMetadata)
+    case expiredOAuth
+
+    /// The instant the active route changes, including the refresh buffer.
+    var expiresAtMillis: UInt64? {
+        guard case let .oauth(metadata) = self else { return nil }
+        return ProviderOAuthCredential.effectiveExpiry(metadata.expiresAtMillis)
     }
 }
 
@@ -219,15 +239,39 @@ public struct ProviderCredentialStore {
     }
 
     func checkedManualToken(for provider: ProjectProvider) throws -> String? {
-        try checkedSecret(provider.manualTokenAccount)
+        guard selection(for: provider) != .invalid else { throw CredentialError.invalidMetadata }
+        return try checkedSecret(provider.manualTokenAccount)
+    }
+
+    func selection(
+        for provider: ProjectProvider,
+        nowMillis: UInt64 = ProviderOAuthCredential.currentMillis()
+    ) -> ProviderCredentialSelection {
+        do {
+            guard let metadata = try allMetadata()[provider.rawValue] else { return .legacy }
+            switch metadata.source {
+            case .none:
+                return .legacy
+            case .manualToken:
+                return .manualToken
+            case .oauth:
+                guard let oauth = metadata.oauth else { return .invalid }
+                let active = ProviderCredentialSelection.oauth(oauth)
+                if let deadline = active.expiresAtMillis, nowMillis >= deadline { return .expiredOAuth }
+                return active
+            }
+        } catch {
+            return .invalid
+        }
     }
 
     public func credentialSource(for provider: ProjectProvider) -> ProviderCredentialSource {
-        let metadata = metadata(for: provider)
-        if metadata.source == .none, manualToken(for: provider) != nil {
-            return .manualToken
+        switch selection(for: provider) {
+        case .invalid: return .none
+        case .legacy: return storedManualToken(for: provider) == nil ? .none : .manualToken
+        case .manualToken: return .manualToken
+        case .oauth, .expiredOAuth: return .oauth
         }
-        return metadata.source
     }
 
     public func metadata(for provider: ProjectProvider) -> ProviderCredentialMetadata {
@@ -240,6 +284,11 @@ public struct ProviderCredentialStore {
     }
 
     public func manualToken(for provider: ProjectProvider) -> String? {
+        guard selection(for: provider) != .invalid else { return nil }
+        return storedManualToken(for: provider)
+    }
+
+    private func storedManualToken(for provider: ProjectProvider) -> String? {
         normalizedSecret(secrets.retrieve(account: provider.manualTokenAccount))
     }
 
@@ -326,23 +375,21 @@ public struct ProviderCredentialStore {
     }
 
     public func resolvedCredential(for provider: ProjectProvider) -> ResolvedProviderCredential? {
-        switch credentialSource(for: provider) {
+        let selected = selection(for: provider)
+        switch selected {
+        case .invalid:
+            return nil
         case .oauth:
-            if let credential = oauthCredential(for: provider), !credential.isExpired() {
-                return ResolvedProviderCredential(source: .oauth, accessToken: credential.accessToken)
+            let token = normalizedSecret(secrets.retrieve(account: provider.oauthAccessTokenAccount))
+            // Unlocking Keychain may have crossed the refresh deadline. Only
+            // expiry permits a fallback to a different account.
+            if let deadline = selected.expiresAtMillis, ProviderOAuthCredential.currentMillis() >= deadline {
+                fallthrough
             }
-            // OAuth token is expired (or within the skew buffer). Fall back to a
-            // manually-entered token if the user has one so they are not locked
-            // out; otherwise the caller sees nil and prompts a reconnect.
-            if let token = manualToken(for: provider) {
-                return ResolvedProviderCredential(source: .manualToken, accessToken: token)
-            }
-            return nil
-        case .manualToken:
-            guard let token = manualToken(for: provider) else { return nil }
+            return token.map { ResolvedProviderCredential(source: .oauth, accessToken: $0) }
+        case .manualToken, .legacy, .expiredOAuth:
+            guard let token = storedManualToken(for: provider) else { return nil }
             return ResolvedProviderCredential(source: .manualToken, accessToken: token)
-        case .none:
-            return nil
         }
     }
 
@@ -429,7 +476,11 @@ public struct ProviderCredentialStore {
     private func allMetadata() throws -> [String: ProviderCredentialMetadata] {
         guard let stored = defaults.object(forKey: Self.metadataDefaultsKey) else { return [:] }
         guard let data = stored as? Data else { throw CredentialError.invalidMetadata }
-        return try JSONDecoder().decode([String: ProviderCredentialMetadata].self, from: data)
+        let records = try JSONDecoder().decode([String: ProviderCredentialMetadata].self, from: data)
+        guard records.keys.allSatisfy({ ProjectProvider(rawValue: $0) != nil }) else {
+            throw CredentialError.invalidMetadata
+        }
+        return records
     }
 
     private func encodedMetadata(_ metadata: [String: ProviderCredentialMetadata]) throws -> Data? {
