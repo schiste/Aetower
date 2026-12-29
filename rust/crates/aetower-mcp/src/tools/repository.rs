@@ -17,7 +17,7 @@ impl AetowerMcpServer {
         let args: Args = parse_args(arguments)?;
         let json = crate::reports::storage::repository_inventory_json(args.roots, args.max_depth)
             .map_err(|error| tool_error(format!("repository_inventory_failed: {error}")))?;
-        parse_tool_json(&json)
+        repository_tool_result(&json)
     }
 
     pub(crate) fn tool_repository_scorecard(&self, arguments: Value) -> Result<Value, Value> {
@@ -40,17 +40,12 @@ impl AetowerMcpServer {
             args.refresh,
         )
         .map_err(|error| tool_error(format!("repository_scorecard_failed: {error}")))?;
-        parse_tool_json(&json)
+        repository_tool_result(&json)
     }
 }
 
-fn parse_tool_json(json: &str) -> Result<Value, Value> {
-    // Reports are built as JSON strings; re-wrap them in the MCP tool-result
-    // envelope (content + structuredContent). Returning the bare object makes
-    // spec-compliant clients render an empty result.
-    let value: Value = serde_json::from_str(json)
-        .map_err(|error| tool_error(format!("repository_json_failed: {error}")))?;
-    tool_json(value)
+fn repository_tool_result(json: &str) -> Result<Value, Value> {
+    tool_json(super::parse_report_json(json, "repository_json_failed")?)
 }
 
 fn default_repository_inventory_depth() -> usize {
