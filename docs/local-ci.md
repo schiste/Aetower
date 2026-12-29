@@ -101,6 +101,24 @@ outside any Git worktree so storage fixtures do not inherit repository
 protections. Linux results omit macOS-only code. Use the regular test gate for correctness
 and timing.
 
+### Swift line coverage
+
+```sh
+sh scripts/build-rust.sh
+sh scripts/measure-swift-coverage.sh
+```
+
+SwiftPM uses a separate `tmp/swift-coverage` scratch directory. The report
+counts instrumented files in AetowerUI, AetowerBridge and AetowerApp. A dash
+means the exported profile contains no measured lines for a target. Generated
+bindings and XCTest files are excluded.
+
+The [Test coverage workflow](../.github/workflows/coverage.yml) runs both
+reports on release tags or by manual dispatch, with read-only repository
+access. The job summaries show covered and measured line counts. A successful
+run confirms the tests and measurements completed. Review the counts and
+unmeasured targets before drawing conclusions about test quality.
+
 ### Swift
 
 Build the Rust bridge before running `AetowerUITests`. This creates

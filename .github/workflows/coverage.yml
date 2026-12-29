@@ -1,0 +1,33 @@
+name: Test coverage
+
+# Instrumentation changes timing. Keep the existing benchmark gate independent.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup component add llvm-tools-preview
+      - run: python3 -B -m unittest scripts.tests.test_rust_coverage
+      - run: python3 -B scripts/measure-rust-coverage.py
+
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest scripts.tests.test_swift_coverage
+      - run: sh scripts/build-rust.sh
+      - run: sh scripts/measure-swift-coverage.sh
