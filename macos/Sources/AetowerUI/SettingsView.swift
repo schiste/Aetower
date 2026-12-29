@@ -26,6 +26,7 @@ public struct SettingsView: View {
     @State private var integrationDraft = SettingsIntegrationDraft()
     @State private var credentialDraft = CredentialDraft()
     @State private var commandLineTool = CommandLineToolInstaller()
+    @State private var browserActivityInput: BrowserProbeInput?
     @State private var browserActivity: Task<Void, Never>?
     @State private var confirmationTimer: Task<Void, Never>?
     @State private var browserAttributionState: BrowserAttributionViewState = .notConfigured
@@ -145,11 +146,9 @@ public struct SettingsView: View {
         .onChange(of: CredentialDraft.revisions) {
             if hasLoadedIntegrationDraft { reloadCredentials(preservingEdits: true) }
         }
-        .onChange(of: settings.chromiumEndpointRevision) {
-            if browserAttributionIsBusy { cancelBrowserActivity() }
-        }
-        .onChange(of: browserAttributionEndpoint) {
-            if browserAttributionIsBusy { cancelBrowserActivity() }
+        .onChange(of: browserProbeInput) {
+            // Loading a saved draft can notify after its first probe has begun.
+            if browserActivityInput != browserProbeInput { cancelBrowserActivity() }
         }
         .onDisappear {
             commandLineTool.stop()
@@ -366,6 +365,15 @@ public struct SettingsView: View {
 
     private var browserAttributionEndpoint: String {
         integrationDraft.chromiumEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private struct BrowserProbeInput: Equatable {
+        let endpoint: String
+        let revision: UInt64
+    }
+
+    private var browserProbeInput: BrowserProbeInput {
+        BrowserProbeInput(endpoint: browserAttributionEndpoint, revision: settings.chromiumEndpointRevision)
     }
 
     private var browserAttributionIsBusy: Bool {
@@ -2122,12 +2130,14 @@ public struct SettingsView: View {
 
     private func cancelBrowserActivity() {
         browserActivity?.cancel()
+        browserActivityInput = nil
         browserActivity = nil
         browserAttributionState = .notConfigured
     }
 
     private func enableCurrentChromeTabAttribution() {
         cancelBrowserActivity()
+        browserActivityInput = browserProbeInput
         browserAttributionState = .checkingCurrentChrome
         integrationDraft.browserTabAutomationEnabled = true
         settings.browserTabAutomationEnabled = true
@@ -2167,24 +2177,24 @@ public struct SettingsView: View {
 
     private func checkBrowser(launch: Bool) {
         cancelBrowserActivity()
-        let endpoint = browserAttributionEndpoint
-        let revision = settings.chromiumEndpointRevision
-        guard launch || !endpoint.isEmpty else { return }
+        let input = browserProbeInput
+        guard launch || !input.endpoint.isEmpty else { return }
+        browserActivityInput = input
         browserAttributionState = launch ? .launching : .checking
         browserActivity = Task { @MainActor in
             let result: Result<BrowserAttributionEndpointSummary, Error>
             do {
                 let summary = try await (launch
                     ? BrowserAttributionSetup.enableDedicatedChrome()
-                    : BrowserAttributionSetup.probeEndpoint(endpoint))
+                    : BrowserAttributionSetup.probeEndpoint(input.endpoint))
                 result = .success(summary)
             } catch {
                 result = .failure(error)
             }
             guard !Task.isCancelled else { return }
             browserActivity = nil
-            guard settings.chromiumEndpointRevision == revision, browserAttributionEndpoint == endpoint else {
-                browserAttributionState = .notConfigured
+            guard browserProbeInput == input else {
+                cancelBrowserActivity()
                 return
             }
             switch result {
@@ -2194,6 +2204,7 @@ public struct SettingsView: View {
                         summary.endpoint,
                         confirmation: browserAttributionConfirmation(for: summary)
                     )
+                    browserActivityInput = browserProbeInput
                 }
                 browserAttributionState = .connected(summary)
             case .failure(let error):
