@@ -23,7 +23,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 - [x] #1 Implicit state machines and lifecycle flags — red · planner reviewed, scoped checks passed
 - [x] #7 Error swallowing and silent failures — green · scoped checks passed
 - [x] #8 Races and concurrency hazards — red · planner reviewed, scoped checks passed
-- [ ] #9 Duplicate business logic and semantic drift — red
+- [x] #9 Duplicate business logic and semantic drift — red · planner reviewed, scoped checks passed
 
 ## Wave 4 · Latency, CPU and memory
 
@@ -515,3 +515,29 @@ Baseline `70596c8`. Compared jscpd fragments at 60 tokens with call sites and do
 ### #9 · B–D · Indexed storage classifications
 
 `test_storage_reclaim_policy.py` found six repeated protected-data clauses in 0.097 s. Seven fixture classes now share one disjoint SQL expression, passing in 0.110 s. Both materialized totals use this expression. The internal generation changes so previous cumulative estimates cannot hide the correction. Retain the original capture time when repairing derived summaries. Only stale derived snapshots are invalidated. Six focused Rust tests including migration, strict Apple-target Clippy and quality checks passed. There is no change to live cleanup eligibility or returned keys.
+
+### #9 · A · MCP descriptors
+
+`aetower-mcp/src/tools/descriptors.rs:400–439,443–455,469–476,491–496` repeats background options and descriptions for cache-first actions. Lines 726–764 repeat integer bounds and defaults across signed and unsigned properties. Medium drift risk. Share identical properties and a typed integer renderer. Preserve each action’s limits, fields, ordering, exact text, visibility and serialized tool schemas. Compare rendered descriptors before and after.
+
+### #9 · A · History retention
+
+`aetower-persistence/src/lib.rs:1312–1361` repeats pruning and maintenance for target and hard caps. Only one path rechecks cancellation before delete. High risk of extra deletion after cancellation. Planner recommends one ordered choice of target and reason, one cancellation check and one post-trim report update. Preserve target precedence and existing reasons. The history reference grouping implementation at `aetower-history/src/lib.rs:700` is a test oracle and remains independent.
+
+### #9 · B–D · Shared Rust policy
+
+- Fresh and upgraded stores now take 27 schema statements from the same transactional installer. The schema check caught the divergent installers in 0.089 s. Two upgrade and rollback fixtures pass in 0.093 s including reopen, dirty data and unrelated objects.
+- Seven writer-policy checks pass in 0.130 s after reproducing the path-prefix divergence in 0.097 s. Slash-only hints provide no evidence. Exact, directional and repository-root fallbacks retain their distinct meanings.
+- Resolving an entity, PID and sampling context now takes one snapshot. Four gate failures in 0.243 s became green in 0.094 s. Five Rust cases cover missing identity, no PID and stable lookup.
+- Flat tool options compose common cache, mode and projection parameters. Six policy tests went from red in 0.152 s to green in 0.090 s. Twelve focused Rust tests pass. Deep-scan advertised defaults of 8/120 differ from runtime fallback 5/80. Both are preserved pending explicit contract approval.
+- Core projection guards caught eight repeated projections and eight repeated tails (0.160 and 0.134 s). Five checks now pass in 0.099 s, along with 80 core tests. Reviewed detached sessions, ordering, precision and defaults.
+- Nine descriptor checks passed in 0.122 s after identifying repeated field declarations in 0.113 s. Eighteen focused tests passed. Compared complete serialized tools/list before and after the extraction. Read-only 48 tools (26,829 bytes), operator 49 tools (28,088 bytes), identical in both modes.
+
+### #9 · B–D · Retention and Swift policies
+
+- The retention gate failed in 0.104 s. Injecting cancellation just after the count left only 2 of 6 rows. The single guarded prune now retains 6 of 6, with the original cap precedence, diagnostics and error propagation. Both checks passed in 0.094 s and 34 persistence tests passed.
+- Four direct Trash shortcuts bypassed the full rule (0.157 s). All now share the same eligibility check (0.118 s). Nineteen portable tests covered placeholders, hard links and review-only cases. Volume capacity enrichment was stubbed on Linux. No files were trashed.
+- Two elapsed-time implementations failed in 0.172 s. One formatter keeps the older-event clock styles distinct. Three checks passed in 0.227 s. The file-size checks went from red in 0.149 s to green in 0.155 s. A mutex serializes decimal formatting. Growth checks found nine uses in 0.180 s, clean in 0.151 s. Explicit zero takes priority over previous and baseline, with lazy evaluation and safe signed limits. Binary monitor units remain distinct.
+- The process check failed in 0.075 s, passed in 0.143 s. Panel and quick action now require matching preview identity, action and target coverage. The fake bridge recorded zero executions for mismatch and one for approval. The remote check rejected five host shortcuts in 0.127 s. Both views use exact host and owner matching. Thirteen link tests and 31 portable Swift policy tests passed.
+- The new 60-token, 2% jscpd gate rejected a 52.14% synthetic clone in 0.514 s and a 2.03% intermediate Rust tree. Final production Rust 1,144 lines (1.54%), Swift 680 (0.95%) in 0.828 s combined. The original full clone checks including test code remain enabled. Individual and combined changes added zero fingerprints. All Rust including tests still measures 2.90% (224 fingerprints), Swift UI 0.94% (51). This is a production budget with a full-tree regression check.
+- 314 MCP and 251 other Rust tests passed. 284 Python cases, two Darwin-only skips. Strict Apple-target Clippy (type checking with native link metadata), Swift 6 parsing, quality, reachability and contract gates passed. Diff review covered transactional installation, cancellation before mutation, publication order, stale identity checks, preserved wire shapes and typed failures. Native macOS build and integration checks remain with Actions.
