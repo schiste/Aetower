@@ -27,12 +27,14 @@ export default {
   async fetch(request, _env, ctx) {
     const url = new URL(request.url);
     const originUrl = ORIGIN + url.pathname + url.search;
-    const cache = caches.default;
-
-    if (request.method === "GET") {
-      const cached = await cache.match(request);
-      if (cached) {
-        return withMarker(cached);
+    let cache = request.method === "GET" ? caches.default : null;
+    if (cache) {
+      try {
+        const cached = await cache.match(request);
+        if (cached) return withMarker(cached);
+      } catch {
+        reportFailure("lookup");
+        cache = null;
       }
     }
 
@@ -51,23 +53,31 @@ export default {
         headers: originHeaders,
         redirect: "follow", // absorb Pages-internal redirects; never leak a pages.dev Location
       });
-    } catch (_err) {
+    } catch {
+      reportFailure("origin");
       return new Response("release origin unavailable\n", {
         status: 502,
         headers: { "cache-control": "no-store" },
       });
     }
 
-    if (request.method === "GET" && response.status === 200) {
+    if (cache && response.status === 200) {
       // Key by the INCOMING url (a bare GET) so the match() lookups above —
       // which use the incoming request and its Range/conditional headers —
       // hit this entry.
-      await cache.put(new Request(request.url), response.clone());
-      // Re-match with the original request so Range/If-None-Match are
-      // honored (206/304) even on the first, cache-cold request.
-      const stored = await cache.match(request);
-      if (stored) {
-        return withMarker(stored);
+      try {
+        await cache.put(new Request(request.url), response.clone());
+      } catch {
+        reportFailure("store");
+        return withMarker(response);
+      }
+      // Re-match the original request for cold 206/304 responses. On failure,
+      // use the same intact body as a direct, uncached Pages response.
+      try {
+        const stored = await cache.match(request);
+        if (stored) return withMarker(stored);
+      } catch {
+        reportFailure("revalidate");
       }
     }
 
@@ -81,4 +91,9 @@ function withMarker(response) {
   const out = new Response(response.body, response);
   out.headers.set("x-aetower-release-router", "1");
   return out;
+}
+
+function reportFailure(operation) {
+  // Platform exceptions may contain a private query string or headers.
+  console.error("release_router_failed", { operation });
 }
