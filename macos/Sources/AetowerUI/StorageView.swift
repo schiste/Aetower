@@ -139,10 +139,7 @@ struct StorageDirectTrashUndo {
 public struct StorageView: View {
     let state: AppState
     let settings: SettingsStore
-    @State private var selectedFilter: StorageFilter = .attention
-    @State private var artifactScope: StorageArtifactScope = .all
-    @State private var artifactSort: StorageArtifactSort = .largest
-    @State private var searchText = ""
+    @State private var browse = StorageBrowseState()
     @State private var customRoot = ""
     @State private var maxDepth = 5.0
     @State private var scanMode: StorageScanModeSelection = .fast
@@ -151,7 +148,6 @@ public struct StorageView: View {
     @State private var selectedSection: StorageSection = .reclaim
     @State private var showCustomScanSettings = false
     @State private var showCleanupRecipes = false
-    @State private var showRawArtifacts = false
     @State private var showScannedRoots = false
     @State private var showCaveats = false
     @State private var showRepositoryArtifactDetails = false
@@ -176,7 +172,6 @@ public struct StorageView: View {
     @State private var storageVisualExplorerMode: StorageVisualExplorerMode = .table
     @State private var showStorageTreemap = false
     @State private var selectedTreemapNodeID: String?
-    @State private var storageExplorerPage = 0
     @State private var selectedExplorePane: StorageExplorePane = .browse
     @State private var coldDataSort: StorageColdDataSort = .recommended
     @State private var selectedSimilarityFilter: StorageSimilarityFilter = .exactDuplicates
@@ -319,17 +314,7 @@ public struct StorageView: View {
     }
 
     private var storageTabToolBand: some View {
-        AetowerTabToolBand(
-            searchText: $searchText,
-            searchPrompt: "Search storage artifacts and paths",
-            searchWidth: 300
-        ) {
-            EmptyView()
-        } filterTools: {
-            EmptyView()
-        } badges: {
-            AetowerToolBadgeGroup(storageHeaderBadges, visibleCount: 4)
-        } actions: {
+        StorageBrowseToolBand(browse: browse, badges: storageHeaderBadges) {
             HStack(spacing: AetowerDesign.Spacing.sm) {
                 storageScanActionGroup
                 storageInlineScanProgress
@@ -637,31 +622,7 @@ public struct StorageView: View {
 
             AetowerSurface(level: .card, padding: AetowerDesign.Spacing.md, cornerRadius: AetowerDesign.Radius.lg) {
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
-                    HStack(spacing: AetowerDesign.Spacing.md) {
-                        Picker("List filter", selection: $selectedFilter) {
-                            ForEach(StorageFilter.allCases) { filter in
-                                Text(filter.label).tag(filter)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .frame(width: 180)
-
-                        Picker("Table scope", selection: $artifactScope) {
-                            ForEach(StorageArtifactScope.allCases) { scope in
-                                Text(scope.label).tag(scope)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .frame(width: 180)
-
-                        Picker("Sort", selection: $artifactSort) {
-                            ForEach(StorageArtifactSort.allCases) { sort in
-                                Text(sort.label).tag(sort)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .frame(width: 180)
-                    }
+                    StorageBrowsePickers(browse: browse)
 
                     storageScanLoadingStatus
                 }
@@ -672,7 +633,7 @@ public struct StorageView: View {
                     customRoot = ""
                     maxDepth = Double(StorageScanModeSelection.fast.defaultMaxDepth)
                     scanMode = .fast
-                    selectedFilter = .attention
+                    browse.filter = .attention
                 }
                 .buttonStyle(.bordered)
 
@@ -680,8 +641,8 @@ public struct StorageView: View {
                     customRoot = ""
                     maxDepth = Double(StorageScanModeSelection.complete.defaultMaxDepth)
                     scanMode = .complete
-                    selectedFilter = .all
-                    artifactScope = .all
+                    browse.filter = .all
+                    browse.scope = .all
                 }
                 .buttonStyle(.bordered)
 
@@ -1675,33 +1636,27 @@ public struct StorageView: View {
     private func reviewStorageReclaimPrimaryAction(_ action: StorageReclaimPrimaryAction) {
         switch action.kind {
         case .xcodeDeviceSupport:
-            focusExploreBrowseTable(filter: .rebuildable, scope: .all, sort: .largest)
-            searchText = "DeviceSupport"
+            focusExploreBrowseTable(filter: .rebuildable, scope: .all, sort: .largest, search: "DeviceSupport")
         case .dockerBuildCache:
-            focusExploreBrowseTable(filter: .expensive, scope: .all, sort: .largest)
-            searchText = "docker build"
+            focusExploreBrowseTable(filter: .expensive, scope: .all, sort: .largest, search: "docker build")
         case .buildOutputs:
             focusExploreBrowseTable(filter: .rebuildable, scope: .all, sort: .largest)
         case .colimaVM:
-            focusExploreBrowseTable(filter: .expensive, scope: .all, sort: .largest)
-            searchText = "colima"
+            focusExploreBrowseTable(filter: .expensive, scope: .all, sort: .largest, search: "colima")
         case .codexSessions:
-            focusExploreBrowseTable(filter: .all, scope: .all, sort: .largest)
-            searchText = "codex"
+            focusExploreBrowseTable(filter: .all, scope: .all, sort: .largest, search: "codex")
         }
     }
 
     private func focusExploreBrowseTable(
         filter: StorageFilter,
         scope: StorageArtifactScope,
-        sort: StorageArtifactSort
+        sort: StorageArtifactSort,
+        search: String = ""
     ) {
         selectedSection = .explore
         selectedExplorePane = .browse
-        selectedFilter = filter
-        artifactScope = scope
-        artifactSort = sort
-        searchText = ""
+        browse.focus(filter: filter, scope: scope, sort: sort, search: search)
     }
 
     private func focusSimilarReview(filter: StorageSimilarityFilter) {
@@ -1711,12 +1666,7 @@ public struct StorageView: View {
     }
 
     private func focusScreenshotQuickWinsInExplore() {
-        selectedSection = .explore
-        selectedExplorePane = .browse
-        selectedFilter = .all
-        artifactScope = .all
-        artifactSort = .oldest
-        searchText = "screen"
+        focusExploreBrowseTable(filter: .all, scope: .all, sort: .oldest, search: "screen")
     }
 
     private func storageScreenshotQuickWinItems(
@@ -4726,7 +4676,7 @@ public struct StorageView: View {
 
                 Button("Advanced details") {
                     selectedSection = .insights
-                    showRawArtifacts = true
+                    browse.rawExpanded = true
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -6910,7 +6860,13 @@ public struct StorageView: View {
             } else if storageVisualExplorerMode == .treemap {
                 storageTreemapExplorer(report)
             } else {
-                storageExplorerTable(report)
+                StorageExplorerTable(
+                    state: state,
+                    browse: browse,
+                    visibleItems: { visibleStorageItems(from: report) }
+                ) { item, showScore in
+                    storageExplorerTableRow(item, showScore: showScore)
+                }
             }
         }
         .padding(AetowerDesign.Spacing.lg)
@@ -7409,242 +7365,6 @@ public struct StorageView: View {
         return max(1, nodes.count / 2)
     }
 
-    private func storageExplorerTable(_ report: StorageHygieneReportModel) -> some View {
-        VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
-            if let error = state.storageItemsPageError {
-                storageItemsPageErrorBanner(error)
-            }
-            if let page = state.storageItemsPage {
-                storageServerExplorerTable(page)
-            } else if state.storageItemsPageIsLoading || state.storageItemsPageError == nil {
-                ContentUnavailableView(
-                    "Loading indexed storage page",
-                    systemImage: "list.bullet.rectangle",
-                    description: Text("Aetower is fetching a small server-side page instead of sorting the full scan on the UI thread.")
-                )
-            } else {
-                // Fallback for the first paint and for older engines that do
-                // not serve the items-page endpoint: the in-memory top-K
-                // report slice with client-side sort/filter/paging.
-                storageLocalExplorerTable(filteredItems(from: report))
-            }
-        }
-        .overlay(alignment: .center) {
-            if state.storageItemsPageIsLoading {
-                ProgressView("Loading page…")
-                    .controlSize(.small)
-                    .padding(AetowerDesign.Spacing.md)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-        }
-        .task(id: state.storageHygieneReport?.capturedAtMillis) {
-            guard state.storageHygieneReport != nil else { return }
-            state.loadStorageItemsPage(
-                offset: state.storageItemsPage?.offset ?? 0,
-                sortKey: state.storageItemsPageSortKey,
-                sortDescending: state.storageItemsPageSortDescending
-            )
-        }
-    }
-
-    private func storageItemsPageErrorBanner(_ message: String) -> some View {
-        HStack(spacing: AetowerDesign.Spacing.sm) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(AetowerDesign.Status.warning)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button("Retry") {
-                state.loadStorageItemsPage(
-                    offset: state.storageItemsPage?.offset ?? 0,
-                    sortKey: state.storageItemsPageSortKey,
-                    sortDescending: state.storageItemsPageSortDescending,
-                    force: true
-                )
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(state.storageItemsPageIsLoading)
-        }
-        .padding(AetowerDesign.Spacing.sm)
-        .background(AetowerDesign.Status.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func storageServerExplorerTable(_ page: StorageHygieneItemsPageModel) -> some View {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let visibleItems = query.isEmpty
-            ? page.items
-            : page.items.filter { storageItemMatchesSearch($0, query: query) }
-        let pageLimit = max(1, page.limit)
-        let firstRow = page.items.isEmpty ? page.offset : page.offset + 1
-        let lastRow = page.offset + page.items.count
-
-        return VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
-            HStack(spacing: AetowerDesign.Spacing.sm) {
-                if let total = page.totalAvailable {
-                    AetowerBadge("rows \(firstRow)-\(lastRow) of \(total)", tone: AetowerDesign.Tone.disk)
-                } else {
-                    AetowerBadge("rows \(firstRow)-\(lastRow)", tone: AetowerDesign.Tone.disk)
-                }
-                if !query.isEmpty {
-                    AetowerBadge("\(visibleItems.count) match on this page", tone: AetowerDesign.Tone.memory)
-                }
-                Text("Sorted server-side from the storage index; click a column to re-sort. Search filters current page.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Previous") {
-                    state.loadStorageItemsPage(
-                        offset: max(0, page.offset - pageLimit),
-                        limit: pageLimit,
-                        sortKey: state.storageItemsPageSortKey,
-                        sortDescending: state.storageItemsPageSortDescending
-                    )
-                }
-                .disabled(page.offset == 0 || state.storageItemsPageIsLoading)
-                Button("Next") {
-                    state.loadStorageItemsPage(
-                        offset: page.offset + pageLimit,
-                        limit: pageLimit,
-                        sortKey: state.storageItemsPageSortKey,
-                        sortDescending: state.storageItemsPageSortDescending
-                    )
-                }
-                .disabled(!page.hasMore || state.storageItemsPageIsLoading)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            if visibleItems.isEmpty {
-                ContentUnavailableView(
-                    "No matching items",
-                    systemImage: "list.bullet.rectangle",
-                    description: Text(
-                        query.isEmpty
-                            ? "This page is empty. Move to another page or run a scan."
-                            : "No rows on this page match the search; it filters the current page only."
-                    )
-                )
-            } else {
-                LazyVStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
-                    storageServerExplorerTableHeader(pageLimit: pageLimit)
-                    ForEach(visibleItems) { item in
-                        storageExplorerTableRow(item, showScore: true)
-                    }
-                }
-            }
-        }
-    }
-
-    private func storageServerExplorerTableHeader(pageLimit: Int) -> some View {
-        HStack(spacing: AetowerDesign.Spacing.sm) {
-            storageExplorerSortButton("Item", key: "path", pageLimit: pageLimit)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            storageExplorerSortButton("Tier", key: "tier", pageLimit: pageLimit)
-                .frame(width: 88, alignment: .center)
-            storageExplorerSortButton("Kind", key: "kind", pageLimit: pageLimit)
-                .frame(width: 92, alignment: .center)
-            storageExplorerSortButton("Score", key: "score", pageLimit: pageLimit)
-                .frame(width: 56, alignment: .trailing)
-            storageExplorerSortButton("Size", key: "size", pageLimit: pageLimit)
-                .frame(width: 80, alignment: .trailing)
-            Text("Actions")
-                .frame(width: 52, alignment: .trailing)
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, AetowerDesign.Spacing.sm)
-    }
-
-    private func storageExplorerSortButton(_ label: String, key: String, pageLimit: Int) -> some View {
-        let isActive = state.storageItemsPageSortKey == key
-        return Button {
-            let descending = isActive
-                ? !state.storageItemsPageSortDescending
-                : key == "size" || key == "score"
-            state.loadStorageItemsPage(
-                offset: 0,
-                limit: pageLimit,
-                sortKey: key,
-                sortDescending: descending
-            )
-        } label: {
-            HStack(spacing: 2) {
-                Text(label)
-                if isActive {
-                    Image(systemName: state.storageItemsPageSortDescending ? "arrow.down" : "arrow.up")
-                        .font(.system(size: 8, weight: .bold))
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(state.storageItemsPageIsLoading)
-        .help("Sort by \(label.lowercased()) (server-side)")
-    }
-
-    private func storageLocalExplorerTable(_ visibleItems: [StorageHygieneItemModel]) -> some View {
-        let pageSize = 25
-        let pageCount = max(1, Int(ceil(Double(visibleItems.count) / Double(pageSize))))
-        let page = min(storageExplorerPage, pageCount - 1)
-        let pageItems = Array(visibleItems.dropFirst(page * pageSize).prefix(pageSize))
-
-        return VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
-            HStack(spacing: AetowerDesign.Spacing.sm) {
-                AetowerBadge("\(visibleItems.count) visible", tone: AetowerDesign.Tone.disk)
-                AetowerBadge("Page \(page + 1)/\(pageCount)", tone: AetowerDesign.Tone.memory)
-                Text("Sort/filter uses the same controls as Raw artifacts; MCP item pages now expose sort + offset for agent clients.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Previous") {
-                    storageExplorerPage = max(0, page - 1)
-                }
-                .disabled(page == 0)
-                Button("Next") {
-                    storageExplorerPage = min(pageCount - 1, page + 1)
-                }
-                .disabled(page >= pageCount - 1)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            if pageItems.isEmpty {
-                ContentUnavailableView(
-                    "No matching items",
-                    systemImage: "list.bullet.rectangle",
-                    description: Text("Change the filter, search text, or scan root.")
-                )
-            } else {
-                LazyVStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
-                    storageExplorerTableHeader
-                    ForEach(pageItems) { item in
-                        storageExplorerTableRow(item)
-                    }
-                }
-            }
-        }
-    }
-
-    private var storageExplorerTableHeader: some View {
-        HStack(spacing: AetowerDesign.Spacing.sm) {
-            Text("Item")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Tier")
-                .frame(width: 88, alignment: .center)
-            Text("Kind")
-                .frame(width: 92, alignment: .center)
-            Text("Size")
-                .frame(width: 80, alignment: .trailing)
-            Text("Actions")
-                .frame(width: 52, alignment: .trailing)
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, AetowerDesign.Spacing.sm)
-    }
-
     private func storageExplorerTableRow(
         _ item: StorageHygieneItemModel,
         showScore: Bool = false
@@ -7801,58 +7521,12 @@ public struct StorageView: View {
     }
 
     private func itemSection(_ report: StorageHygieneReportModel) -> some View {
-        DisclosureGroup(isExpanded: $showRawArtifacts) {
-            let visibleItems = filteredItems(from: report)
-            VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
-                HStack(spacing: AetowerDesign.Spacing.sm) {
-                    Picker("Artifact scope", selection: $artifactScope) {
-                        ForEach(StorageArtifactScope.allCases) { scope in
-                            Text(scope.label).tag(scope)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 180)
-
-                    Picker("Sort artifacts", selection: $artifactSort) {
-                        ForEach(StorageArtifactSort.allCases) { sort in
-                            Text(sort.label).tag(sort)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 180)
-
-                    Spacer()
-
-                    Text("\(visibleItems.count) visible of \(visibleStorageItems(from: report).count)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if visibleItems.isEmpty {
-                    ContentUnavailableView(
-                        "No matching artifacts",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: Text("Change the filter, search text, root, or depth and scan again.")
-                    )
-                } else {
-                    LazyVStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
-                        ForEach(visibleItems.prefix(120)) { item in
-                            artifactRow(item)
-                        }
-                    }
-                    if visibleItems.count > 120 {
-                        AetowerInfoBanner(
-                            "Showing the first 120 matching artifacts. Use the Explore table for paged server-side browsing.",
-                            systemImage: "line.3.horizontal.decrease.circle",
-                            tone: AetowerDesign.Status.neutral,
-                            level: .card
-                        )
-                    }
-                }
-            }
-            .padding(.top, AetowerDesign.Spacing.sm)
-        } label: {
-            let visibleCandidateCount = visibleStorageItems(from: report).count
+        StorageRawArtifacts(
+            browse: browse,
+            visibleItems: { visibleStorageItems(from: report) }
+        ) { item in
+            artifactRow(item)
+        } label: { visibleCandidateCount in
             advancedSectionLabel(
                 title: "Raw artifacts",
                 detail: "\(visibleCandidateCount) candidate\(visibleCandidateCount == 1 ? "" : "s")",
@@ -9182,38 +8856,8 @@ public struct StorageView: View {
         )
     }
 
-    private func filteredItems(from report: StorageHygieneReportModel) -> [StorageHygieneItemModel] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return visibleStorageItems(from: report).filter { item in
-            selectedFilter.matches(item)
-                && artifactScope.matches(item)
-                && (query.isEmpty || storageItemMatchesSearch(item, query: query))
-        }
-        .sorted(by: artifactSort.areInIncreasingOrder)
-    }
-
     private func visibleStorageItems(from report: StorageHygieneReportModel) -> [StorageHygieneItemModel] {
         report.items.filter { !state.storagePathWasMovedToTrash($0.path) }
-    }
-
-    /// Shared text-search predicate for hygiene items. `query` must already be
-    /// trimmed and lowercased.
-    private func storageItemMatchesSearch(_ item: StorageHygieneItemModel, query: String) -> Bool {
-        item.displayName.lowercased().contains(query)
-            || item.path.lowercased().contains(query)
-            || item.kind.lowercased().contains(query)
-            || item.storageRole.lowercased().contains(query)
-            || item.gitStatus.lowercased().contains(query)
-            || item.reason.lowercased().contains(query)
-            || item.recommendation.lowercased().contains(query)
-            || item.nextStep.lowercased().contains(query)
-            || item.cleanupTier.lowercased().contains(query)
-            || item.evidence.contains(where: { $0.lowercased().contains(query) })
-            || (item.attribution.repoName?.lowercased().contains(query) ?? false)
-            || (item.attribution.gitBranch?.lowercased().contains(query) ?? false)
-            || (item.attribution.command?.lowercased().contains(query) ?? false)
-            || (item.attribution.processTree?.lowercased().contains(query) ?? false)
-            || (item.attribution.aiAgentSession?.lowercased().contains(query) ?? false)
     }
 
     private func runCustomScan() {
@@ -9227,9 +8871,9 @@ public struct StorageView: View {
     }
 
     private func runCompleteScan() {
-        selectedFilter = .all
-        artifactScope = .all
-        artifactSort = .recommended
+        browse.filter = .all
+        browse.scope = .all
+        browse.sort = .recommended
         state.runStorageHygieneScan(
             roots: [],
             maxDepth: StorageScanModeSelection.complete.defaultMaxDepth,
@@ -9239,9 +8883,9 @@ public struct StorageView: View {
     }
 
     private func runForensicScan() {
-        selectedFilter = .all
-        artifactScope = .all
-        artifactSort = .recommended
+        browse.filter = .all
+        browse.scope = .all
+        browse.sort = .recommended
         state.runStorageHygieneScan(
             roots: [],
             maxDepth: StorageScanModeSelection.forensic.defaultMaxDepth,
@@ -9251,7 +8895,7 @@ public struct StorageView: View {
     }
 
     private func runQuickScan() {
-        selectedFilter = .attention
+        browse.filter = .attention
         state.runStorageHygieneScan(
             roots: [],
             maxDepth: StorageScanModeSelection.fast.defaultMaxDepth,
@@ -11579,51 +11223,6 @@ private enum StorageVisualExplorerMode: String, CaseIterable, Identifiable {
     }
 }
 
-private enum StorageArtifactScope: String, CaseIterable, Identifiable {
-    case all
-    case large
-    case cold
-    case stale
-    case repoLinked
-    case agentLinked
-    case partial
-
-    var id: String {
-        rawValue
-    }
-
-    var label: String {
-        switch self {
-        case .all: return "All scopes"
-        case .large: return "Large"
-        case .cold: return "Cold"
-        case .stale: return "Stale"
-        case .repoLinked: return "Repo-linked"
-        case .agentLinked: return "Agent-linked"
-        case .partial: return "Partial sizes"
-        }
-    }
-
-    func matches(_ item: StorageHygieneItemModel) -> Bool {
-        switch self {
-        case .all:
-            return true
-        case .large:
-            return item.sizeBytes >= 100 * 1024 * 1024
-        case .cold:
-            return item.cold
-        case .stale:
-            return item.stale
-        case .repoLinked:
-            return item.attribution.repoRoot != nil
-        case .agentLinked:
-            return item.attribution.aiAgentSession != nil
-        case .partial:
-            return item.sizeTruncated
-        }
-    }
-}
-
 private enum StorageColdDataSort: String, CaseIterable, Identifiable {
     case recommended
     case largest
@@ -11640,123 +11239,7 @@ private enum StorageColdDataSort: String, CaseIterable, Identifiable {
     }
 
     func sorted(_ items: [StorageHygieneItemModel]) -> [StorageHygieneItemModel] {
-        items.sorted { left, right in
-            switch self {
-            case .recommended:
-                return left.recommendationScore == right.recommendationScore
-                    ? left.path < right.path
-                    : left.recommendationScore > right.recommendationScore
-            case .largest:
-                return left.sizeBytes == right.sizeBytes
-                    ? left.path < right.path
-                    : left.sizeBytes > right.sizeBytes
-            }
-        }
-    }
-}
-
-private enum StorageArtifactSort: String, CaseIterable, Identifiable {
-    case largest
-    case recommended
-    case smallest
-    case newest
-    case oldest
-    case path
-    case tier
-
-    var id: String {
-        rawValue
-    }
-
-    var label: String {
-        switch self {
-        case .largest: return "Largest first"
-        case .recommended: return "Recommended (score)"
-        case .smallest: return "Smallest first"
-        case .newest: return "Newest first"
-        case .oldest: return "Oldest first"
-        case .path: return "Path"
-        case .tier: return "Cleanup tier"
-        }
-    }
-
-    func areInIncreasingOrder(
-        _ left: StorageHygieneItemModel,
-        _ right: StorageHygieneItemModel
-    ) -> Bool {
-        switch self {
-        case .recommended:
-            return left.recommendationScore == right.recommendationScore
-                ? left.path < right.path
-                : left.recommendationScore > right.recommendationScore
-        case .largest:
-            return left.sizeBytes == right.sizeBytes
-                ? left.path < right.path
-                : left.sizeBytes > right.sizeBytes
-        case .smallest:
-            return left.sizeBytes == right.sizeBytes
-                ? left.path < right.path
-                : left.sizeBytes < right.sizeBytes
-        case .newest:
-            return (left.modifiedMillis ?? 0) == (right.modifiedMillis ?? 0)
-                ? left.path < right.path
-                : (left.modifiedMillis ?? 0) > (right.modifiedMillis ?? 0)
-        case .oldest:
-            return (left.modifiedMillis ?? UInt64.max) == (right.modifiedMillis ?? UInt64.max)
-                ? left.path < right.path
-                : (left.modifiedMillis ?? UInt64.max) < (right.modifiedMillis ?? UInt64.max)
-        case .path:
-            return left.path.localizedStandardCompare(right.path) == .orderedAscending
-        case .tier:
-            let leftKey = "\(left.cleanupTier)|\(left.safety)|\(left.path)"
-            let rightKey = "\(right.cleanupTier)|\(right.safety)|\(right.path)"
-            return leftKey < rightKey
-        }
-    }
-}
-
-private enum StorageFilter: String, CaseIterable, Identifiable {
-    case attention
-    case safe
-    case rebuildable
-    case expensive
-    case risky
-    case all
-
-    var id: String {
-        rawValue
-    }
-
-    var label: String {
-        switch self {
-        case .attention: return "Attention"
-        case .safe: return "Safe"
-        case .rebuildable: return "Rebuildable"
-        case .expensive: return "Expensive"
-        case .risky: return "Risky"
-        case .all: return "All items"
-        }
-    }
-
-    func matches(_ item: StorageHygieneItemModel) -> Bool {
-        switch self {
-        case .attention:
-            item.cleanupTier == "risky"
-                || item.cleanupTier == "expensive"
-                || item.safety != "safe"
-                || item.sizeTruncated
-                || item.cold
-                || item.sizeBytes >= 100 * 1024 * 1024
-        case .safe:
-            item.cleanupTier == "safe"
-        case .rebuildable:
-            item.cleanupTier == "rebuildable"
-        case .expensive:
-            item.cleanupTier == "expensive"
-        case .risky:
-            item.cleanupTier == "risky"
-        case .all:
-            true
-        }
+        let order: StorageArtifactSort = self == .recommended ? .recommended : .largest
+        return items.sorted(by: order.areInIncreasingOrder)
     }
 }
