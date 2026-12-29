@@ -13,7 +13,7 @@ def body(source, name):
     return source[start.end():].partition("\n    }")[0] if start else ""
 
 
-def issues(state, task):
+def issues(state, task, pager=""):
     if re.search(r"guard let (?:self|owner) else \{ return \}\s+(?:for await|while !Task.isCancelled)", state + task):
         yield "do not hold AppState across a perpetual wait"
     if not re.search(r"deinit\s*\{\s*current\?\.cancel\(\)", task):
@@ -22,14 +22,27 @@ def issues(state, task):
     if re.search(r"\bstop\(\)", startup) or "restartStorageScheduledScan()" not in startup:
         yield "keep configured scans across cadence changes and restart"
     stop = body(state, "stop")
-    for name in ("persistenceScan", "storageItemsPage", "frontmostTitleProbe"):
+    for name in ("persistenceScan", "frontmostTitleProbe"):
         if f"{name}Task?.cancel()" not in stop or f"{name}Task = nil" not in stop:
             yield f"stop and clear {name}Task"
-    for field in ("persistenceScan", "storageItemsPage", "selfMemoryAttribution"):
+    for field in ("persistenceScan", "selfMemoryAttribution"):
         if f"{field}IsLoading = false" not in stop:
             yield f"reset {field} loading"
-    if "storageItemsPageRunID = nil" not in stop:
-        yield "invalidate the page request"
+    if "storageItemsPager.stop()" not in stop:
+        yield "forward AppState.stop to the storage pager"
+    if "storageItemsPager.load(" not in body(state, "loadStorageItemsPage"):
+        yield "delegate requests to the storage pager"
+    for field in ("page", "isLoading", "errorMessage"):
+        if f"currentStorageItemsPager?.{field}" not in state:
+            yield f"scope {field} to the current storage report"
+    if not re.search(r"phase = \.idle\s+task\.cancel\(\)", body(pager, "stop")):
+        yield "invalidate the page and clear loading before cancelling"
+    if "current = nil" not in body(task, "cancel") or "current?.cancel()" not in body(task, "cancel"):
+        yield "cancel and clear the AppStateTask slot"
+    if "task.fetch(owner: self" not in pager or "BridgeReadQueue(" not in pager:
+        yield "keep page reads on the bridge queue with weak task ownership"
+    if "StorageItemsPageMainActorPublisher" in state or "storageItemsPageTask" in state:
+        yield "remove detached page ownership from AppState"
     for name in ("storageSituationPollRoots", "storageBacklogDrainDecision"):
         if "??" in body(state, name):
             yield f"end polling when {name} loses its owner"
@@ -60,8 +73,19 @@ def issues(state, task):
 class AppStateLifetimeTests(unittest.TestCase):
     def test_task_ownership(self):
         task = UI / "AppStateTask.swift"
-        found = list(issues((UI / "AppState.swift").read_text(), task.read_text() if task.exists() else ""))
+        pager = UI / "StorageItemsPager.swift"
+        found = list(issues((UI / "AppState.swift").read_text(), task.read_text(),
+                            pager.read_text() if pager.exists() else ""))
         self.assertFalse(found, "\n".join(found))
+
+    def test_synthetic_pager_stop_must_invalidate_before_cancellation(self):
+        wrong_order = """func stop() {
+        task.cancel()
+        phase = .idle
+    }"""
+        found = list(issues("func stop() {}", "", wrong_order))
+        self.assertIn("forward AppState.stop to the storage pager", found)
+        self.assertIn("invalidate the page and clear loading before cancelling", found)
 
     def test_synthetic_retained_owner(self):
         bad = "Task { [weak self] in guard let self else { return } for await _ in events {} }"
