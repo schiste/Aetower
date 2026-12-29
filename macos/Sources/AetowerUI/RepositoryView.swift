@@ -4730,21 +4730,12 @@ public struct RepositoryView: View {
     }
 
     private func githubProjectLink(for repository: RepositorySummary) -> RepositoryProjectLinkModel? {
-        guard let owner = repository.gitRemoteOwner,
-              let repo = repository.gitRemoteName,
-              !owner.isEmpty,
-              !repo.isEmpty,
-              repositoryRemoteIsGitHub(repository)
-        else {
-            return nil
-        }
-        return .githubRepository(owner: owner, repo: repo)
-    }
-
-    private func repositoryRemoteIsGitHub(_ repository: RepositorySummary) -> Bool {
-        let host = repository.gitRemoteHost?.lowercased() ?? ""
-        let remote = repositoryRemoteURL(repository).lowercased()
-        return host == "github.com" || remote.contains("github.com")
+        GitHubRepositoryRemote.link(
+            remote: repositoryRemoteURL(repository),
+            host: repository.gitRemoteHost,
+            owner: repository.gitRemoteOwner,
+            name: repository.gitRemoteName
+        )
     }
 
     private func repositoryRemoteURL(_ repository: RepositorySummary) -> String {
