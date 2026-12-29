@@ -83,6 +83,7 @@ private struct HistoryDerivedContent: Sendable {
 public struct HistoryView: View {
     let state: AppState
     let settings: SettingsStore
+    @State private var visibilityOwner = UUID()
     @State private var range: HistoryRangePreset = .last7Days
     @State private var rangeEndDate = Date()
     @State private var rangeFollowsNow = true
@@ -168,18 +169,18 @@ public struct HistoryView: View {
             .padding(AetowerDesign.Spacing.xxl)
         }
         .navigationTitle("History")
-        .task {
+        .onAppear {
             rangeEndDate = Date()
             rangeFollowsNow = true
             state.setHistoryWindow(seconds: range.rawValue)
             state.clearHistoryRangeEndOverride()
-            state.setHistoryVisible(true)
+            state.setHistoryVisible(true, owner: visibilityOwner)
         }
         .task(id: historyDerivationToken) {
             await recomputeDerivedContent()
         }
         .onDisappear {
-            state.setHistoryVisible(false)
+            state.setHistoryVisible(false, owner: visibilityOwner)
             derivation.cancel()
             derivation = .ready(derivedContent)
         }
