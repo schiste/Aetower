@@ -124,32 +124,56 @@ public final class FleetService {
     }
 
     private func handleIncoming(_ connection: NWConnection, state: AppState?) {
+        guard incoming.count < 32 else {
+            connection.cancel()
+            return
+        }
         let id = ObjectIdentifier(connection)
         incoming[id] = connection
         // Bound the lifetime of peers that never send or finish reading.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak connection] in
             guard let self, let connection, self.incoming[id] === connection else { return }
-            self.incoming.removeValue(forKey: id)
-            connection.cancel()
+            self.closeIncoming(connection)
         }
         connection.start(queue: .main)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self, weak state] data, _, _, error in
+        receiveRequest(connection, state: state, frame: FleetHTTPFrame(.request))
+    }
+
+    private func receiveRequest(_ connection: NWConnection, state: AppState?, frame: FleetHTTPFrame) {
+        let id = ObjectIdentifier(connection)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: frame.remaining) {
+            [weak self, weak connection, weak state] data, _, eof, error in
             Task { @MainActor in
-                guard let self, self.incoming[id] === connection else { return }
-                guard let state, data != nil, error == nil else {
-                    self.incoming.removeValue(forKey: id)
-                    connection.cancel()
+                guard let self, let connection, self.incoming[id] === connection else { return }
+                guard let state, error == nil, let chunk = data else {
+                    self.closeIncoming(connection)
                     return
+                }
+                switch frame.append(chunk, eof: eof) {
+                case .more:
+                    self.receiveRequest(connection, state: state, frame: frame)
+                    return
+                case .invalid:
+                    self.closeIncoming(connection)
+                    return
+                case .complete:
+                    break
                 }
                 let json = state.exportSnapshotJSON()
                 let data = Data(json.utf8)
                 let header = "HTTP/1.1 200 OK\r\nContent-Length: \(data.count)\r\nContent-Type: application/json\r\n\r\n"
-                connection.send(content: Data(header.utf8) + data, completion: .contentProcessed { [weak self] _ in
-                    connection.cancel()
-                    Task { @MainActor in self?.incoming.removeValue(forKey: id) }
+                connection.send(content: Data(header.utf8) + data, completion: .contentProcessed { [weak self, weak connection] _ in
+                    Task { @MainActor in
+                        if let connection { self?.closeIncoming(connection) }
+                    }
                 })
             }
         }
+    }
+
+    private func closeIncoming(_ connection: NWConnection) {
+        guard incoming.removeValue(forKey: ObjectIdentifier(connection)) != nil else { return }
+        connection.cancel()
     }
 
     // MARK: - Discover
@@ -255,15 +279,30 @@ public final class FleetService {
                     self.finishPoll(connection, for: peerId)
                     return
                 }
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) {
-                    [weak self, weak connection] data, _, _, error in
-                    Task { @MainActor in
-                        guard let connection else { return }
-                        self?.finishPoll(connection, for: peerId, response: error == nil ? data : nil)
-                    }
-                }
+                self.receiveSnapshot(connection, for: peerId, frame: FleetHTTPFrame(.response))
             }
         })
+    }
+
+    private func receiveSnapshot(_ connection: NWConnection, for peerId: String, frame: FleetHTTPFrame) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: frame.remaining) {
+            [weak self, weak connection] data, _, eof, error in
+            Task { @MainActor in
+                guard let self, let connection, self.activeConnections[peerId] === connection else { return }
+                guard error == nil else {
+                    self.finishPoll(connection, for: peerId)
+                    return
+                }
+                switch frame.append(data ?? Data(), eof: eof) {
+                case .more:
+                    self.receiveSnapshot(connection, for: peerId, frame: frame)
+                case .invalid:
+                    self.finishPoll(connection, for: peerId)
+                case .complete(let body):
+                    self.finishPoll(connection, for: peerId, response: body)
+                }
+            }
+        }
     }
 
     private func finishPoll(_ connection: NWConnection, for peerId: String, response: Data? = nil) {
@@ -272,8 +311,7 @@ public final class FleetService {
         activeConnections.removeValue(forKey: peerId)
         connection.stateUpdateHandler = nil
         connection.cancel()
-        guard let response, let body = Self.extractHTTPBody(response) else { return }
-        applyRemoteSnapshot(body, forPeerId: peerId)
+        if let response { applyRemoteSnapshot(response, forPeerId: peerId) }
     }
 
     // MARK: - Helpers
@@ -348,10 +386,5 @@ public final class FleetService {
         peers[index].friction = metrics.friction
         peers[index].unsignedCount = metrics.unsignedCount
         peers[index].lastSeen = .now
-    }
-
-    nonisolated static func extractHTTPBody(_ data: Data) -> Data? {
-        guard let range = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        return data[range.upperBound...]
     }
 }
