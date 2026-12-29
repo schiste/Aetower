@@ -11,7 +11,18 @@ struct PreparedStorageHygieneResult: Sendable {
     let cacheSaveMillis: UInt64
 }
 
+/// A stopped decoder cannot enqueue a late write. A commit already in progress
+/// finishes both saves before a replacement scan can overwrite either one.
+actor StorageScanCacheWriter {
+    func commit(_ write: @Sendable () -> Void) {
+        guard !Task.isCancelled else { return }
+        write()
+    }
+}
+
 enum StorageHygieneDecodePipeline {
+    private static let writer = StorageScanCacheWriter()
+
     static func prepare(
         _ result: JsonQueryResult,
         roots: [String],
@@ -20,7 +31,7 @@ enum StorageHygieneDecodePipeline {
         mode: String,
         saveCache: Bool,
         saveBaseline: Bool = true
-    ) -> PreparedStorageHygieneResult {
+    ) async -> PreparedStorageHygieneResult {
         guard let rawJSON = result.json else {
             return PreparedStorageHygieneResult(
                 report: nil,
@@ -52,18 +63,21 @@ enum StorageHygieneDecodePipeline {
         let baseline = StorageHygieneBaselineModel(report: report)
 
         let cacheStarted = ContinuousClock.now
-        if saveCache {
-            StorageHygieneReportCacheStore.save(
-                report: report,
-                rawJSON: rawJSON,
-                roots: roots,
-                maxDepth: maxDepth,
-                limit: limit,
-                mode: mode
-            )
-        }
-        if saveBaseline {
-            StorageHygieneBaselineStore.save(baseline)
+        let reportForCache = report
+        await writer.commit {
+            if saveCache {
+                StorageHygieneReportCacheStore.save(
+                    report: reportForCache,
+                    rawJSON: rawJSON,
+                    roots: roots,
+                    maxDepth: maxDepth,
+                    limit: limit,
+                    mode: mode
+                )
+            }
+            if saveBaseline {
+                StorageHygieneBaselineStore.save(baseline)
+            }
         }
         let cacheSaveMillis = durationMillis(cacheStarted.duration(to: .now))
 

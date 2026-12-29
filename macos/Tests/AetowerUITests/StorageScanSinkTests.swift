@@ -1,4 +1,5 @@
 import AetowerBridge
+import Synchronization
 import XCTest
 @testable import AetowerUI
 
@@ -19,7 +20,159 @@ private final class RecordingScanSink: StorageScanSink {
     }
 }
 
+private final class ScanEvents: Sendable {
+    private let history = Mutex<[String]>([])
+    var values: [String] { history.withLock { $0 } }
+    func append(_ event: String) { history.withLock { $0.append(event) } }
+}
+
+private final class BlockingScanBridge: StorageScanBridge {
+    let releaseStart = DispatchSemaphore(value: 0)
+    let releaseCancel = DispatchSemaphore(value: 0)
+    private let requests = ScanEvents()
+    var events: [String] { requests.values }
+
+    func storageScanStartJSON(
+        roots: [String], maxDepth: UInt32, limit: UInt32, mode: String,
+        throttleHint: String, dirtyPaths: [String]
+    ) -> JsonQueryResult {
+        requests.append("start \(mode)")
+        if mode != "replacement" {
+            _ = releaseStart.wait(timeout: .now() + 5)
+        }
+        if mode == "failure" { return JsonQueryResult(json: nil, errorMessage: "engine unavailable") }
+        return reply(mode, status: mode == "finished" ? "complete" : "running")
+    }
+
+    func storageScanCancelJSON(jobId: String) -> JsonQueryResult {
+        requests.append("cancel \(jobId)")
+        if jobId == "blockedCancel" {
+            _ = releaseCancel.wait(timeout: .now() + 5)
+        }
+        return reply(jobId, status: "cancelled")
+    }
+
+    func storageScanStatusJSON(jobId: String) -> JsonQueryResult { reply(jobId, status: "running") }
+    func storageScanPauseJSON(jobId: String) -> JsonQueryResult { reply(jobId, status: "paused") }
+    func storageScanResumeJSON(jobId: String) -> JsonQueryResult { reply(jobId, status: "running") }
+    func storageScanResultJSON(jobId: String) -> JsonQueryResult {
+        JsonQueryResult(json: nil, errorMessage: "no report")
+    }
+
+    private func reply(_ id: String, status: String) -> JsonQueryResult {
+        let json = """
+        {"job_id":"\(id)","status":"\(status)","coalesced":\(id == "joined"),"result_available":false,
+         "started_at_millis":0,"updated_at_millis":1,"roots":[],"max_depth":5,"limit":80,
+         "mode":"fast_changed_only","throttle_hint":"normal","volume_key":"",
+         "progress":{"phase":"\(status)","scanned_files":0,"scanned_directories":0,"scanned_bytes":0,
+                     "updated_at_millis":1}}
+        """
+        return JsonQueryResult(json: json, errorMessage: nil)
+    }
+}
+
 final class StorageScanSinkTests: XCTestCase {
+    @MainActor
+    private func start(_ mode: String, on controller: StorageScanController) {
+        controller.start(roots: [], maxDepth: 5, limit: 80, mode: mode, throttleHint: "normal", dirtyPaths: [])
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertTrue(condition())
+    }
+
+    @MainActor
+    func testStopDuringStartDisposesOnlyOwnedActiveJobBeforeReplacement() async throws {
+        for mode in ["owned", "joined", "finished", "failure"] {
+            let bridge = BlockingScanBridge()
+            let controller = StorageScanController(bridge: bridge)
+            let sink = RecordingScanSink()
+            controller.attach(sink)
+            start(mode, on: controller)
+            try await waitUntil { bridge.events == ["start \(mode)"] }
+            controller.stop()
+            start("abandoned", on: controller)
+            start("replacement", on: controller)
+            bridge.releaseStart.signal()
+            try await waitUntil { !sink.events.isEmpty }
+            let cleanup = mode == "owned" ? ["cancel owned"] : []
+            XCTAssertEqual(bridge.events, ["start \(mode)"] + cleanup + ["start replacement"])
+            XCTAssertEqual(sink.events, ["job replacement running"])
+            controller.stop()
+        }
+    }
+
+    @MainActor
+    func testImmediateCancelWaitsForStartAndReportsRealOutcome() async throws {
+        for mode in ["owned", "failure"] {
+            let bridge = BlockingScanBridge()
+            let controller = StorageScanController(bridge: bridge)
+            let sink = RecordingScanSink()
+            controller.attach(sink)
+            start(mode, on: controller)
+            controller.cancel()
+            controller.cancel()
+            bridge.releaseStart.signal()
+            try await waitUntil { sink.events.last?.hasPrefix("failure ") == true }
+            if mode == "failure" {
+                XCTAssertEqual(sink.events, ["failure engine unavailable"])
+                XCTAssertEqual(bridge.events, ["start failure"])
+            } else {
+                XCTAssertEqual(sink.events, ["job owned running", "failure Storage scan cancelled."])
+                XCTAssertEqual(bridge.events, ["start owned", "cancel owned"])
+            }
+            controller.stop()
+        }
+    }
+
+    @MainActor
+    func testRestartDrainsInFlightCancellationExactlyOnce() async throws {
+        let bridge = BlockingScanBridge()
+        let controller = StorageScanController(bridge: bridge)
+        let sink = RecordingScanSink()
+        controller.attach(sink)
+        start("blockedCancel", on: controller)
+        bridge.releaseStart.signal()
+        try await waitUntil { !sink.events.isEmpty }
+        controller.cancel()
+        try await waitUntil { bridge.events.count == 2 }
+        start("replacement", on: controller)
+        bridge.releaseCancel.signal()
+        try await waitUntil { sink.events.count == 2 }
+        XCTAssertEqual(bridge.events, ["start blockedCancel", "cancel blockedCancel", "start replacement"])
+        XCTAssertEqual(sink.events, ["job blockedCancel running", "job replacement running"])
+        controller.stop()
+    }
+
+    @MainActor
+    func testSupersededCacheWriteIsSkippedAndAcceptedSavesStayTogether() async throws {
+        let writer = StorageScanCacheWriter()
+        let saves = ScanEvents()
+        let release = DispatchSemaphore(value: 0)
+        let committing = Task.detached {
+            await writer.commit {
+                saves.append("old report")
+                _ = release.wait(timeout: .now() + 5)
+                saves.append("old baseline")
+            }
+        }
+        try await waitUntil { !saves.values.isEmpty }
+        let stale = Task { await writer.commit { saves.append("stale") } }
+        let current = Task.detached { await writer.commit { saves.append("new") } }
+        stale.cancel()
+        committing.cancel()
+        release.signal()
+        await committing.value
+        await stale.value
+        await current.value
+        XCTAssertEqual(saves.values, ["old report", "old baseline", "new"])
+    }
+
     private func job(
         _ status: String,
         id: String = "scan",
