@@ -141,6 +141,17 @@ pub(crate) fn entity_process_components(
     components_without_pid
 }
 
+fn resolve_entity<'a>(
+    snapshot: &'a SystemSnapshot,
+    entity_id: &str,
+) -> Result<&'a aetower_model::EntitySnapshot, String> {
+    snapshot
+        .entities
+        .iter()
+        .find(|entity| entity.entity_id == entity_id)
+        .ok_or_else(|| format!("Unknown entity_id: {entity_id}"))
+}
+
 pub(crate) fn entity_process_ids(entity: &aetower_model::EntitySnapshot) -> Vec<u32> {
     entity
         .process_lineage

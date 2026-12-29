@@ -8,11 +8,7 @@ pub(crate) fn build_process_tree_report(
     snapshot: &SystemSnapshot,
     entity_id: &str,
 ) -> Result<ProcessTreeReport, String> {
-    let root = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.entity_id == entity_id)
-        .ok_or_else(|| format!("Unknown entity_id: {entity_id}"))?;
+    let root = resolve_entity(snapshot, entity_id)?;
     let seed_entities = vec![root.clone()];
     let (expanded_entities, grouping_reasons) =
         related_entities_for_process_tree(&seed_entities, &snapshot.entities);
