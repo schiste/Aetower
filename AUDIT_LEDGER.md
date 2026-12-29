@@ -179,3 +179,7 @@ Preserve security, codec and accessibility dependencies. The CLI exposes manpage
 ### #13 backend · B–D
 
 `python3 -B scripts/check-runtime-features.py` rejected sysinfo/disk in collector and core in 0.047 s and passed in 0.043 s after removal. Synthetic inherited aliases, target-specific features, defaults and dev-only controls passed in 0.122 s. The locked dependency graph retains system, network and user. Unit and integration tests passed before and after (85 passed, two ignored), as did strict targeted Clippy. `cargo check --locked --manifest-path rust/Cargo.toml -p aetower-collector --target aarch64-apple-darwin --all-targets` passed. No lockfile, public types, process metrics, scheduling or error paths changed. CLI transport depends on MCP, which also builds report codecs. No measured binary savings justify separating the public transport yet. No runtime byte reduction is claimed from the Cargo feature change.
+
+### #13 native frontend · B–D
+
+`python3 -B -m unittest discover -s scripts/tests -p test_macos_budget.py` rejected the app-target import in 0.281 s. Four tests passed after its removal in 0.197 s. They reject synthetic Sparkle member imports outside the updater, test-only modules in production and a 65,537-byte kit. Swift frontend parsing, Swift usage and UI layer checks passed. The diff preserves the signed framework, update checks, resource loading, error propagation and startup behavior. No launch time or compiled-size claim.

@@ -64,6 +64,9 @@ jobs:
           echo "rust=$rust_id" >> "$GITHUB_OUTPUT"
           echo "swift=$swift_id" >> "$GITHUB_OUTPUT"
 
+      - name: Check macOS imports and copied resources
+        run: python3 -B -m unittest discover -s scripts/tests -p test_macos_budget.py
+
       - name: Check Swift usage
         run: python3 -B scripts/check-swift-usage.py
 
