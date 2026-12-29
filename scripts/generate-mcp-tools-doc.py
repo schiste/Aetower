@@ -174,9 +174,59 @@ def scrub(value):
     return value
 
 
+def decode_json(text: str) -> dict | list:
+    payload = json.loads(text)
+    if not isinstance(payload, (dict, list)):
+        raise ValueError("MCP JSON must be an object or array")
+    return payload
+
+
+def records(value: object, field: str) -> list[dict]:
+    if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+        raise ValueError(f"{field} must be an array of objects")
+    return value
+
+
+def parse_tools(text: str) -> list[dict]:
+    payload = decode_json(text)
+    tools = records(payload.get("tools") if isinstance(payload, dict) else payload, "tools")
+    seen = set()
+    for tool in tools:
+        name = tool.get("name")
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise ValueError("Tool names must be nonempty and unique")
+        seen.add(name)
+        if not isinstance(tool.get("description", ""), str):
+            raise ValueError("Tool description must be text")
+        schema = tool.get("inputSchema", {})
+        if not isinstance(schema, dict):
+            raise ValueError("Tool inputSchema must be an object")
+        required = schema.get("required", [])
+        if not isinstance(required, list) or not all(isinstance(k, str) for k in required):
+            raise ValueError("Tool required fields must be an array of names")
+        properties = schema.get("properties", {})
+        if not isinstance(properties, dict) or not all(k in properties for k in required):
+            raise ValueError("Tool properties must describe every required field")
+        for spec in properties.values():
+            if not isinstance(spec, dict) or not isinstance(spec.get("enum", []), list):
+                raise ValueError("Invalid tool property schema")
+    return tools
+
+
+def parse_cache(text: str) -> dict:
+    cache = decode_json(text)
+    if not isinstance(cache, dict):
+        raise ValueError("Example cache must be an object")
+    for entry in cache.values():
+        if (not isinstance(entry, dict) or not isinstance(entry.get("args"), dict)
+                or not isinstance(entry.get("output"), (dict, list))):
+            raise ValueError("Invalid cached tool example")
+    return cache
+
+
 def load_examples_cache() -> dict:
     if EXAMPLES_CACHE.exists():
-        return json.loads(EXAMPLES_CACHE.read_text())
+        return parse_cache(EXAMPLES_CACHE.read_text())
     return {}
 
 
@@ -198,8 +248,8 @@ def call_tool(name: str, args: dict, attempts: int = 3) -> dict | list | None:
         if raw.returncode != 0:
             continue
         try:
-            return json.loads(raw.stdout)
-        except json.JSONDecodeError:
+            return decode_json(raw.stdout)
+        except ValueError:
             continue
     return None
 
@@ -211,26 +261,38 @@ def seed_values() -> dict:
     seeds["start_millis"] = now - 30 * 60 * 1000
     seeds["after_millis"] = now
     seeds["before_millis"] = now - 30 * 60 * 1000
-    payload = call_tool("aetower_current_snapshot", {"entity_limit": 3}) or {}
-    snapshot = payload.get("snapshot") or payload
-    entities = snapshot.get("entities") or []
+    payload = call_tool("aetower_current_snapshot", {"entity_limit": 3})
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("snapshot", payload), dict):
+        raise ValueError("Expected an object for the current snapshot")
+    snapshot = payload.get("snapshot", payload)
+    entities = records(snapshot.get("entities", []), "entities")
     if entities:
         seeds["entity_id"] = entities[0].get("entity_id") or entities[0].get("id")
+        if seeds["entity_id"] is not None and not isinstance(seeds["entity_id"], str):
+            raise ValueError("Expected a text entity ID")
         for entity in entities:
-            for component in entity.get("components") or []:
-                pid = (
-                    component.get("process_id") or component.get("pid")
-                ) if isinstance(component, dict) else None
+            for component in records(entity.get("components", []), "components"):
+                pid = component.get("process_id") or component.get("pid")
                 if pid:
+                    if type(pid) is not int or pid <= 0:
+                        raise ValueError("Expected a positive integer PID")
                     seeds["pid"] = pid
                     break
             if "pid" in seeds:
                 break
-    inventory = call_tool("aetower_repository_inventory", {}) or {}
-    repos = inventory.get("repository_inventory") or inventory.get("repositories") or []
-    for repo in repos if isinstance(repos, list) else []:
+    inventory = call_tool("aetower_repository_inventory", {})
+    if inventory is None:
+        inventory = {}
+    if not isinstance(inventory, dict):
+        raise ValueError("Expected a repository inventory object")
+    repos = inventory.get("repository_inventory", inventory.get("repositories", []))
+    for repo in records(repos, "repositories"):
         root = repo.get("root") or repo.get("path") or repo.get("repo_root")
         if root:
+            if not isinstance(root, str):
+                raise ValueError("Expected a text repository root")
             seeds["repo_root"] = root
             break
     missing = {"entity_id", "pid"} - set(seeds)
@@ -316,8 +378,7 @@ def main() -> None:
     if raw.returncode != 0:
         print(f"error: aetower tools failed: {raw.stderr.strip()}", file=sys.stderr)
         raise SystemExit(1)
-    payload = json.loads(raw.stdout)
-    tools = payload if isinstance(payload, list) else payload["tools"]
+    tools = parse_tools(raw.stdout)
     tools.sort(key=lambda t: t["name"])
     cache = load_examples_cache()
     missing = [t["name"] for t in tools if t["name"] not in cache and t["name"] not in EXAMPLE_SKIP]

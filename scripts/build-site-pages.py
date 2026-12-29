@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import html
+import json
 import pathlib
 import re
 
@@ -229,9 +230,21 @@ PAGE_FAQS: dict[str, list[tuple[str, str]]] = {
 }
 
 
-def faq_jsonld(entries: list[tuple[str, str]]) -> str:
-    import json as _json
+def parse_faq(text: str) -> list[tuple[str, str]]:
+    entries = json.loads(text)
+    if not isinstance(entries, list):
+        raise ValueError("FAQ must be an array")
+    pairs = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(k), str) and entry[k].strip() for k in ("q", "a")
+        ):
+            raise ValueError("FAQ entries require nonempty q and a strings")
+        pairs.append((entry["q"], entry["a"]))
+    return pairs
 
+
+def faq_jsonld(entries: list[tuple[str, str]]) -> str:
     payload = {
         "@context": "https://schema.org",
         "@type": "FAQPage",
@@ -246,7 +259,7 @@ def faq_jsonld(entries: list[tuple[str, str]]) -> str:
     }
     return (
         '    <script type="application/ld+json">\n'
-        + _json.dumps(payload, indent=2, ensure_ascii=False)
+        + json.dumps(payload, indent=2, ensure_ascii=False).replace("<", "\\u003c")
         + "\n    </script>\n"
     )
 
@@ -585,12 +598,7 @@ def iter_pages():
         if faqs:
             body = body + "\n" + faq_section(faqs)
         if path == "/docs/mcp-tools/" and tools_faq_path.exists():
-            import json as _json
-
-            tool_faqs = [
-                (entry["q"], entry["a"]) for entry in _json.loads(tools_faq_path.read_text())
-            ]
-            faqs.extend(tool_faqs)
+            faqs.extend(parse_faq(tools_faq_path.read_text()))
         if faqs:
             extra_head = faq_jsonld(faqs)
         content = f'        <p class="page-eyebrow">{eyebrow}</p>\n{body}'
