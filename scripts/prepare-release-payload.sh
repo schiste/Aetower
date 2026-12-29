@@ -18,6 +18,7 @@ RELEASE_ARCHIVE="${AETOWER_ZIP_PATH:-${AETOWER_RELEASE_ARCHIVE:-$DIST_DIR/Aetowe
 THIRD_PARTY_NOTICES="${AETOWER_THIRD_PARTY_NOTICES_PATH:-$DIST_DIR/THIRD-PARTY-NOTICES.md}"
 HOMEBREW_CASK="${AETOWER_HOMEBREW_CASK_PATH:-${AETOWER_HOMEBREW_DIR:-$DIST_DIR/homebrew/Casks}/aetower.rb}"
 SOURCE_ARCHIVE_DIR="${AETOWER_SOURCE_ARCHIVE_DIR:-$DIST_DIR/source}"
+SOURCE_PREFIX="${AETOWER_SOURCE_ARCHIVE_PREFIX:-Aetower}"
 # Installers are overlaid onto the site whenever this release actually built
 # them (the file exists in dist/). "auto" is the default; set to 1 to require
 # them (fail if missing) or 0 to force-exclude and keep the mirrored copy.
@@ -43,11 +44,6 @@ if [ ! -f "$THIRD_PARTY_NOTICES" ]; then
     echo "run sh scripts/generate-third-party-notices.sh first" >&2
     exit 1
 fi
-if [ ! -f "$SOURCE_ARCHIVE_DIR/Aetower-source.tar.gz" ]; then
-    echo "missing source archive: $SOURCE_ARCHIVE_DIR/Aetower-source.tar.gz" >&2
-    echo "run sh scripts/generate-source-archive.sh first" >&2
-    exit 1
-fi
 
 selected_installer() {
     if [ "$1" = 0 ]; then return 0; fi
@@ -64,14 +60,30 @@ selected_installer() {
 # Verify the bundle before either sync path can replace the existing payload.
 DMG="$(selected_installer "${AETOWER_INCLUDE_DMG_IN_SITE:-auto}" "$DMG_INSTALLER")"
 PKG="$(selected_installer "${AETOWER_INCLUDE_PKG_IN_SITE:-auto}" "$PKG_INSTALLER")"
-if [ -n "$DMG$PKG${AETOWER_VERSION:-}${AETOWER_BUILD_NUMBER:-}" ]; then
-    read_release_bundle_metadata "$APP_DIR"
-    if [ "${AETOWER_VERSION:-$VERSION}" != "$VERSION" ] ||
-        [ "${AETOWER_BUILD_NUMBER:-$BUILD_NUMBER}" != "$BUILD_NUMBER" ]; then
-        echo "The app bundle version or build differs from the selected release." >&2
+read_release_bundle_metadata "$APP_DIR"
+if [ "${AETOWER_VERSION:-$VERSION}" != "$VERSION" ] ||
+    [ "${AETOWER_BUILD_NUMBER:-$BUILD_NUMBER}" != "$BUILD_NUMBER" ]; then
+    echo "The app bundle version or build differs from the selected release." >&2
+    exit 1
+fi
+
+# Only the current release and its alias may override the live snapshot.
+case "$SOURCE_PREFIX" in
+    */*|*\\*|*[[:cntrl:]]*) echo "invalid AETOWER_SOURCE_ARCHIVE_PREFIX" >&2; exit 1 ;;
+esac
+case "$SOURCE_ARCHIVE_DIR" in
+    -*) SOURCE_ARCHIVE_DIR="./$SOURCE_ARCHIVE_DIR" ;;
+esac
+VERSIONED_SOURCE="$SOURCE_ARCHIVE_DIR/$SOURCE_PREFIX-$VERSION-$BUILD_NUMBER-source.tar.gz"
+LATEST_SOURCE="$SOURCE_ARCHIVE_DIR/$SOURCE_PREFIX-source.tar.gz"
+set -- "$VERSIONED_SOURCE" "$VERSIONED_SOURCE.sha256" "$LATEST_SOURCE" "$LATEST_SOURCE.sha256"
+for SOURCE_ARCHIVE in "$@"; do
+    if [ -L "$SOURCE_ARCHIVE" ] || [ ! -f "$SOURCE_ARCHIVE" ] || [ ! -s "$SOURCE_ARCHIVE" ]; then
+        printf 'missing or invalid source artifact: %s\n' "$SOURCE_ARCHIVE" >&2
+        echo "run sh scripts/generate-source-archive.sh first" >&2
         exit 1
     fi
-fi
+done
 
 # Both the offline and live mirror replace OUT. Check lexical paths and
 # symlink destinations so a custom output cannot remove its own inputs.
@@ -107,10 +119,7 @@ for APPCAST_FILE in "$APPCAST_DIR"/*; do
 done
 cp "$RELEASE_ARCHIVE" "$OUT/releases/Aetower.zip"
 cp "$THIRD_PARTY_NOTICES" "$OUT/third-party-notices.md"
-for SOURCE_ARCHIVE in "$SOURCE_ARCHIVE_DIR"/*; do
-    [ -f "$SOURCE_ARCHIVE" ] || continue
-    cp "$SOURCE_ARCHIVE" "$OUT/releases/"
-done
+cp "$@" "$OUT/releases/"
 if [ -f "$HOMEBREW_CASK" ]; then
     cp "$HOMEBREW_CASK" "$OUT/homebrew/Casks/aetower.rb"
 fi
