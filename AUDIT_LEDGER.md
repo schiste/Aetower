@@ -1313,3 +1313,14 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 
 - The button guard caught offset reconstruction in 0.150 s. Retry now uses the current report's failed request. A second click while loading is ignored. The pager still owns cancellation and coalescing.
 - All seven Swift fixture cases passed, including an AppState projection with the corrected method. The fixture retained offset 22 on failure and retried offset 100, limit 20 with a different sort, clearing the error only after the new page returned. Ten fast cases, Swift parsing, usage, reachability and diff checks passed. The fixture uses a stand-in bridge and does not render SwiftUI.
+
+## Integrated review · Browser probe identity
+
+### A · Draft changes can invalidate the wrong probe
+
+- `macos/Sources/AetowerUI/SettingsView.swift:140–153,2168–2201,2618` populates a saved endpoint on appearance and immediately tests it. A later change notification can cancel the matching new probe. Medium confidence for the SwiftUI event order. A failure from an edited endpoint can also remain visible because the observer only resets busy states. Key both active and completed feedback by endpoint and shared revision. Retain cancellation on disappearance, disable, reset and supersession.
+
+### B–D · Compare the notification to the active input
+
+- The gate failed in 0.341 s on the old observer and unscoped feedback. Capture the endpoint and revision together. Only retire feedback for a different input, recheck after suspension and update the identity after a successful launch saves its endpoint. Cancellation still clears the task, captured input and status.
+- Three portable Swift cases passed. A harness using the actual observer and probe method preserved a matching startup task, removed a stale failure after editing and canceled a task after a revision change. Ten script cases, parser, reachability and diff checks passed. This exercises the event order explicitly using a stand-in for the view, without starting Chrome.

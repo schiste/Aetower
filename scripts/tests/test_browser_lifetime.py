@@ -15,8 +15,16 @@ def problems(settings, setup):
     for hook in (".onDisappear {", "func disableBrowserAttribution(", "func resetSettings("):
         if "cancelBrowserActivity()" not in settings.partition(hook)[2][:200]:
             yield f"{hook} must retire obsolete probes"
-    if "settings.chromiumEndpointRevision == revision" not in settings:
+    if "revision: settings.chromiumEndpointRevision" not in settings or "endpoint: browserAttributionEndpoint" not in settings:
         yield "missing shared endpoint revision"
+    observer = settings.partition(".onChange(of: browserProbeInput)")[2].partition(".onDisappear")[0]
+    if "browserActivityInput != browserProbeInput" not in observer or "cancelBrowserActivity()" not in observer:
+        yield "cancel only obsolete browser feedback"
+    check = settings.partition("func checkBrowser(launch:")[2].partition("func disableBrowserAttribution")[0]
+    if "browserActivityInput = input" not in check or "guard browserProbeInput == input" not in check:
+        yield "keep matching startup probes and discard stale completions"
+    if "browserActivityInput = browserProbeInput" not in check.partition("persistBrowserAttributionEndpoint(")[2]:
+        yield "retain the just-persisted launch result"
 
 
 class BrowserLifetimeTests(unittest.TestCase):
