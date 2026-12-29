@@ -43,6 +43,18 @@ def check_cooldowns(source):
             raise AssertionError(f"prune expired {field}")
 
 
+def check_prune_schedule(source):
+    body = method(source, "applySnapshotRefreshResult")
+    if not re.search(
+        r"if let operatorState = payload\.operatorState \{.*?reportPrunePending = true\s*\}"
+        r"\s*if let evaluatorInput = payload\.snapshot \?\? payload\.evaluatorSnapshot \{"
+        r"\s*if reportPrunePending \{\s*reportPrunePending = false\s*pruneOnDemandReportCaches\(",
+        body,
+        re.S,
+    ):
+        raise AssertionError("defer the operator sweep until a fresh snapshot arrives")
+
+
 class ProcessReportCacheTests(unittest.TestCase):
     def test_publication(self):
         check_publication((UI / "AppState.swift").read_text())
@@ -53,7 +65,13 @@ class ProcessReportCacheTests(unittest.TestCase):
     def test_cooldowns(self):
         check_cooldowns((UI / "AppState.swift").read_text())
 
+    def test_operator_sweep_survives_disjoint_snapshot_ticks(self):
+        check_prune_schedule((UI / "AppState.swift").read_text())
+
     def test_regressions(self):
+        with self.assertRaisesRegex(AssertionError, "operator sweep"):
+            check_prune_schedule("func applySnapshotRefreshResult() { if let operatorState = payload.operatorState {"
+                                 " if let snapshot = payload.snapshot { pruneOnDemandReportCaches(snapshot: snapshot) } } }")
         with self.assertRaisesRegex(AssertionError, "launch identity"):
             check_publication("func runProcessInspection(pid: UInt32) { processInspections[pid] = report }")
         with self.assertRaisesRegex(AssertionError, "changed launches"):

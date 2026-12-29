@@ -668,6 +668,7 @@ public final class AppState {
     /// (operator-state cadence, ~30s apart) before its cached report is dropped.
     private var stalePruneEntityIds: Set<String> = []
     @ObservationIgnored private var stalePrunePids: Set<UInt32> = []
+    @ObservationIgnored private var reportPrunePending = false
     @ObservationIgnored private var processReportStarts: [UInt32: ProcessReportStart] = [:]
     @ObservationIgnored private var processReportIdentities: [UInt32: ProcessReportIdentity] = [:]
     /// Live tokens from views that need the full SystemSnapshot decode.
@@ -2111,12 +2112,16 @@ public final class AppState {
                 localMcpController.refreshHealthSnapshot()
                 refreshRepositoryInventorySignalsIfQuiescent()
                 refreshStorageEstimateIfQuiescent()
-                if let refreshedSnapshot = payload.snapshot ?? payload.evaluatorSnapshot {
-                    pruneOnDemandReportCaches(snapshot: refreshedSnapshot)
-                }
+                // Operator and evaluator ticks can stay out of phase. Use the
+                // next fresh snapshot without forcing another bridge read.
+                reportPrunePending = true
             }
 
             if let evaluatorInput = payload.snapshot ?? payload.evaluatorSnapshot {
+                if reportPrunePending {
+                    reportPrunePending = false
+                    pruneOnDemandReportCaches(snapshot: evaluatorInput)
+                }
                 evaluateAutomationRules(snapshot: evaluatorInput)
                 evaluateAgentBudgetRules(snapshot: evaluatorInput)
                 evaluateTimelineNotifications(snapshot: evaluatorInput)
@@ -4535,8 +4540,7 @@ public final class AppState {
         let key = RepositoryProjectModel.normalizedRepoRoot(repoRoot)
         guard !key.isEmpty else { return }
         expireRepositoryReads()
-        if !force, repositoryReads.reusable(.detail(key), mode: mode) { return }
-        repositoryReads.begin(.detail(key), mode: mode)
+        guard repositoryReads.requestDetail(key, mode: mode, force: force) else { return }
 
         let runID = UUID().uuidString
         repositoryDetailTasks[key]?.cancel()
