@@ -409,3 +409,12 @@ Baseline `e327a1f`. Inspected discarded SQL and I/O results, Swift optional writ
 ### #7 · B–D · Release router
 
 The gate rejected the missing diagnostic and failed the offline contract test in 0.316 s. Six tests passed in 0.358 s after the change. Lookup, cache insertion and cold revalidation failures now log an operation name only and return a marked, byte-identical uncached origin body. A failed origin still yields its original no-store 502. Verified 206, 304, HEAD, forwarded headers, body bytes, diagnostic redaction, syntax and the working-tree guard. No deployment or live cache tests.
+
+### #7 · A · History writer follow-up
+
+`rust/crates/aetower-persistence/src/lib.rs:2166–2169` discards every result from an unconditional ALTER. A duplicate column is expected on normal open, but a failed migration on an old store then appears to succeed. High confidence, high impact. Check actual schema presence and propagate failure unless a concurrent upgrader established the same column. Exercise idempotent opens and an injected SQL error. `:1793` also discards a failed final flush. Preserve best-effort shutdown and report a fixed, non-private diagnostic. Closed reply channels have no remaining receiver. Scan-state pruning in `state_store.rs:202,211` is tracked with the cache retention policy in #15.
+
+### #7 · B–D · Rust write and migration failures
+
+- `test_worker_failures.py` found 17 unchecked queue operations in 0.109 s and passed in 0.127 s. Event batches and each compaction now have checked SQLite transactions. Polling precedes the transaction and memo invalidation follows commit. Seven injected SQLite aborts verified replay, child retention and redaction. Fifteen targeted and all 296 Linux MCP tests passed. Native events used injected batches.
+- `test_history_errors.py` rejected discarded migration and shutdown results in 0.120 s. Green in 0.073 s. Open checks the existing format column, takes an immediate write lock only for legacy stores and rechecks under that lock. Dropping a history store emits a fixed diagnostic on a failed final barrier and still shuts down. Reviewed failure propagation, existing column defaults and stale-read handling. Persistence tests went from 31 to 32 passing, including read-only failure and idempotent reopen. Apple-target strict Clippy and formatting passed.
