@@ -1395,3 +1395,9 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - docs/download.md:62, docs/known-limitations.md:24, scripts/build-site-pages.py:155 and site/index.html:1150 described every reachable client as eligible. Distinguish older releases from paired v2. Retain the trusted-network warning and verify the site build.
 
 - The four-page text probe failed on the old homepage and now passes. All 647 applicable script tests passed, including the isolated 35-page build. Two Darwin-only checks await macOS. Reviewed version boundaries and links. No site deployment.
+
+### #13 and #10 — avoid source builds on the Intel fallback
+
+- .github/workflows/quality.yml:131,169 spent nearly 11 minutes building cargo-deny and over 30 minutes installing the remaining tools on run 52621202683. Current SwiftLint, ShellCheck and Semgrep formulas have no Intel bottle. Keep the ARM path unchanged. Verify Intel archives against published digests before extraction and require pinned binary wheels for Semgrep.
+
+- Verified all four archive hashes, layouts and Intel executable slices. Downloaded all 66 pinned Intel wheels with hash checking. The new gate failed on the old install and passed after the change. 650 script cases (two platform skips), actionlint and ShellCheck passed. Reviewed cache separation and mandatory preflight. Native execution pending.

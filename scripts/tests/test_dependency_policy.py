@@ -74,6 +74,19 @@ class BundledGate(unittest.TestCase):
             with self.subTest(event=event), self.assertRaisesRegex(AssertionError, "reserve macOS"):
                 check_batch(WORKFLOW.replace("  push:\n", event + "  push:\n"), fast)
 
+    def test_intel_install(self):
+        self.assertIn("if: runner.arch == 'X64'", WORKFLOW)
+        self.assertIn("sh scripts/install-intel-tools.sh", WORKFLOW)
+        installer = (ROOT / "scripts/install-intel-tools.sh").read_text()
+        self.assertIn("shasum -a 256 -c", installer)
+        self.assertIn("--only-binary=:all: --require-hashes", installer)
+        self.assertNotIn("brew install", installer)
+        pins = (ROOT / "scripts/semgrep-intel.txt").read_text().splitlines()
+        for pin in pins:
+            if pin and not pin.startswith("#"):
+                self.assertRegex(pin, r"^[\w.-]+==[\w.-]+ --hash=sha256:[a-f0-9]{64}$")
+        self.assertTrue(any(line.startswith("semgrep==") for line in pins))
+
     def test_batch_range(self):
         step = WORKFLOW.split("      - name: Check the complete integration range\n", 1)[1]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n", 1)[0])
