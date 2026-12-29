@@ -79,32 +79,22 @@ final class ProcessActionController {
         )
         processActionReports[pid] = nil
         setLoading(processAnalysisKey(pid), kind: .processAction, isLoading: true)
-        Task(priority: .utility) { [weak self, bridge] in
-            let result = bridge.processActionJSON(
-                pid: pid,
-                action: action.rawValue,
-                dryRun: false,
-                reason: encodedReason
-            )
-            let historyResult = bridge.processActionHistoryJSON()
-            await MainActor.run {
-                guard let self else { return }
-                self.processActionReports[pid] = self.decodeJsonQueryResult(
-                    result,
-                    as: ProcessActionReportModel.self
-                )
-                self.finish(
-                    self.processAnalysisKey(pid),
-                    kind: .processAction,
-                    result: result,
-                    fallback: "Process action failed."
-                )
-                self.processActionHistory = self.decodeJsonQueryResult(
-                    historyResult,
-                    as: ProcessActionHistoryReportModel.self
-                )
-            }
+        Task(priority: .utility) { [weak self] in
+            self?.executeProcessAction(pid: pid, action: action, encodedReason: encodedReason)
         }
+    }
+
+    private func executeProcessAction(pid: UInt32, action: ProcessActionKind, encodedReason: String?) {
+        let result = bridge.processActionJSON(
+            pid: pid,
+            action: action.rawValue,
+            dryRun: false,
+            reason: encodedReason
+        )
+        let historyResult = bridge.processActionHistoryJSON()
+        processActionReports[pid] = decodeJsonQueryResult(result, as: ProcessActionReportModel.self)
+        finish(processAnalysisKey(pid), kind: .processAction, result: result, fallback: "Process action failed.")
+        processActionHistory = decodeJsonQueryResult(historyResult, as: ProcessActionHistoryReportModel.self)
     }
 
     func runVerifiedProcessAction(
@@ -124,76 +114,39 @@ final class ProcessActionController {
         )
         processActionReports[pid] = nil
         setLoading(processAnalysisKey(pid), kind: .processAction, isLoading: true)
-        Task(priority: .utility) { [weak self, bridge] in
+        Task(priority: .utility) { [weak self] in
+            guard let self else { return }
             let previewResult = bridge.processActionJSON(
                 pid: pid,
                 action: action.rawValue,
                 dryRun: true,
                 reason: previewReason
             )
-            let decoder = AetowerJSON.snakeCaseDecoder()
-
             guard previewResult.errorMessage == nil,
-                  let previewJson = previewResult.json,
-                  let previewData = previewJson.data(using: .utf8),
-                  let preview = try? decoder.decode(ProcessActionReportModel.self, from: previewData)
+                  let preview = decodeJsonQueryResult(previewResult, as: ProcessActionReportModel.self)
             else {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.finish(
-                        self.processAnalysisKey(pid),
-                        kind: .processAction,
-                        result: previewResult,
-                        fallback: "Process action preview failed before the signal was sent."
-                    )
-                }
-                return
-            }
-
-            guard let expectedTargets = preview.targetIdentities,
-                  !expectedTargets.isEmpty
-            else {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.finishWithError(
-                        self.processAnalysisKey(pid),
-                        kind: .processAction,
-                        message: "Signal not sent: Aetower could not capture target identity for PID \(pid)."
-                    )
-                }
-                return
-            }
-
-            let encodedReason = Self.processActionRequestEnvelope(
-                reason: reason,
-                actionID: resolvedActionID,
-                expectedTargets: expectedTargets,
-                restoreNiceValue: nil,
-                privilegedHelperApproved: privilegedHelperApproved
-            )
-            let result = bridge.processActionJSON(
-                pid: pid,
-                action: action.rawValue,
-                dryRun: false,
-                reason: encodedReason
-            )
-            let historyResult = bridge.processActionHistoryJSON()
-            await MainActor.run {
-                guard let self else { return }
-                self.processActionReports[pid] = self.decodeJsonQueryResult(
-                    result,
-                    as: ProcessActionReportModel.self
-                )
-                self.finish(
-                    self.processAnalysisKey(pid),
+                finishWithError(
+                    processAnalysisKey(pid),
                     kind: .processAction,
-                    result: result,
-                    fallback: "Process action failed."
+                    message: Self.trimmedNonEmpty(previewResult.errorMessage)
+                        ?? "Process action preview failed before the signal was sent."
                 )
-                self.processActionHistory = self.decodeJsonQueryResult(
-                    historyResult,
-                    as: ProcessActionHistoryReportModel.self
+                return
+            }
+            switch ProcessActionPreviewPolicy.validate(
+                preview, pid: pid, action: action, actionID: resolvedActionID
+            ) {
+            case let .blocked(message):
+                finishWithError(processAnalysisKey(pid), kind: .processAction, message: message)
+            case let .ready(expectedTargets):
+                let encodedReason = Self.processActionRequestEnvelope(
+                    reason: reason,
+                    actionID: resolvedActionID,
+                    expectedTargets: expectedTargets,
+                    restoreNiceValue: nil,
+                    privilegedHelperApproved: privilegedHelperApproved
                 )
+                executeProcessAction(pid: pid, action: action, encodedReason: encodedReason)
             }
         }
     }

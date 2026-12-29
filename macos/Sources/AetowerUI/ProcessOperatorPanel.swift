@@ -244,7 +244,9 @@ struct ProcessOperatorPanel: View {
             action: action,
             matchingActionID: draft.actionID
         ) {
-            let executionBlocker = processActionExecutionBlocker(preview: preview, draft: draft)
+            let decision = ProcessActionPreviewPolicy.validate(
+                preview, pid: pid, action: action, actionID: draft.actionID
+            )
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeader("Action preview", detail: action.label)
                 Text(action.confirmationDetail)
@@ -267,7 +269,7 @@ struct ProcessOperatorPanel: View {
                 ForEach(preview.safetyNotes, id: \.self) { note in
                     StatusLine(icon: "shield.lefthalf.filled", color: .orange, text: note)
                 }
-                if let executionBlocker {
+                if let executionBlocker = decision.blocker {
                     StatusLine(
                         icon: "lock.trianglebadge.exclamationmark",
                         color: AetowerDesign.Status.warning,
@@ -276,8 +278,8 @@ struct ProcessOperatorPanel: View {
                 }
                 HStack {
                     Button(action.label, role: action.isDestructive ? .destructive : nil) {
+                        guard case let .ready(expectedTargets) = decision else { return }
                         let actionID = draft.actionID
-                        let expectedTargets = preview.targetIdentities ?? []
                         executingAction = ProcessActionSubmission(
                             pid: pid,
                             action: action,
@@ -296,7 +298,7 @@ struct ProcessOperatorPanel: View {
                         pendingAction = nil
                         actionReason = ""
                     }
-                    .disabled(isLoading(pid, .processAction) || executionBlocker != nil)
+                    .disabled(isLoading(pid, .processAction) || decision.blocker != nil)
 
                     Button("Cancel") {
                         state.clearProcessActionPreview(pid: pid, action: action, cancelLoading: true)
@@ -435,8 +437,7 @@ struct ProcessOperatorPanel: View {
            let restoreNiceValue = report.targetOutcomes?.first?.niceBefore {
             let targetPID = report.targetPids.first ?? report.pid
             if let expectedTargets = report.targetIdentities,
-               !expectedTargets.isEmpty,
-               targetIdentitiesHaveStableIdentity(expectedTargets) {
+               ProcessActionPreviewPolicy.haveStableIdentity(expectedTargets) {
                 Button {
                     let restoreActionID = UUID().uuidString
                     executingAction = ProcessActionSubmission(
@@ -1044,45 +1045,6 @@ struct ProcessOperatorPanel: View {
             reason: actionReason.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             actionID: actionID
         )
-    }
-
-    private func processActionExecutionBlocker(
-        preview: ProcessActionReportModel,
-        draft: ProcessActionDraft
-    ) -> String? {
-        if preview.actionId != draft.actionID {
-            return "Execution blocked: this preview does not match the current action UUID."
-        }
-        if !preview.dryRun || preview.executed {
-            return "Execution blocked: expected a dry-run preview before executing."
-        }
-        let targetPids = preview.targetPids.isEmpty ? [preview.pid] : preview.targetPids
-        guard let identities = preview.targetIdentities,
-              !identities.isEmpty
-        else {
-            return "Execution blocked: preview did not include target identities. Refresh and preview again."
-        }
-        let expectedPIDs = Set(targetPids)
-        let identityPIDs = Set(identities.map(\.pid))
-        if expectedPIDs != identityPIDs {
-            return "Execution blocked: target identities do not cover every planned PID."
-        }
-        if !targetIdentitiesHaveStableIdentity(identities) {
-            return "Execution blocked: at least one target lacks a stable start time or executable path for PID-reuse protection."
-        }
-        if (preview.targetOutcomes ?? []).contains(where: { !$0.visibleBefore }) {
-            return "Execution blocked: preview says at least one target is not visible right now."
-        }
-        return nil
-    }
-
-    private func targetIdentitiesHaveStableIdentity(
-        _ identities: [ProcessActionTargetIdentityModel]
-    ) -> Bool {
-        !identities.contains { identity in
-            (identity.startTimeMillis ?? 0) == 0
-                || identity.executablePath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
-        }
     }
 
     private func applyQuickRequest() {
