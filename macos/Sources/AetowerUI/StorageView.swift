@@ -6388,16 +6388,41 @@ public struct StorageView: View {
                     .padding(AetowerDesign.Spacing.md)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
+                let previous = state.previousStorageHygieneReport?.repoFootprints
+                let hasPreviousReport = previous != nil
+                let needsComparison = report.repoFootprints.contains { $0.growthBytes == nil }
+                let previousSizes = needsComparison ? StorageFootprintGrowth.index(
+                    (previous ?? []).lazy.map { ($0.repoRoot, $0.currentSizeBytes) }
+                ) : [:]
+                let baselineSizes = needsComparison ? StorageFootprintGrowth.index(
+                    (state.persistedStorageHygieneBaseline?.repoFootprints ?? []).lazy.map {
+                        ($0.repoRoot, $0.currentSizeBytes)
+                    }
+                ) : [:]
                 LazyVStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
                     ForEach(report.repoFootprints) { footprint in
-                        repoFootprintCard(footprint)
+                        let delta = StorageByteGrowth.resolve(
+                            current: footprint.currentSizeBytes,
+                            reported: footprint.growthBytes,
+                            previous: previousSizes[footprint.repoRoot],
+                            baseline: baselineSizes[footprint.repoRoot]
+                        )
+                        repoFootprintCard(footprint, growth: StorageFootprintGrowth(
+                            delta: delta,
+                            hasPreviousReport: hasPreviousReport,
+                            fallbackWindow: footprint.growthWindow,
+                            format: storageSignedBytes
+                        ))
                     }
                 }
             }
         }
     }
 
-    private func repoFootprintCard(_ footprint: StorageRepoFootprintModel) -> some View {
+    private func repoFootprintCard(
+        _ footprint: StorageRepoFootprintModel,
+        growth: StorageFootprintGrowth
+    ) -> some View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
             HStack(alignment: .top, spacing: AetowerDesign.Spacing.md) {
                 Image(systemName: "folder.badge.gearshape")
@@ -6434,9 +6459,9 @@ public struct StorageView: View {
                 VStack(alignment: .trailing, spacing: AetowerDesign.Spacing.xs) {
                     Text(formatBytes(footprint.currentSizeBytes))
                         .font(.system(size: 20, weight: .semibold, design: .rounded))
-                    Text(storageGrowthLabel(for: footprint))
+                    Text(growth.label)
                         .font(.caption2)
-                        .foregroundStyle(storageGrowthTone(for: footprint))
+                        .foregroundStyle(storageGrowthTone(growth.delta) ?? AetowerDesign.Status.neutral)
                 }
             }
 
@@ -6472,8 +6497,8 @@ public struct StorageView: View {
                 )
                 footprintMetric(
                     "Growth",
-                    value: storageGrowthCompactValue(for: footprint),
-                    detail: storageGrowthWindow(for: footprint)
+                    value: growth.compactValue,
+                    detail: growth.window
                 )
                 footprintMetric(
                     "Clone group",
@@ -9447,54 +9472,9 @@ public struct StorageView: View {
         }
     }
 
-    private func storageGrowthDelta(for footprint: StorageRepoFootprintModel) -> Int64? {
-        StorageByteGrowth.resolve(
-            current: footprint.currentSizeBytes,
-            reported: footprint.growthBytes,
-            previous: state.previousStorageHygieneReport?.repoFootprints.first {
-                $0.repoRoot == footprint.repoRoot
-            }?.currentSizeBytes,
-            baseline: state.persistedStorageHygieneBaseline?.repoFootprints.first {
-                $0.repoRoot == footprint.repoRoot
-            }?.currentSizeBytes
-        )
-    }
-
-    private func storageGrowthLabel(for footprint: StorageRepoFootprintModel) -> String {
-        guard let delta = storageGrowthDelta(for: footprint) else {
-            return "baseline pending"
-        }
-        if delta == 0 {
-            return "no growth since last scan"
-        }
-        return "\(storageSignedBytes(delta)) since last scan"
-    }
-
-    private func storageGrowthCompactValue(for footprint: StorageRepoFootprintModel) -> String {
-        guard let delta = storageGrowthDelta(for: footprint) else {
-            return "Pending"
-        }
-        return storageSignedBytes(delta)
-    }
-
-    private func storageGrowthWindow(for footprint: StorageRepoFootprintModel) -> String {
-        guard storageGrowthDelta(for: footprint) != nil else {
-            return footprint.growthWindow
-        }
-        return state.previousStorageHygieneReport == nil ? "since saved baseline" : "since previous scan"
-    }
-
-    private func storageGrowthTone(for footprint: StorageRepoFootprintModel) -> Color {
-        guard let delta = storageGrowthDelta(for: footprint) else {
-            return .secondary
-        }
-        if delta > 0 {
-            return AetowerDesign.Status.warning
-        }
-        if delta < 0 {
-            return AetowerDesign.Status.ready
-        }
-        return .secondary
+    private func storageGrowthTone(_ delta: Int64?) -> Color? {
+        guard let delta, delta != 0 else { return nil }
+        return delta > 0 ? AetowerDesign.Status.warning : AetowerDesign.Status.ready
     }
 
     private func rebuildTimeLabel(_ seconds: UInt64?) -> String {
