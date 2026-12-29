@@ -486,10 +486,8 @@ struct EntityFilterReportModel: Codable {
     let error: String?
 }
 
-/// A process observed in recent history that is no longer alive — reconstructed
-/// by diffing the live snapshot against `loadHistoryRange`. Carries the last
-/// metrics seen before the process exited.
-struct FinishedProcessModel: Identifiable {
+/// Last observed metrics for a historical PID absent from the live snapshot.
+struct FinishedProcessModel: Identifiable, Sendable {
     let pid: UInt32
     let name: String
     let entityName: String
