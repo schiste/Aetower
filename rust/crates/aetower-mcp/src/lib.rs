@@ -47,7 +47,7 @@ use reports::history::build_snapshot_diff_report_with_diagnostics;
 use reports::history::{
     build_history_data_quality_report, build_history_efficiency_diagnostics,
     build_history_store_health, build_reboot_report, build_snapshot_diff_report,
-    investigation_history_diff, load_history_snapshots, load_history_snapshots_raw,
+    investigation_history_diff, load_history_quality_points, load_history_snapshots,
     older_page_cursor, select_investigation_entity_ids,
 };
 pub use reports::persistence::{persistence_deep_scan_json, persistence_scan_json};
@@ -5190,14 +5190,15 @@ mod tests {
             }
         }
 
-        let snapshots = vec![
+        let snapshots = [
             snapshot(0, 10, "boot-a"),
             snapshot(10_000, 11, "boot-a"),
             snapshot(10_000, 12, "boot-a"),
             snapshot(20_000, 9, "boot-a"),
             snapshot(130_000, 13, "boot-a"),
             snapshot(140_000, 14, "boot-b"),
-        ];
+        ]
+        .map(Into::into);
 
         let report = build_history_data_quality_report(&snapshots, 0, 140_000, 10_000);
         assert_eq!(report.severity, SeverityBand::Critical);
@@ -5217,10 +5218,11 @@ mod tests {
 
     #[test]
     fn history_data_quality_treats_restart_sequence_reset_as_gap_not_corruption() {
-        let snapshots = vec![
+        let snapshots = [
             test_history_snapshot(0, 100),
             test_history_snapshot(120_000, 1),
-        ];
+        ]
+        .map(Into::into);
 
         let report = build_history_data_quality_report(&snapshots, 0, 120_000, 10_000);
 
@@ -5310,7 +5312,7 @@ mod tests {
                 .collect(),
         };
 
-        let snapshots = load_history_snapshots_raw(&source, 0, 5_000, 10)
+        let snapshots = load_history_snapshots(&source, 0, 5_000, 10)
             .unwrap_or_else(|error| panic!("load history: {error}"));
 
         assert_eq!(
@@ -5327,18 +5329,36 @@ mod tests {
         assert_eq!(unique_timestamps.len(), snapshots.len());
     }
 
-    #[test]
-    fn history_page_next_cursor_points_to_oldest_returned_snapshot() {
-        let server = AetowerMcpServer {
+    fn paging_history_server(count: u64) -> AetowerMcpServer {
+        AetowerMcpServer {
             data_source: Arc::new(PagingHistorySource {
-                snapshots: (1..=5)
+                snapshots: (1..=count)
                     .map(|index| test_history_snapshot(index * 1_000, index))
                     .collect(),
             }),
             mcp_stats: None,
             operator_actions_enabled: false,
             approval_store: Arc::new(ProcessActionApprovalStore::default()),
-        };
+        }
+    }
+
+    #[test]
+    fn history_data_quality_honors_snapshot_budget() {
+        let server = paging_history_server(512);
+        for limit in [1, 257] {
+            let response = server
+                .tool_history_data_quality(json!({ "max_snapshots": limit }))
+                .unwrap_or_else(|error| panic!("history quality: {error}"));
+            let report = &response["structuredContent"];
+            assert_eq!(report["sampled_snapshots"], limit);
+            assert_eq!(report["newest_millis"], 512_000);
+            assert_eq!(report["oldest_millis"], (513 - limit) * 1_000);
+        }
+    }
+
+    #[test]
+    fn history_page_next_cursor_points_to_oldest_returned_snapshot() {
+        let server = paging_history_server(5);
         let response = match server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": 17,

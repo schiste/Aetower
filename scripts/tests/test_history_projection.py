@@ -1,0 +1,48 @@
+"""Guard MCP history sampling limits and the health and quality projections."""
+
+from pathlib import Path
+import re
+import unittest
+
+
+SRC = Path(__file__).resolve().parents[2] / "rust/crates/aetower-mcp/src"
+
+
+def compact(source):
+    return re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", source))
+
+
+def check_page_budget(source):
+    if not re.search(
+        r"letpage_limit=\(max_snapshots-rows\.len\(\)\)\.min\(256\)asu32;"
+        r"letpage=load\(before_cursor,page_limit\)\?;",
+        compact(source),
+    ):
+        raise AssertionError("request at most the remaining snapshot budget on each page")
+
+
+def check_quality_loader(handler):
+    if "load_history_quality_points(" not in handler or "load_history_snapshots" in handler:
+        raise AssertionError("project history quality points before accumulating pages")
+
+
+class HistoryProjectionTests(unittest.TestCase):
+    def test_limit_and_projection(self):
+        source = (SRC / "reports/history.rs").read_text()
+        check_page_budget(source)
+        quality = compact(source.split("fn load_history_quality_points(")[1].split("\n}")[0])
+        self.assertRegex(quality, r"collect_history_pages\(.*HistoryQualityPoint::from,?\)")
+        point = source.split("struct HistoryQualityPoint {")[1].split("}")[0]
+        self.assertNotIn("Snapshot", point)
+
+    def test_health_and_quality(self):
+        source = (SRC / "tools/history.rs").read_text()
+        for name in ("tool_history_store_health", "tool_history_data_quality"):
+            with self.subTest(tool=name):
+                check_quality_loader(compact(source.split(f"fn {name}(")[1].split("\n    }")[0]))
+
+    def test_rejects_full_page_and_snapshot_loads(self):
+        with self.assertRaisesRegex(AssertionError, "remaining"):
+            check_page_budget("let page_limit = 256u32; let page = load(before_cursor, page_limit)?;")
+        with self.assertRaisesRegex(AssertionError, "quality points"):
+            check_quality_loader("load_history_snapshots_raw(source, start, end, limit)")

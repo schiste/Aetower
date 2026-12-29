@@ -8,6 +8,9 @@ use serde_json::json;
 
 use crate::*;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) fn build_snapshot_diff_report(
     before: &SystemSnapshot,
     after: &SystemSnapshot,
@@ -440,26 +443,60 @@ pub(crate) fn load_history_snapshots(
     end_millis: u64,
     max_snapshots: usize,
 ) -> Result<Vec<SystemSnapshot>, String> {
-    let mut snapshots =
-        load_history_snapshots_raw(data_source, start_millis, end_millis, max_snapshots)?;
+    let mut snapshots = collect_history_pages(
+        max_snapshots,
+        |cursor, limit| data_source.load_history_page(start_millis, end_millis, cursor, limit),
+        std::convert::identity,
+    )?;
+    snapshots.sort_by_key(|snapshot| snapshot.captured_at_millis);
     snapshots.dedup_by(|left, right| {
         left.captured_at_millis == right.captured_at_millis && left.sequence == right.sequence
     });
     Ok(snapshots)
 }
 
-pub(crate) fn load_history_snapshots_raw(
+pub(crate) struct HistoryQualityPoint {
+    captured_at_millis: u64,
+    sequence: u64,
+    boot_key: Option<String>,
+}
+
+impl From<SystemSnapshot> for HistoryQualityPoint {
+    fn from(snapshot: SystemSnapshot) -> Self {
+        Self {
+            captured_at_millis: snapshot.captured_at_millis,
+            sequence: snapshot.sequence,
+            boot_key: snapshot_boot_key(&snapshot.host),
+        }
+    }
+}
+
+pub(crate) fn load_history_quality_points(
     data_source: &dyn AetowerMcpDataSource,
     start_millis: u64,
     end_millis: u64,
     max_snapshots: usize,
-) -> Result<Vec<SystemSnapshot>, String> {
+) -> Result<Vec<HistoryQualityPoint>, String> {
+    let mut points = collect_history_pages(
+        max_snapshots,
+        |cursor, limit| data_source.load_history_page(start_millis, end_millis, cursor, limit),
+        HistoryQualityPoint::from,
+    )?;
+    // Keep ties in page order so sequence regressions and duplicates remain visible.
+    points.sort_by_key(|point| point.captured_at_millis);
+    Ok(points)
+}
+
+fn collect_history_pages<T>(
+    max_snapshots: usize,
+    mut load: impl FnMut(Option<u64>, u32) -> Result<Vec<SystemSnapshot>, String>,
+    project: impl Fn(SystemSnapshot) -> T,
+) -> Result<Vec<T>, String> {
     let mut before_cursor = None;
-    let mut snapshots = Vec::new();
-    let page_limit = 256u32;
-    while snapshots.len() < max_snapshots {
-        let page =
-            data_source.load_history_page(start_millis, end_millis, before_cursor, page_limit)?;
+    let mut rows = Vec::new();
+    while rows.len() < max_snapshots {
+        let page_limit = (max_snapshots - rows.len()).min(256) as u32;
+        let page = load(before_cursor, page_limit)?;
         if page.is_empty() {
             break;
         }
@@ -467,17 +504,15 @@ pub(crate) fn load_history_snapshots_raw(
         if before_cursor.is_some() && next_before_cursor == before_cursor {
             break;
         }
-        snapshots.extend(page);
+        // Pages are chronological. If a source over-delivers, retain the newest rows.
+        let excess = page.len().saturating_sub(page_limit as usize);
+        rows.extend(page.into_iter().skip(excess).map(&project));
         let Some(next_before_cursor) = next_before_cursor else {
             break;
         };
         before_cursor = Some(next_before_cursor);
-        if snapshots.len() >= max_snapshots {
-            break;
-        }
     }
-    snapshots.sort_by_key(|snapshot| snapshot.captured_at_millis);
-    Ok(snapshots)
+    Ok(rows)
 }
 
 pub(crate) fn older_page_cursor(snapshots: &[SystemSnapshot]) -> Option<u64> {
@@ -489,7 +524,7 @@ pub(crate) fn older_page_cursor(snapshots: &[SystemSnapshot]) -> Option<u64> {
 }
 
 pub(crate) fn build_history_data_quality_report(
-    snapshots: &[SystemSnapshot],
+    snapshots: &[HistoryQualityPoint],
     window_start_millis: u64,
     window_end_millis: u64,
     expected_interval_millis: u64,
@@ -512,17 +547,7 @@ pub(crate) fn build_history_data_quality_report(
         (coverage_millis as f64 / requested_window_millis as f64).clamp(0.0, 1.0)
     };
 
-    let mut timestamp_counts = BTreeMap::<u64, usize>::new();
-    for snapshot in snapshots {
-        *timestamp_counts
-            .entry(snapshot.captured_at_millis)
-            .or_default() += 1;
-    }
-    let duplicate_timestamp_count = timestamp_counts
-        .values()
-        .map(|count| count.saturating_sub(1))
-        .sum();
-
+    let mut duplicate_timestamp_count = 0usize;
     let mut largest_gap_millis = 0u64;
     let mut gap_count = 0usize;
     let mut sequence_regression_count = 0usize;
@@ -531,6 +556,9 @@ pub(crate) fn build_history_data_quality_report(
     for pair in snapshots.windows(2) {
         let before = &pair[0];
         let after = &pair[1];
+        if before.captured_at_millis == after.captured_at_millis {
+            duplicate_timestamp_count += 1;
+        }
         let gap_millis = after
             .captured_at_millis
             .saturating_sub(before.captured_at_millis);
@@ -545,7 +573,7 @@ pub(crate) fn build_history_data_quality_report(
                 sequence_regression_count += 1;
             }
         }
-        if snapshot_boot_key(&before.host) != snapshot_boot_key(&after.host) {
+        if before.boot_key != after.boot_key {
             boot_boundary_count += 1;
         }
     }
