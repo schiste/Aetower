@@ -1401,3 +1401,10 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - .github/workflows/quality.yml:131,169 spent nearly 11 minutes building cargo-deny and over 30 minutes installing the remaining tools on run 52621202683. Current SwiftLint, ShellCheck and Semgrep formulas have no Intel bottle. Keep the ARM path unchanged. Verify Intel archives against published digests before extraction and require pinned binary wheels for Semgrep.
 
 - Verified all four archive hashes, layouts and Intel executable slices. Downloaded all 66 pinned Intel wheels with hash checking. The new gate failed on the old install and passed after the change. 650 script cases (two platform skips), actionlint and ShellCheck passed. Reviewed cache separation and mandatory preflight. Native execution pending.
+
+### #11 — native Fleet handshake verification
+
+- Run 52628511043 passed 12 stages. FleetKeyTests.swift:69–85 observed no server result for all three clients. Seven assertion failures came from that single test, including repeated unwrap errors. A port property alone does not establish listener readiness.
+- Require explicit readiness on loopback with an assigned port. Capture client and server failures separately and use wall-clock deadlines. Exercise the exact test and production transport in a small standalone Swift package before the expensive build. Retain all assertions in the full suite.
+
+- Verified the extracted SwiftPM target graph and parser, actionlint, the temporary red gate and all 649 applicable Python cases. Two Darwin checks remain native. Reviewed loopback-only binding, bounded deadlines and unchanged production authentication checks.
