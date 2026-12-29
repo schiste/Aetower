@@ -31,7 +31,7 @@ final class OperatorInsightsTests: XCTestCase {
     }
 
     func testLeadersEvaluateEachMetricOnceAndRespectOriginalOrder() {
-        let rows = (0..<1_024).map(entity)
+        let rows = (0..<1_024).map(operatorFixtureEntity)
         var evaluations = 0
         let names = topEntityNames(rows) { row in
             evaluations += 1
@@ -48,7 +48,7 @@ final class OperatorInsightsTests: XCTestCase {
         var host = AppState.emptySnapshot().host
         host.wakeupsPerSecond = 1_500
         let title = "Reduce wakeup-heavy workloads"
-        var rows = (0..<10).map(entity)
+        var rows = (0..<10).map(operatorFixtureEntity)
         for index in rows.indices {
             rows[index].anomalyDetected = index != 0
             rows[index].recommendations = [
@@ -80,7 +80,7 @@ final class OperatorInsightsTests: XCTestCase {
         host.memoryCompressionBps = .max
         host.memoryDecompressionBps = .max
         host.wakeupsPerSecond = 3_000
-        var rows = (0..<6).map(entity)
+        var rows = (0..<6).map(operatorFixtureEntity)
         rows[0].metrics.memoryPhysicalFootprintBytes = .max
         rows[0].recommendations = [recommendation("An entity recommendation")]
         diagnostics.errorCount = 1
@@ -103,34 +103,6 @@ final class OperatorInsightsTests: XCTestCase {
                        targetPid: nil, targetLabel: nil)
     }
 
-    private func entity(_ index: Int) -> EntitySnapshot {
-        EntitySnapshot(
-            entityId: String(index), displayName: "App \(index)", primaryProvenance: nil,
-            launcherSummary: nil, attributionNotes: [], bundleId: nil, executablePath: nil,
-            oldestProcessStartMillis: 0, newestProcessStartMillis: 0, entityKind: .app,
-            metrics: AggregateMetrics(
-                cpuPercent: 0, memoryResidentBytes: UInt64(index), memoryPhysicalFootprintBytes: 0,
-                diskReadBps: 0, diskWriteBps: 0, networkReceiveBps: 0, networkSendBps: 0,
-                wakeupsPerSecond: Float(index), energyNjPerS: 0, estimatedGpuPercent: 0,
-                processCount: 1, threadCount: 1, isForeground: false
-            ),
-            friction: FrictionBreakdown(
-                totalScore: 0, cpuScore: 0, memoryScore: 0, diskScore: 0, networkScore: 0,
-                wakeupsScore: 0, pressureScore: 0, foregroundBonus: 0, energyImpactScore: 0,
-                reasons: [], contributors: []
-            ),
-            components: [], processLineage: [],
-            trend: MetricTrend(
-                friction: [], cpuPercent: [], memoryResidentBytes: [], diskActivityBps: [],
-                networkActivityBps: [], wakeupsPerSecond: []
-            ),
-            badges: [], activeWindowTitle: nil, recentChangeSummary: nil, anomalyDetected: false,
-            thermalContribution: nil, groupingSuggestion: nil, agentCost: nil, sessionMarkers: [],
-            recommendations: [], networkConnections: [], signingClassification: "unknown",
-            isAdhoc: false, binaryReputation: nil, appVersion: nil
-        )
-    }
-
     private var diagnostics = DiagnosticsOverview(
         ringCapacity: 0, currentSize: 0, droppedEvents: 0, errorCount: 0, warnCount: 0,
         lastEventMillis: nil, lastErrorMillis: nil, lastErrorMessage: nil,
@@ -146,5 +118,33 @@ final class OperatorInsightsTests: XCTestCase {
         mcpObservedAtMillis: 0, bridgeFetchMillis: 0, uiRefreshMillis: 0, snapshotToUiMillis: 0,
         snapshotToRenderMillis: 0, renderCommitMillis: 0, displayFrameIntervalMillis: 0, displayRefreshHz: 0,
         displayDroppedFrames: 0, inputAvgLatencyMillis: 0, inputMaxLatencyMillis: 0, inputSampleCount: 0
+    )
+}
+
+func operatorFixtureEntity(_ index: Int) -> EntitySnapshot {
+    EntitySnapshot(
+        entityId: String(index), displayName: "App \(index)", primaryProvenance: nil,
+        launcherSummary: nil, attributionNotes: [], bundleId: nil, executablePath: nil,
+        oldestProcessStartMillis: 0, newestProcessStartMillis: 0, entityKind: .app,
+        metrics: AggregateMetrics(
+            cpuPercent: 0, memoryResidentBytes: UInt64(index), memoryPhysicalFootprintBytes: 0,
+            diskReadBps: 0, diskWriteBps: 0, networkReceiveBps: 0, networkSendBps: 0,
+            wakeupsPerSecond: Float(index), energyNjPerS: 0, estimatedGpuPercent: 0,
+            processCount: 1, threadCount: 1, isForeground: false
+        ),
+        friction: FrictionBreakdown(
+            totalScore: 0, cpuScore: 0, memoryScore: 0, diskScore: 0, networkScore: 0,
+            wakeupsScore: 0, pressureScore: 0, foregroundBonus: 0, energyImpactScore: 0,
+            reasons: [], contributors: []
+        ),
+        components: [], processLineage: [],
+        trend: MetricTrend(
+            friction: [], cpuPercent: [], memoryResidentBytes: [], diskActivityBps: [],
+            networkActivityBps: [], wakeupsPerSecond: []
+        ),
+        badges: [], activeWindowTitle: nil, recentChangeSummary: nil, anomalyDetected: false,
+        thermalContribution: nil, groupingSuggestion: nil, agentCost: nil, sessionMarkers: [],
+        recommendations: [], networkConnections: [], signingClassification: "unknown",
+        isAdhoc: false, binaryReputation: nil, appVersion: nil
     )
 }
