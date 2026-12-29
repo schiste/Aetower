@@ -25,7 +25,7 @@ class SmokeInputs(unittest.TestCase):
 
     def test_uncommitted_helper_edit_changes_key_and_notary_load_bypasses_cache(self):
         with tempfile.TemporaryDirectory(prefix="package cache ") as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             scripts = root / "scripts"
             scripts.mkdir()
             env = {"HOME": directory, "PATH": "/usr/bin:/bin", "AETOWER_BUILD_JOBS": "1",
@@ -36,8 +36,9 @@ class SmokeInputs(unittest.TestCase):
             preamble = (SCRIPTS / CACHE).read_text().partition("\nif ! cache_allowed; then")[0]
             preamble = preamble.replace("/usr/bin/swift --version", "echo fixture")
             probe = scripts / CACHE
-            probe.write_text(preamble + "\nif cache_allowed; then package_cache_key; else echo rebuild; fi\n")
-            for args in (["init", "-q", "--template="], ["add", "scripts"]):
+            probe.write_text(preamble + "\nif cache_allowed; then package_cache_key || echo rebuild; else echo rebuild; fi\n")
+            for args in (["init", "-q", "--template="], ["add", "scripts"],
+                         ["-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "-qm", "base"]):
                 subprocess.run(["git", *args], env=env, cwd=root, check=True, timeout=5)
 
             def key(**extra):
@@ -51,3 +52,22 @@ class SmokeInputs(unittest.TestCase):
                 helper.write("\n# configuration change\n")
             self.assertNotEqual(old, key())
             self.assertEqual(key(AETOWER_PACKAGE_LOAD_NOTARIZATION="1"), "rebuild")
+
+            initial = key()
+            icon = root / "outside.png"
+            icon.write_bytes(b"first")
+            custom = key(AETOWER_APP_ICON_SOURCE=str(icon))
+            icon.write_bytes(b"second")
+            with self.subTest("changed external file"):
+                self.assertNotEqual(custom, key(AETOWER_APP_ICON_SOURCE=str(icon)))
+            subprocess.run(["git", "tag", "v2.0"], env=env, cwd=root, check=True, timeout=5)
+            with self.subTest("same HEAD with a new version"):
+                self.assertNotEqual(initial, key())
+            config = root / ".env.release.local"
+            config.write_text('export AETOWER_APP_ICON_SOURCE=outside.png\n')
+            with self.subTest("dynamic release inputs"):
+                self.assertEqual(key(), "rebuild")
+            config.unlink()
+            (scripts / "release-environment.sh").unlink()
+            with self.subTest("missing tracked input"):
+                self.assertEqual(key(), "rebuild")

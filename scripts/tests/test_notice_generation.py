@@ -38,11 +38,11 @@ class NoticeGenerationTests(unittest.TestCase):
         for name in ("alpha", "beta"):
             (self.root / name / "LICENSE").write_text("shared fixture terms\n")
 
-    def generate(self):
+    def generate(self, **overrides):
         return subprocess.run(
             ["sh", str(ROOT / "scripts/generate-third-party-notices.sh")],
             env={**os.environ, "CARGO_BIN": str(self.cargo), "TARGET": str(self.target),
-                 "ALL": str(self.inventory), "AETOWER_THIRD_PARTY_NOTICES_PATH": str(self.out)},
+                 "ALL": str(self.inventory), "AETOWER_THIRD_PARTY_NOTICES_PATH": str(self.out), **overrides},
             capture_output=True, text=True, timeout=5,
         )
 
@@ -69,3 +69,17 @@ class NoticeGenerationTests(unittest.TestCase):
             result = self.generate()
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(self.out.read_text(), "previous")
+
+    def test_partial_inventory_is_not_published(self):
+        jq = self.root / "jq"
+        jq.write_text("""#!/bin/sh
+if [ "$1" = -r ]; then
+    echo "partial inventory"
+    exit 23
+fi
+exec jq "$@"
+""")
+        jq.chmod(0o755)
+        result = self.generate(JQ_BIN=str(jq))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.out.read_text(), "previous")

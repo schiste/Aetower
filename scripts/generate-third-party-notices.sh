@@ -38,6 +38,7 @@ REGISTRY_COUNT="$("$JQ_BIN" '[.packages[] | select((.source // "") | startswith(
 WORKSPACE_COUNT="$("$JQ_BIN" '.workspace_members | length' "$METADATA")"
 UNKNOWN_COUNT="$("$JQ_BIN" '[.packages[] | select((.source // "") | startswith("registry")) | select((.license // "") == "")] | length' "$METADATA")"
 
+SWIFT_COUNT="$("$JQ_BIN" '.pins | length' "$ROOT/macos/Package.resolved")"
 TARGET_METADATA="$TMP_DIR/macos.json"
 "$CARGO_BIN" metadata --locked --manifest-path "$ROOT/rust/Cargo.toml" --format-version 1 \
     --filter-platform aarch64-apple-darwin > "$TARGET_METADATA"
@@ -60,7 +61,7 @@ Summary:
 - Rust workspace crates: $WORKSPACE_COUNT
 - Rust third-party registry crates: $REGISTRY_COUNT
 - Rust third-party crates with missing license metadata: $UNKNOWN_COUNT
-- SwiftPM third-party packages: $("$JQ_BIN" '.pins | length' "$ROOT/macos/Package.resolved")
+- SwiftPM third-party packages: $SWIFT_COUNT
 
 The inventory covers the entire lockfile. The final section includes upstream
 texts for the macOS dependency graph and Sparkle. Distribution terms require
@@ -80,11 +81,11 @@ EOF
         | .[]
         | [length, .[0]]
         | @tsv
-    ' "$METADATA" \
-        | sort -nr \
-        | while IFS="$(printf '\t')" read -r count license; do
-            printf '| %s | %s |\n' "$count" "$license"
-        done
+    ' "$METADATA" > "$TMP_DIR/rows"
+    sort -nr "$TMP_DIR/rows" > "$TMP_DIR/summary"
+    while IFS="$(printf '\t')" read -r count license; do
+        printf '| %s | %s |\n' "$count" "$license"
+    done < "$TMP_DIR/summary"
 
     cat <<EOF
 
@@ -103,7 +104,8 @@ EOF
         | select((.source // "") | startswith("registry"))
         | select((.license // "UNKNOWN") | test("UNKNOWN|MPL|LGPL|GPL|AGPL|Unicode|CDLA|CC0|ISC|BSD|Zlib|Unlicense|BSL"))
         | "| `" + .name + "` | " + .version + " | " + ((.license // "UNKNOWN") | md) + " |"
-    ' "$METADATA" | sort -f
+    ' "$METADATA" > "$TMP_DIR/rows"
+    sort -f "$TMP_DIR/rows"
 
     cat <<EOF
 
@@ -120,7 +122,8 @@ EOF
            then "Sparkle license file: MIT-style Sparkle license plus bundled third-party notices."
            else "Review upstream package license."
            end) + " |"
-    ' "$ROOT/macos/Package.resolved" | sort -f
+    ' "$ROOT/macos/Package.resolved" > "$TMP_DIR/rows"
+    sort -f "$TMP_DIR/rows"
 
     cat <<EOF
 
@@ -135,7 +138,8 @@ EOF
         .packages[]
         | select((.source // "") | startswith("registry"))
         | "| `" + .name + "` | " + .version + " | " + ((.license // "UNKNOWN") | md) + " | " + ((.repository // "") | md) + " |"
-    ' "$METADATA" | sort -f
+    ' "$METADATA" > "$TMP_DIR/rows"
+    sort -f "$TMP_DIR/rows"
 
     cat <<EOF
 
@@ -149,11 +153,12 @@ EOF
         .packages[]
         | select((.source // "") == "")
         | "| `" + .name + "` | " + .version + " | " + (.license // "UNKNOWN") + " |"
-    ' "$METADATA" | sort -f
+    ' "$METADATA" > "$TMP_DIR/rows"
+    sort -f "$TMP_DIR/rows"
 } > "$TMP_DIR/notices.md"
 
 printf 'rust registry crates: %s\n' "$REGISTRY_COUNT"
-printf 'swift packages: %s\n' "$("$JQ_BIN" '.pins | length' "$ROOT/macos/Package.resolved")"
+printf 'swift packages: %s\n' "$SWIFT_COUNT"
 printf 'unknown rust licenses: %s\n' "$UNKNOWN_COUNT"
 
 if [ "$UNKNOWN_COUNT" != "0" ] && [ "$ALLOW_UNKNOWN" != "1" ]; then
