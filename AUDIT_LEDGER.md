@@ -1377,3 +1377,9 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - FleetService.swift:166,259 exported and requested data without negotiated membership checks. Verify metadata before application traffic. Close every view's live sessions synchronously on credential replacement. Shared keys confer group access, not device identity.
 
 - The gate rejected the previous transport. A cycle test caught a credential-to-service dependency, now removed. 649 Python cases ran (two platform skips), strict SwiftLint and 13 stubbed Swift lifecycle cases passed. Reviewed stale callbacks, weak owners, bounded framing and key replacement. Real TLS loopback tests are pending macOS.
+
+### #11 Fleet v2 — pairing and consent
+
+- FleetView.swift:19,89,144 and SettingsView.swift:643 lacked pairing, still described plaintext sharing and displayed unverified peers. Gate pairing before enabling. Let the user generate or import a group code while stopped. Clear transient material on dismissal or timeout. Remove stale pairing state across windows and surface failures.
+
+- Updated the disclosure gate first and saw three failures on the old UI. Script checks, Swift parser, strict lint and 14 isolated Swift tests passed, including injected Keychain failures. Reviewed hide, retry, forget and cross-window stop behavior. Native SwiftUI interaction remains a Mac check.

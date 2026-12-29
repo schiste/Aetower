@@ -640,7 +640,7 @@ public struct SettingsView: View {
                 badge: settings.fleetEnabled ? "On" : "Off",
                 badgeColor: settings.fleetEnabled ? AetowerDesign.Status.warning : AetowerDesign.Status.success,
                 detail: settings.fleetEnabled
-                    ? "Opening Fleet shares a host and process snapshot with reachable clients without authentication or encryption. Use only on a trusted network."
+                    ? "Opening Fleet shares a host and process snapshot over TLS with anyone holding the pairing code. Use only on a trusted network."
                     : "This Mac is not advertising Fleet snapshots on the local network.",
                 systemImage: "network",
                 tone: .network,

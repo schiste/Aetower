@@ -76,7 +76,12 @@ class NetworkDisclosureTests(unittest.TestCase):
             with self.subTest(view=name):
                 view = read(f"macos/Sources/AetowerUI/{name}.swift")
                 self.assertEqual(gaps(view, ("host and process snapshot",
-                                             "without authentication or encryption")), [])
+                                             "TLS", "pairing code")), [])
+                self.assertNotIn("without authentication or encryption", view)
+        fleet = read("macos/Sources/AetowerUI/FleetView.swift")
+        for token in ("SecureField(", "FleetService.replaceKey(", ".privacySensitive()", "FleetKey.generate()"):
+            self.assertIn(token, fleet)
+        self.assertNotIn("UserDefaults", fleet)
         settings = read("macos/Sources/AetowerUI/SettingsView.swift")
         self.assertIn("SHA-256 hash and your API key", settings)
         self.assertNotIn("Only the file's SHA-256", settings)
