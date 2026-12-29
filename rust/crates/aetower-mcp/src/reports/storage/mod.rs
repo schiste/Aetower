@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::process::Stdio;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -9,7 +11,7 @@ use std::{
     mem::MaybeUninit,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering as AtomicOrdering},
