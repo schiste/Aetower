@@ -293,8 +293,8 @@ final class ProviderAuthModelsTests: XCTestCase {
     private func makeDefaults() -> UserDefaults {
         let suiteName = "AetowerProviderAuthTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
+        addTeardownBlock { [suiteName] in
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
         }
         return defaults
     }

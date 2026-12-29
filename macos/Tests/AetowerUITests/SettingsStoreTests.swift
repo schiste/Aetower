@@ -325,8 +325,8 @@ final class SettingsStoreTests: XCTestCase {
     private func makeStore() -> SettingsStore {
         let suiteName = "AetowerSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
+        addTeardownBlock { [suiteName] in
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
         }
         return SettingsStore(defaults: defaults)
     }
