@@ -1,4 +1,5 @@
 use super::*;
+use crate::reports::command;
 
 pub fn repository_inventory_json(roots: Vec<String>, max_depth: usize) -> Result<String, String> {
     let started = Instant::now();
@@ -1053,84 +1054,49 @@ fn split_git_remote_key(remote_key: &str) -> GitRemoteParts {
     GitRemoteParts { host, owner, name }
 }
 
-fn read_git_dirty_status(repo_root: &Path, scan_started: Instant) -> GitDirtyStatus {
-    if scan_started.elapsed() >= SCAN_TIME_BUDGET {
-        return GitDirtyStatus {
-            status: "timeout".to_owned(),
-            file_count: None,
-            truncated: false,
-        };
-    }
-    let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        // Disable core.quotePath so non-ASCII paths come through as raw UTF-8
-        // rather than octal-escaped; the parser still C-unquotes the remainder.
-        .arg("-c")
-        .arg("core.quotePath=false")
-        .arg("status")
-        .arg("--porcelain=v1")
-        .arg("--untracked-files=normal")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return GitDirtyStatus {
-            status: "unavailable".to_owned(),
-            file_count: None,
-            truncated: false,
-        };
-    };
+fn git_command(repo_root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(repo_root);
+    git
+}
 
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output().ok();
-                if !status.success() {
-                    return GitDirtyStatus {
-                        status: "unavailable".to_owned(),
-                        file_count: None,
-                        truncated: false,
-                    };
-                }
-                let stdout = output
-                    .as_ref()
-                    .map(|output| String::from_utf8_lossy(&output.stdout))
-                    .unwrap_or_default();
-                let count = stdout.lines().take(GIT_STATUS_MAX_LINES + 1).count();
-                let truncated = count > GIT_STATUS_MAX_LINES;
-                return GitDirtyStatus {
-                    status: if count == 0 { "clean" } else { "dirty" }.to_owned(),
-                    file_count: Some(count.min(GIT_STATUS_MAX_LINES) as u64),
-                    truncated,
-                };
-            }
-            Ok(None)
-                if started.elapsed() < GIT_STATUS_TIME_BUDGET
-                    && scan_started.elapsed() < SCAN_TIME_BUDGET =>
-            {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return GitDirtyStatus {
-                    status: "timeout".to_owned(),
-                    file_count: None,
-                    truncated: false,
-                };
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return GitDirtyStatus {
-                    status: "unavailable".to_owned(),
-                    file_count: None,
-                    truncated: false,
-                };
-            }
-        }
+fn git_status_command(repo_root: &Path) -> Command {
+    let mut git = git_command(repo_root);
+    // Keep non-ASCII paths in UTF-8. The parser still decodes C-style escapes.
+    git.args([
+        "-c",
+        "core.quotePath=false",
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+    ]);
+    git
+}
+
+fn read_git_dirty_status(repo_root: &Path, scan_started: Instant) -> GitDirtyStatus {
+    let unknown = |status: &str| GitDirtyStatus {
+        status: status.to_owned(),
+        file_count: None,
+        truncated: false,
+    };
+    let timeout =
+        GIT_STATUS_TIME_BUDGET.min(SCAN_TIME_BUDGET.saturating_sub(scan_started.elapsed()));
+    if timeout.is_zero() {
+        return unknown("timeout");
+    }
+    let output = match command::capture(git_status_command(repo_root), None, timeout) {
+        Ok(output) if output.status.success() => output,
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return unknown("timeout"),
+        _ => return unknown("unavailable"),
+    };
+    let count = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .take(GIT_STATUS_MAX_LINES + 1)
+        .count();
+    GitDirtyStatus {
+        status: if count == 0 { "clean" } else { "dirty" }.to_owned(),
+        file_count: Some(count.min(GIT_STATUS_MAX_LINES) as u64),
+        truncated: count > GIT_STATUS_MAX_LINES,
     }
 }
 
@@ -1151,52 +1117,24 @@ fn read_packed_ref(git_dir: &Path, reference: &str) -> Option<String> {
     None
 }
 
+fn git_path_set(stdout: &[u8]) -> BTreeSet<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn git_tracked_paths(repo_root: &Path, relative_paths: &[&str]) -> BTreeSet<String> {
     if relative_paths.is_empty() {
         return BTreeSet::new();
     }
-    let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .arg("ls-files")
-        .arg("--")
-        .args(relative_paths)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return BTreeSet::new();
-    };
-
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output().ok();
-                if !status.success() {
-                    return BTreeSet::new();
-                }
-                return output
-                    .as_ref()
-                    .map(|output| {
-                        String::from_utf8_lossy(&output.stdout)
-                            .lines()
-                            .map(str::trim)
-                            .filter(|path| !path.is_empty())
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-            }
-            Ok(None) if started.elapsed() < GIT_STATUS_TIME_BUDGET => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return BTreeSet::new();
-            }
-        }
+    let mut git = git_command(repo_root);
+    git.args(["ls-files", "--"]).args(relative_paths);
+    match command::capture(git, None, GIT_STATUS_TIME_BUDGET) {
+        Ok(output) if output.status.success() => git_path_set(&output.stdout),
+        _ => BTreeSet::new(),
     }
 }
 
@@ -1215,49 +1153,13 @@ pub(super) fn git_status_path_map(
     if relative_paths.is_empty() {
         return BTreeMap::new();
     }
-    let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        // Disable core.quotePath so non-ASCII paths come through as raw UTF-8
-        // rather than octal-escaped; the parser still C-unquotes the remainder.
-        .arg("-c")
-        .arg("core.quotePath=false")
-        .arg("status")
-        .arg("--porcelain=v1")
-        .arg("--untracked-files=normal")
-        .arg("--")
-        .args(relative_paths)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return BTreeMap::new();
-    };
-
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output().ok();
-                if !status.success() {
-                    return BTreeMap::new();
-                }
-                return output
-                    .as_ref()
-                    .map(|output| {
-                        parse_git_status_porcelain(&String::from_utf8_lossy(&output.stdout))
-                    })
-                    .unwrap_or_default();
-            }
-            Ok(None) if started.elapsed() < GIT_STATUS_TIME_BUDGET => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return BTreeMap::new();
-            }
+    let mut git = git_status_command(repo_root);
+    git.arg("--").args(relative_paths);
+    match command::capture(git, None, GIT_STATUS_TIME_BUDGET) {
+        Ok(output) if output.status.success() => {
+            parse_git_status_porcelain(&String::from_utf8_lossy(&output.stdout))
         }
+        _ => BTreeMap::new(),
     }
 }
 
@@ -1346,54 +1248,18 @@ pub(super) fn git_ignored_path_set(
     if relative_paths.is_empty() {
         return BTreeSet::new();
     }
-    let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .arg("check-ignore")
-        .arg("--stdin")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return local_gitignore_path_set(repo_root, relative_paths);
+    let mut git = git_command(repo_root);
+    git.args(["check-ignore", "--stdin"]);
+    let mut input = relative_paths.join("\n");
+    input.push('\n');
+    // check-ignore can return nonzero even when it has usable output.
+    let mut ignored = match command::capture(git, Some(input.as_bytes()), GIT_STATUS_TIME_BUDGET) {
+        Ok(output) => git_path_set(&output.stdout),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return BTreeSet::new(),
+        Err(_) => BTreeSet::new(),
     };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        for path in relative_paths {
-            let _ = writeln!(stdin, "{path}");
-        }
-    }
-
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = child.wait_with_output().ok();
-                let mut ignored: BTreeSet<String> = output
-                    .as_ref()
-                    .map(|output| {
-                        String::from_utf8_lossy(&output.stdout)
-                            .lines()
-                            .map(str::trim)
-                            .filter(|path| !path.is_empty())
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                ignored.extend(local_gitignore_path_set(repo_root, relative_paths));
-                return ignored;
-            }
-            Ok(None) if started.elapsed() < GIT_STATUS_TIME_BUDGET => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return BTreeSet::new();
-            }
-        }
-    }
+    ignored.extend(local_gitignore_path_set(repo_root, relative_paths));
+    ignored
 }
 
 fn local_gitignore_path_set(repo_root: &Path, relative_paths: &[String]) -> BTreeSet<String> {
@@ -2106,6 +1972,103 @@ fn repository_small_file_hash(path: &Path) -> Option<u64> {
 
 fn short_hash(value: &str) -> String {
     value.chars().take(12).collect()
+}
+
+#[cfg(test)]
+mod git_lifecycle_tests {
+    use super::*;
+
+    struct Repo(PathBuf);
+
+    impl Repo {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("aetower-git-{name}-{}", std::process::id()));
+            fs::create_dir(&path).expect("create isolated Git fixture");
+            let repo = Self(path);
+            repo.run(&["init", "--quiet"]);
+            repo
+        }
+
+        fn run(&self, args: &[&str]) {
+            let mut git = git_command(&self.0);
+            git.args(args);
+            let output = command::capture(git, None, Duration::from_secs(5)).expect("fixture Git");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        }
+    }
+
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn check_ignore_drains_matches_while_sending_large_input() {
+        let repo = Repo::new("duplex");
+        // Only Git expands the glob. The local fallback cannot satisfy the assertion.
+        fs::write(repo.0.join(".gitignore"), "*.generated\n").expect("write ignore rules");
+        let prefix = "x".repeat(128);
+        let paths: Vec<_> = (0..4096)
+            .map(|n| format!("{prefix}-{n}.generated"))
+            .collect();
+        let ignored = git_ignored_path_set(&repo.0, &paths);
+        assert_eq!(ignored.len(), paths.len());
+        assert!(paths.iter().all(|path| ignored.contains(path)));
+    }
+
+    #[test]
+    fn git_queries_preserve_path_filters_and_status_limits() {
+        let repo = Repo::new("paths");
+        let clean = read_git_dirty_status(&repo.0, Instant::now());
+        assert_eq!(
+            (clean.status.as_str(), clean.file_count),
+            ("clean", Some(0))
+        );
+        let paths = ["tracked".to_owned(), "café file".to_owned()];
+        for path in &paths {
+            fs::write(repo.0.join(path), "text").expect("write fixture");
+        }
+        repo.run(&["add", "tracked"]);
+        for n in 0..GIT_STATUS_MAX_LINES {
+            fs::write(repo.0.join(format!("extra-{n}")), "").expect("write extra path");
+        }
+        let dirty = read_git_dirty_status(&repo.0, Instant::now());
+        assert_eq!(dirty.status, "dirty");
+        assert_eq!(dirty.file_count, Some(GIT_STATUS_MAX_LINES as u64));
+        assert!(dirty.truncated);
+        assert_eq!(
+            git_tracked_path_set(&repo.0, &paths),
+            BTreeSet::from([paths[0].clone()])
+        );
+        let statuses = git_status_path_map(&repo.0, &paths);
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[&paths[0]], "modified");
+        assert_eq!(statuses[&paths[1]], "untracked");
+    }
+
+    #[test]
+    fn exhausted_scan_and_failed_git_keep_distinct_fallbacks() {
+        let repo = Repo::new("fallback");
+        let missing = repo.0.join("missing");
+        let expired = read_git_dirty_status(&missing, Instant::now() - SCAN_TIME_BUDGET);
+        assert_eq!(
+            (expired.status.as_str(), expired.file_count),
+            ("timeout", None)
+        );
+        let failed = read_git_dirty_status(&missing, Instant::now());
+        assert_eq!(
+            (failed.status.as_str(), failed.file_count),
+            ("unavailable", None)
+        );
+        let paths = ["local-only".to_owned()];
+        assert!(git_tracked_path_set(&missing, &paths).is_empty());
+        assert!(git_status_path_map(&missing, &paths).is_empty());
+        // Git reports no matches (exit 1). The local fallback still contributes.
+        fs::write(repo.0.join(".gitignore"), "local-only\n!local-only\n").expect("write rules");
+        assert_eq!(git_ignored_path_set(&repo.0, &paths), BTreeSet::from(paths));
+    }
 }
 
 #[cfg(test)]
