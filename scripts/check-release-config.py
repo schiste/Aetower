@@ -1,8 +1,10 @@
 """Check release inputs before running build or signing tools. Never log values."""
+from __future__ import annotations
+
 import os
 import re
 import sys
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 
 SIGNING = ("NOTARIZE", "STAPLE")
@@ -36,6 +38,19 @@ def public_feed(value):
         for component in (url.query, url.fragment)
         for key, _ in parse_qsl(component, keep_blank_values=True)
     )
+
+
+def release_url(value: str, *, relative_to: str | None = None) -> str:
+    """Resolve a Sparkle archive relative to its feed, or require an absolute URL."""
+    if not value:
+        raise ValueError("Missing release URL")
+    try:
+        resolved = urljoin(relative_to, value) if relative_to else value
+    except ValueError:
+        raise ValueError("Malformed release URL") from None
+    if not public_feed(resolved):
+        raise ValueError("Release URLs must use HTTPS without credentials")
+    return resolved
 
 
 def check(scope, env):
