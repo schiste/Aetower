@@ -349,6 +349,7 @@ pub fn proxy_stdio_to_socket(socket_path: impl AsRef<Path>) -> Result<(), String
 /// scan can take a few seconds, so this is generous; a hung app still fails
 /// rather than blocking the shell forever.
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CLIENT_REQUEST_ID: u64 = 1;
 
 /// Send one JSON-RPC request to a running Aetower's socket and return the
 /// top-level `result` value. This is the shared client core for the `aetower`
@@ -373,7 +374,7 @@ fn request_once(
 
     let request = json!({
         "jsonrpc": "2.0",
-        "id": 1,
+        "id": CLIENT_REQUEST_ID,
         "method": method,
         "params": params,
     });
@@ -395,17 +396,25 @@ fn request_once(
         }
     };
 
-    if let Some(error) = response.get("error") {
-        let message = error
+    decode_response(response)
+}
+
+fn decode_response(mut response: Value) -> Result<Value, String> {
+    if response.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || response.get("id").and_then(Value::as_u64) != Some(CLIENT_REQUEST_ID)
+    {
+        return Err("MCP response does not match the request".into());
+    }
+    match (response.get("result"), response.get("error")) {
+        (Some(_), None) => Ok(response["result"].take()),
+        (None, Some(error)) => Err(error
             .get("message")
             .and_then(Value::as_str)
-            .unwrap_or("unknown MCP error");
-        return Err(message.to_string());
+            .unwrap_or("unknown MCP error")
+            .to_owned()),
+        (Some(_), Some(_)) => Err("MCP response contains both result and error".into()),
+        (None, None) => Err("MCP response missing result".into()),
     }
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| "MCP response missing result".to_string())
 }
 
 /// Call a single MCP tool on a running Aetower and return its payload as JSON.
@@ -425,11 +434,27 @@ pub fn call_tool(
         json!({ "name": name, "arguments": arguments }),
     )?;
 
-    if result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    decode_tool_result(result)
+}
+
+fn decode_tool_result(result: Value) -> Result<Value, String> {
+    // Older and current servers return invalid-parameter errors inside result.
+    if result.get("code").and_then(Value::as_i64) == Some(-32602)
+        && result.get("content").is_none()
+        && result.get("structuredContent").is_none()
     {
+        return Err(result
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("invalid tool arguments")
+            .to_owned());
+    }
+    let failed = match result.get("isError") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("MCP isError must be a boolean".into()),
+    };
+    if failed {
         let message = result
             .pointer("/content/0/text")
             .and_then(Value::as_str)
@@ -1007,4 +1032,47 @@ pub(crate) fn write_message(
         }
     }
     writer.flush().map_err(|error| format!("flush: {error}"))
+}
+
+#[cfg(test)]
+mod client_response_tests {
+    use super::*;
+
+    #[test]
+    fn checks_response_identity_and_exclusive_outcomes() {
+        for invalid in [
+            json!({"jsonrpc": "1.0", "id": 1, "result": {}}),
+            json!({"jsonrpc": "2.0", "id": 2, "result": {}}),
+            json!({"jsonrpc": "2.0", "id": "1", "result": {}}),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": {}}),
+            json!({"jsonrpc": "2.0", "id": 1}),
+        ] {
+            assert!(decode_response(invalid).is_err());
+        }
+        let response = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}});
+        assert_eq!(decode_response(response), Ok(json!({"tools": []})));
+        let error = json!({"jsonrpc": "2.0", "id": 1, "error": jsonrpc_error(-32601, "missing")});
+        assert_eq!(decode_response(error), Err("missing".to_owned()));
+    }
+
+    #[test]
+    fn handles_tool_errors_without_misclassifying_structured_data() {
+        assert_eq!(
+            decode_tool_result(jsonrpc_error(-32602, "invalid")),
+            Err("invalid".to_owned())
+        );
+        assert!(decode_tool_result(json!({"isError": "false"})).is_err());
+        let failure = json!({"isError": true, "content": [{"text": "failed"}]});
+        assert_eq!(decode_tool_result(failure), Err("failed".to_owned()));
+        let data = json!({"code": -32602, "message": "field in a report"});
+        let success =
+            json!({"isError": false, "structuredContent": data, "content": [{"text": "summary"}]});
+        assert_eq!(decode_tool_result(success), Ok(data));
+        for (text, value) in [("42", json!(42)), ("legacy", json!("legacy"))] {
+            assert_eq!(
+                decode_tool_result(json!({"content": [{"text": text}]})),
+                Ok(value)
+            );
+        }
+    }
 }

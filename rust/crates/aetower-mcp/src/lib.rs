@@ -4188,6 +4188,51 @@ mod tests {
     }
 
     #[test]
+    fn tool_arguments_must_match_declared_object_keys() {
+        let server = fake_server();
+        for (name, arguments) in [
+            ("aetower_host_summary", json!({"top_entites": 1})),
+            ("aetower_host_summary", json!([1])),
+            ("aetower_host_summary", json!({"top_entities": -1})),
+            ("aetower_runtime_lag", json!({"unexpected": true})),
+            ("aetower_runtime_lag", json!("extra")),
+        ] {
+            let response = server
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                }))
+                .expect("tool response");
+            assert_eq!(response["result"]["code"], -32602);
+        }
+    }
+
+    #[test]
+    fn tool_arguments_keep_optional_values_and_operator_visibility() {
+        let server = fake_server_with_operator_actions(false);
+        for params in [
+            json!({"name": "aetower_host_summary"}),
+            json!({"name": "aetower_current_snapshot", "arguments": {"last_sequence": null}}),
+            json!({"name": "aetower_runtime_lag", "arguments": null}),
+        ] {
+            assert!(
+                server
+                    .handle_tool_call(params)
+                    .expect("valid tool")
+                    .get("structuredContent")
+                    .is_some()
+            );
+        }
+        let hidden = server
+            .handle_tool_call(json!({
+                "name": "aetower_process_action", "arguments": {"extra": true}
+            }))
+            .expect("unknown tool response");
+        assert_eq!(hidden["isError"], true);
+        assert!(reports::process::extract_tool_error_message(&hidden).contains("Unknown tool"));
+    }
+
+    #[test]
     fn tools_call_returns_structured_content() {
         let response = match fake_server().handle_message(json!({
             "jsonrpc": "2.0",
