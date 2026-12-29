@@ -16,31 +16,37 @@ struct StorageCleanupAuditEvent: Codable, Identifiable, Sendable {
 enum StorageCleanupAuditLog {
     private static let fileName = "storage-cleanup-audit.ndjson"
 
-    static func append(_ event: StorageCleanupAuditEvent) -> Bool {
-        guard let url = auditURL(createDirectory: true),
-              let data = try? JSONEncoder().encode(event)
-        else { return false }
-        var line = data
-        line.append(0x0A)
-        if FileManager.default.fileExists(atPath: url.path),
-           let handle = try? FileHandle(forWritingTo: url)
-        {
+    static func append(
+        _ event: StorageCleanupAuditEvent,
+        to url: URL? = auditURL(createDirectory: false),
+        open: (URL) throws -> FileHandle = { try FileHandle(forWritingTo: $0) }
+    ) -> Bool {
+        guard let url else { return false }
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            var line = try JSONEncoder().encode(event)
+            line.append(0x0A)
+            let handle: FileHandle
+            do {
+                handle = try open(url)
+            } catch let error as CocoaError where error.isMissingCleanupFile {
+                // A concurrent creator must never have its log replaced.
+                try line.write(to: url, options: .withoutOverwriting)
+                return true
+            }
             do {
                 try handle.seekToEnd()
                 try handle.write(contentsOf: line)
-                try handle.close()
-                return true
             } catch {
                 try? handle.close()
-                return false
+                throw error
             }
-        } else {
-            do {
-                try line.write(to: url, options: [.atomic])
-                return true
-            } catch {
-                return false
-            }
+            try handle.close()
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -70,73 +76,130 @@ private struct StorageTrackedTrashItem: Codable, Sendable {
     let timestampMillis: UInt64
 }
 
-enum StorageTrackedTrashStore {
-    private static let fileName = "storage-tracked-trash-v1.json"
+private extension CocoaError {
+    var isMissingCleanupFile: Bool {
+        code == .fileNoSuchFile || code == .fileReadNoSuchFile
+    }
+}
 
-    private static func loadItems(pruneMissing: Bool = true) -> [String: StorageTrackedTrashItem] {
-        guard let url = storeURL(createDirectory: false),
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([StorageTrackedTrashItem].self, from: data)
-        else { return [:] }
-        let items = Dictionary(uniqueKeysWithValues: decoded.map { ($0.originalPath, $0) })
-        guard pruneMissing else { return items }
-        let retained = items.filter { FileManager.default.fileExists(atPath: $0.value.trashPath) }
-        if retained.count != items.count {
-            saveItems(retained)
+/// Keep Finder outcomes in memory even if the supporting JSON cannot be saved.
+/// Pending changes are merged only after the previous records decode intact.
+struct StorageTrackedTrashStore {
+    enum Failure: Error {
+        case unavailable
+        case read(any Error)
+        case write(any Error)
+
+        var message: String {
+            switch self {
+            case .unavailable, .read:
+                "Aetower couldn’t verify Trash tracking. Check the Aetower support folder and use Finder to review Trash."
+            case .write:
+                "Trash tracking couldn’t be saved. Check free space and permissions. You can still restore items in Finder."
+            }
         }
-        return retained
     }
 
-    static func loadURLsByOriginalPath() -> [String: URL] {
-        loadItems().mapValues { URL(fileURLWithPath: $0.trashPath) }
+    private enum Change {
+        case moved(StorageTrackedTrashItem)
+        case removed(trashPath: String)
     }
 
-    static func loadPendingBytes() -> UInt64 {
-        loadItems().values.reduce(UInt64(0)) { total, item in
+    private let url: URL?
+    private let write: (Data, URL) throws -> Void
+    private var items: [String: StorageTrackedTrashItem] = [:]
+    private var pending: [String: Change] = [:]
+
+    init(
+        url: URL? = storageSupportFileURL(fileName: "storage-tracked-trash-v1.json", createDirectory: false),
+        write: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    ) {
+        self.url = url
+        self.write = write
+    }
+
+    var urls: [String: URL] {
+        items.mapValues { URL(fileURLWithPath: $0.trashPath) }
+    }
+
+    var pendingBytes: UInt64 {
+        items.values.reduce(UInt64(0)) { total, item in
             let (sum, overflow) = total.addingReportingOverflow(item.bytes)
             return overflow ? UInt64.max : sum
         }
     }
 
-    static func upsert(originalPath: String, trashURL: URL, bytes: UInt64) {
-        var items = loadItems(pruneMissing: false)
-        items[originalPath] = StorageTrackedTrashItem(
+    mutating func upsert(originalPath: String, trashURL: URL, bytes: UInt64) {
+        let item = StorageTrackedTrashItem(
             originalPath: originalPath,
             trashPath: trashURL.path,
             bytes: bytes,
             timestampMillis: UInt64(Date().timeIntervalSince1970 * 1000)
         )
-        saveItems(items)
+        items[originalPath] = item
+        pending[originalPath] = .moved(item)
     }
 
-    static func remove(originalPath: String) {
-        var items = loadItems(pruneMissing: false)
+    mutating func remove(originalPath: String, trashURL: URL) {
+        guard items[originalPath]?.trashPath == trashURL.path else { return }
         items.removeValue(forKey: originalPath)
-        saveItems(items)
+        pending[originalPath] = .removed(trashPath: trashURL.path)
     }
 
-    static func clear() {
-        saveItems([:])
-    }
-
-    static func reconcileExisting() -> (urls: [String: URL], pendingBytes: UInt64) {
-        let items = loadItems(pruneMissing: true)
-        let urls = items.mapValues { URL(fileURLWithPath: $0.trashPath) }
-        let pendingBytes = items.values.reduce(UInt64(0)) { total, item in
-            let (sum, overflow) = total.addingReportingOverflow(item.bytes)
-            return overflow ? UInt64.max : sum
+    mutating func synchronize(pruneMissing: Bool = false) throws(Failure) {
+        guard let url else { throw .unavailable }
+        do {
+            var stored = try Self.loadItems(from: url)
+            for (path, change) in pending {
+                switch change {
+                case let .moved(item):
+                    stored[path] = item
+                case let .removed(trashPath):
+                    if stored[path]?.trashPath == trashPath { stored.removeValue(forKey: path) }
+                }
+            }
+            if pruneMissing {
+                for (path, item) in stored {
+                    do {
+                        _ = try FileManager.default.attributesOfItem(atPath: item.trashPath)
+                    } catch let error as CocoaError where error.isMissingCleanupFile {
+                        stored.removeValue(forKey: path)
+                        pending[path] = .removed(trashPath: item.trashPath)
+                    }
+                }
+            }
+            items = stored
+        } catch {
+            throw .read(error)
         }
-        return (urls, pendingBytes)
+
+        guard !pending.isEmpty else { return }
+        do {
+            let payload = items.values.sorted { $0.originalPath < $1.originalPath }
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try write(JSONEncoder().encode(payload), url)
+            pending.removeAll()
+        } catch {
+            throw .write(error)
+        }
     }
 
-    private static func saveItems(_ items: [String: StorageTrackedTrashItem]) {
-        guard let url = storeURL(createDirectory: true) else { return }
-        let payload = Array(items.values).sorted { $0.originalPath < $1.originalPath }
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? data.write(to: url, options: [.atomic])
-    }
-
-    private static func storeURL(createDirectory: Bool) -> URL? {
-        storageSupportFileURL(fileName: fileName, createDirectory: createDirectory)
+    private static func loadItems(from url: URL) throws -> [String: StorageTrackedTrashItem] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.isMissingCleanupFile {
+            return [:]
+        }
+        let decoded = try JSONDecoder().decode([StorageTrackedTrashItem].self, from: data)
+        var items: [String: StorageTrackedTrashItem] = [:]
+        for item in decoded {
+            guard items.updateValue(item, forKey: item.originalPath) == nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        return items
     }
 }
