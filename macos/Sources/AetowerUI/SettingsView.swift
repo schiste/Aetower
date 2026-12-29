@@ -13,6 +13,8 @@ public struct SettingsView: View {
     @State private var selectedSection: SettingsSection = .setup
     @State private var appliedIntegrationSnapshot: SettingsIntegrationSnapshot?
     @State private var applyConfirmation: String?
+    @State private var integrationError: String?
+    @State private var resetError: String?
     @State private var showAdvancedCollectionControls = false
     @State private var showResetLocalDataConfirmation = false
     @State private var editingAutomationRules: [AutomationRule] = []
@@ -133,9 +135,6 @@ public struct SettingsView: View {
         .navigationTitle("Settings")
         .onAppear {
             loadIntegrationDraftIfNeeded()
-            if appliedIntegrationSnapshot == nil {
-                appliedIntegrationSnapshot = currentIntegrationSnapshot
-            }
             refreshBrowserAttributionStatusIfConfigured()
         }
         .onDisappear {
@@ -144,7 +143,7 @@ public struct SettingsView: View {
         .alert("Reset Aetower local data?", isPresented: $showResetLocalDataConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Reset local data", role: .destructive) {
-                resetLocalAetowerData()
+                resetSettings(includingLocalData: true)
             }
         } message: {
             Text("This clears persisted history and diagnostics, restores conservative defaults, and reapplies runtime settings. It does not delete exported support bundles or rewrite existing AI-client configuration files.")
@@ -1235,6 +1234,10 @@ public struct SettingsView: View {
                 )
             }
 
+            if !hasLoadedIntegrationDraft {
+                Button("Reload saved credentials", action: loadIntegrationDraftIfNeeded)
+            }
+
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
                 SettingsSetupCard(
                     title: "Browser tabs",
@@ -1495,6 +1498,7 @@ public struct SettingsView: View {
                     .font(.caption)
                 }
             }
+            .disabled(!hasLoadedIntegrationDraft)
 
             HStack(spacing: AetowerDesign.Spacing.sm) {
                 Button("Apply integration settings") {
@@ -1506,21 +1510,27 @@ public struct SettingsView: View {
 
                 Button("Send test metrics") {
                     focusedField = nil
-                    applyIntegrationAndTelemetrySettings(
+                    if applyIntegrationAndTelemetrySettings(
                         confirmation: "Integration settings applied before telemetry verification."
-                    )
-                    state.verifyTelemetryExport(settings)
+                    ) {
+                        state.verifyTelemetryExport(settings)
+                    }
                 }
                 .buttonStyle(.bordered)
                 .disabled(validation.hasBlockingIssues)
             }
+            .disabled(!hasLoadedIntegrationDraft)
 
-            if let applyConfirmation {
+            if let integrationError {
+                Text(integrationError)
+                    .font(AetowerDesign.Typography.caption)
+                    .foregroundStyle(AetowerDesign.Status.error)
+            } else if let applyConfirmation {
                 Text(applyConfirmation)
                     .font(.caption)
                     .foregroundStyle(AetowerDesign.Status.success)
             }
-            if let telemetryVerificationStatus = state.telemetryVerificationStatus {
+            if integrationError == nil, let telemetryVerificationStatus = state.telemetryVerificationStatus {
                 Text(telemetryVerificationStatus)
                     .font(.caption)
                     .foregroundStyle(telemetryVerificationStatus.contains("failed") ? .orange : .secondary)
@@ -2018,28 +2028,7 @@ public struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Reset to defaults", role: .destructive) {
-                    settings.resetToDefaults()
-                    integrationDraft = SettingsIntegrationDraft(
-                        settings: settings,
-                        virusTotalKey: "",
-                        githubOAuthClientID: "",
-                        githubOAuthScopes: "",
-                        cloudflareOAuthAccountID: "",
-                        cloudflareOAuthClientID: "",
-                        cloudflareOAuthScopes: SettingsStore.defaultCloudflareOAuthScopes,
-                        cloudflareOAuthRedirectURI: SettingsStore.defaultCloudflareOAuthRedirectURI,
-                        githubToken: "",
-                        cloudflareToken: ""
-                    )
-                    hasLoadedIntegrationDraft = true
-                    state.applyNotificationSettings(settings)
-                    state.applyRuntimeCollectionSettings(settings)
-                    state.applyStoragePolicySettings(settings)
-                    state.applyIntegrationSettings(settings)
-                    state.applyLocalMcpClientRegistrationSettings(settings)
-                    appliedIntegrationSnapshot = currentIntegrationSnapshot
-                    applyConfirmation = "All settings reset and applied."
-                    clearApplyConfirmationLater()
+                    resetSettings(includingLocalData: false)
                 }
                 .buttonStyle(.bordered)
 
@@ -2053,7 +2042,11 @@ public struct SettingsView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                if let applyConfirmation {
+                if let resetError {
+                    Text(resetError)
+                        .font(AetowerDesign.Typography.caption)
+                        .foregroundStyle(AetowerDesign.Status.error)
+                } else if let applyConfirmation {
                     Text(applyConfirmation)
                         .font(.caption)
                         .foregroundStyle(AetowerDesign.Status.success)
@@ -2188,23 +2181,32 @@ public struct SettingsView: View {
         testBrowserAttributionEndpoint()
     }
 
+    @discardableResult
     private func applyIntegrationAndTelemetrySettings(
         confirmation: String = "Integration and telemetry settings applied."
-    ) {
+    ) -> Bool {
+        guard hasLoadedIntegrationDraft else { return false }
         var normalizedDraft = integrationDraft
         normalizedDraft.normalize()
         integrationDraft = normalizedDraft
-        normalizedDraft.apply(to: settings)
-        // Persist the VirusTotal key to the Keychain before applying — an empty
-        // draft clears it. applyIntegrationSettings reads it back from there.
         let credentialStore = ProviderCredentialStore()
-        credentialStore.storeBinaryReputationKey(normalizedDraft.virusTotalKey)
-        credentialStore.storeManualToken(normalizedDraft.githubToken, for: .github)
-        credentialStore.storeManualToken(normalizedDraft.cloudflareToken, for: .cloudflare)
+        // Independent Keychain writes may succeed only in part. Keep the draft
+        // pending and never send test metrics when a credential write fails.
+        guard credentialStore.storeBinaryReputationKey(normalizedDraft.virusTotalKey),
+              credentialStore.storeManualToken(normalizedDraft.githubToken, for: .github),
+              credentialStore.storeManualToken(normalizedDraft.cloudflareToken, for: .cloudflare)
+        else {
+            applyConfirmation = nil
+            integrationError = "Some credentials could not be saved. Check Keychain access and apply the draft again."
+            return false
+        }
+        integrationError = nil
+        normalizedDraft.apply(to: settings)
         state.applyIntegrationSettings(settings)
         appliedIntegrationSnapshot = currentIntegrationSnapshot
         applyConfirmation = confirmation
         clearApplyConfirmationLater()
+        return true
     }
 
     private func persistGitHubOAuthConfiguration(clientID: String, scopesText: String) {
@@ -2231,48 +2233,62 @@ public struct SettingsView: View {
         )
     }
 
-    private func resetLocalAetowerData() {
-        settings.resetToDefaults()
-        integrationDraft = SettingsIntegrationDraft(
-            settings: settings,
-            virusTotalKey: "",
-            githubOAuthClientID: "",
-            githubOAuthScopes: "",
-            cloudflareOAuthAccountID: "",
-            cloudflareOAuthClientID: "",
-            cloudflareOAuthScopes: SettingsStore.defaultCloudflareOAuthScopes,
-            cloudflareOAuthRedirectURI: SettingsStore.defaultCloudflareOAuthRedirectURI,
-            githubToken: "",
-            cloudflareToken: ""
-        )
-        hasLoadedIntegrationDraft = true
-        state.clearHistory()
-        state.clearDiagnostics()
+    private func resetSettings(includingLocalData: Bool) {
+        var failures = settings.resetToDefaultsChecked()
+        integrationDraft = SettingsIntegrationDraft()
+        hasLoadedIntegrationDraft = false
+        appliedIntegrationSnapshot = nil
+        loadIntegrationDraftIfNeeded()
+        if includingLocalData {
+            if !state.clearHistoryChecked() { failures.append("history") }
+            if !state.clearDiagnosticsChecked() { failures.append("diagnostics") }
+        }
         state.applyNotificationSettings(settings)
         state.applyRuntimeCollectionSettings(settings)
         state.applyStoragePolicySettings(settings)
         state.applyIntegrationSettings(settings)
         state.applyLocalMcpClientRegistrationSettings(settings)
-        appliedIntegrationSnapshot = currentIntegrationSnapshot
-        applyConfirmation = "Local Aetower data cleared and defaults restored."
+        guard failures.isEmpty else {
+            applyConfirmation = nil
+            resetError = "Reset incomplete. Retry before sharing this Mac. Could not reset \(failures.joined(separator: ", "))."
+            return
+        }
+        resetError = nil
+        applyConfirmation = includingLocalData
+            ? "Local Aetower data cleared and defaults restored."
+            : "All settings reset and applied."
         clearApplyConfirmationLater()
     }
 
     private func loadIntegrationDraftIfNeeded() {
         guard !hasLoadedIntegrationDraft else { return }
+        let credentials = ProviderCredentialStore()
+        let virusTotalKey: String?
+        let githubToken: String?
+        let cloudflareToken: String?
+        do {
+            virusTotalKey = try credentials.checkedBinaryReputationKey()
+            githubToken = try credentials.checkedManualToken(for: .github)
+            cloudflareToken = try credentials.checkedManualToken(for: .cloudflare)
+        } catch {
+            integrationError = "Could not read saved credentials. Check Keychain access and reload."
+            return
+        }
         integrationDraft = SettingsIntegrationDraft(
             settings: settings,
-            virusTotalKey: ProviderCredentialStore().binaryReputationKey ?? "",
+            virusTotalKey: virusTotalKey ?? "",
             githubOAuthClientID: settings.githubOAuthClientID,
             githubOAuthScopes: settings.githubOAuthScopes,
             cloudflareOAuthAccountID: settings.cloudflareOAuthAccountID,
             cloudflareOAuthClientID: settings.cloudflareOAuthClientID,
             cloudflareOAuthScopes: settings.cloudflareOAuthScopes,
             cloudflareOAuthRedirectURI: settings.cloudflareOAuthRedirectURI,
-            githubToken: ProviderCredentialStore().manualToken(for: .github) ?? "",
-            cloudflareToken: ProviderCredentialStore().manualToken(for: .cloudflare) ?? ""
+            githubToken: githubToken ?? "",
+            cloudflareToken: cloudflareToken ?? ""
         )
         hasLoadedIntegrationDraft = true
+        integrationError = nil
+        appliedIntegrationSnapshot = currentIntegrationSnapshot
     }
 
     private func isAdapterCapability(_ kind: CapabilityKind) -> Bool {
