@@ -10,14 +10,8 @@ CASK_PATH="${AETOWER_HOMEBREW_CASK_PATH:-$HOMEBREW_DIR/aetower.rb}"
 DOWNLOAD_PREFIX="${AETOWER_HOMEBREW_DOWNLOAD_URL_PREFIX:-${AETOWER_DOWNLOAD_URL_PREFIX:-https://aetower.dev/releases/}}"
 APPCAST_URL="${AETOWER_HOMEBREW_APPCAST_URL:-${AETOWER_APPCAST_URL:-https://aetower.dev/releases/appcast.xml}}"
 
-if [ ! -d "$APP_DIR" ]; then
-    echo "missing app bundle: $APP_DIR" >&2
-    echo "run sh scripts/release-candidate.sh first" >&2
-    exit 1
-fi
-
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Contents/Info.plist")"
-BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_DIR/Contents/Info.plist")"
+. "$ROOT/scripts/release-bundle-metadata.sh"
+read_release_bundle_metadata "$APP_DIR"
 
 case "$DOWNLOAD_PREFIX" in
     */) ;;
