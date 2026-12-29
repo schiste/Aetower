@@ -1,7 +1,7 @@
 import Foundation
 import OSLog
 
-public struct SessionLogSummary {
+public struct SessionLogSummary: Sendable {
     public static let invalidDisplayIdentifierWarningThreshold = 3
 
     public let windowMinutes: Int
