@@ -84,17 +84,27 @@ final class WindowServerResponsivenessProbe: @unchecked Sendable {
             }
             // PROC_PIDPATHINFO_MAXSIZE is a C expression macro, not imported by Swift.
             var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+            let length = proc_pidpath(pid, &path, UInt32(path.count))
+            guard let executablePath = Self.decodePath(path, length: length),
                   Self.startTimeMicros(pid: pid) == start else { continue }
             let processID = UInt32(pid)
             observations[processID] = ProcessResponsivenessObservation(
                 pid: processID,
                 startTimeMicros: start,
-                executablePath: path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) },
+                executablePath: executablePath,
                 status: unresponsive ? .notResponding : .responding
             )
         }
         return ProcessResponsivenessSnapshot(isAvailable: true, observations: observations)
+    }
+
+    // A truncated or invalid path cannot establish identity after PID reuse.
+    static func decodePath(_ bytes: [CChar], length: Int32) -> String? {
+        let count = Int(length)
+        guard count > 0, count < bytes.count, bytes[count] == 0 else { return nil }
+        let path = bytes.prefix(count)
+        guard !path.contains(0) else { return nil }
+        return String(validating: path.lazy.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     private static func startTimeMicros(pid: Int32) -> UInt64? {

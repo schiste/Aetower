@@ -13,8 +13,8 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 
 ## Wave 2 · Harden trust and architectural boundaries
 
-- [x] #11 Configuration hygiene and secret isolation — green · local gates complete, native CI pending
-- [ ] #5 Type safety and boundary validation — green
+- [x] #11 Configuration hygiene and secret isolation — green · PRs #81–91, native CI pending
+- [x] #5 Type safety and boundary validation — green · scoped checks passed, storage race tracked separately
 - [ ] #12 Redundant defensive checks and silent defaults — green
 - [ ] #14 Architectural layer boundaries — red
 
@@ -261,3 +261,31 @@ Additional #5 ingress findings at `aetower-mcp/src/reports/process.rs:242` and `
 ### #5 backend · B–D · HTTP adapter
 
 `time python3 -B -m unittest scripts/tests/test_adapter_framing.py` flagged eight unchecked length and split framing sites in 0.091 s and passed in 0.093 s. Three new Rust cases failed before the patch, including an overflow. One typed framing decision now handles fixed, chunked and close-delimited bodies. Invalid status, conflicting lengths, unsupported transfer encodings and invalid sizes return errors. Tests cover every two-part split of a chunked body, incomplete frames, repeated equivalent lengths and keep-alive completion. Core passed 73 unit and six integration tests plus strict Clippy. Review preserved the byte ceiling and early completion without waiting for EOF, with no new tasks or swallowed read errors.
+
+### #5 backend · B–D · Chromium, native calls and MCP
+
+| Check in `scripts/tests/` | Failing baseline | Verification and scope |
+| --- | --- | --- |
+| `test_cdp_types.py` | 16 untyped accesses, 0.086 s | Matched CDP responses use command-specific schemas. Absent version-specific counters stay optional. Malformed samples, explicit errors and numeric truncation are rejected. 82 core tests and strict Clippy passed. |
+| `test_native_boundaries.py` | Four sites, 0.200 s | PID narrowing is checked on both sides. Darwin-only argument collection reports unavailable elsewhere. Eight helper tests, three CLI tests and Apple-target Rust checks passed. |
+| `test_mcp_boundaries.py` | Three paths, 0.111 s | Negative tool and envelope tests now pass. Closed argument sets are checked before dispatch. The client correlates the response ID and inspects existing legacy error results. The server wire layout, optional defaults and visibility are unchanged. |
+
+### #5 tooling · B–D
+
+| Check in `scripts/tests/` | Failing baseline | Verification and scope |
+| --- | --- | --- |
+| `test_mcp_doc_inputs.py` | Four raw loads, 0.321 s | Five parser and four budget tests passed. Compared 35 pages. Only two less-than signs in embedded JSON-LD now use JSON escapes. |
+| `test_public_claims.py` | Invalid field coercion, length, URL and stale outbound-default check at `validate-public-claims.py:277`, 0.195 s | Five fixtures and the isolated validator passed. The previous text check for legacy export fallback was stale after #11. The updated check covers three invalid resolver variants. Local archives are measured, relative Sparkle filenames resolve against the feed. Real artifacts and public network checks skipped. |
+| `test_compare_runtime.py` | Raw sampler load, 0.184 s | Seven comparator and four measurement tests passed. Require the child PID, finite counters, consistent times, samples and summaries. Preserve completion status and cleanup. Native libproc skipped. |
+
+### #5 frontend · B–D
+
+- `test_chau7_response.py` caught unchecked reply conversion in 0.127 s. Exact numeric and compatible string IDs are accepted. Wrong types and invalid counts are rejected. Notifications and older text results remain supported.
+- `test_mcp_registration.py` caught destructive container defaults in 0.138 s. Existing files are unchanged on invalid UTF-8, nested nulls or type mismatches.
+- `test_github_device.py` and `test_cloudflare_expiry.py` rejected unsafe device navigation and lifetime arithmetic in 0.081 and 0.074 s. Nonblank credentials, checked intervals and optional expiry are covered. Simplified an equivalent disconnect button to avoid a duplicate block in the touched view.
+- `test_swift_narrowing.py` flagged the live pointer unwrap in 0.286 s, passed in 0.408 s, and rejects synthetic dynamic URLs, casts and forced try expressions. A portable XCTest verified bounded, terminated UTF-8 decoding. Unusable paths skip the observation to avoid mistaken process identity.
+- All new gates passed. Nineteen additional portable SwiftPM tests passed with Glibc and FoundationNetworking substitutions. Apple Security and CryptoKit generation and SwiftUI were not exercised on Linux. The full portable script suite ran 174 tests with two Darwin skips. Quality, reachability and dependency checks passed. The clone comparison found no new fingerprints. Review preserved public schema, file formats, valid CLI inputs, cancellation paths and error propagation.
+
+### #5 workspace verification and follow-up
+
+The Rust workspace excluding MCP passed 244 tests with seven ignored. MCP's 286 tests ran separately. An absolute scratch path under an unrelated parent `.git` and then relative fixture paths produced conflicting repository expectations. A fresh absolute path via `/proc/self/cwd` in the same scratch area resolved those fixture cases. An independent intermittent failure at `reports/storage/tests/mod.rs:7187` then observed persisted status "running" after in-memory completion. A single-test rerun failed once and passed four times. Carry this evidence to the state and concurrency audits (#1, #8). Do not loosen the assertion. This is an open reliability finding, independent of the boundary controls.
