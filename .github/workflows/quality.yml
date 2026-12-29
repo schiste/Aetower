@@ -46,6 +46,9 @@ jobs:
       - name: Check Python build tool reachability
         run: python3 -B -m unittest scripts/tests/test_script_reachability.py
 
+      - name: Check Cargo dependency direction and cycles
+        run: python3 -B scripts/check-crate-layers.py
+
       - name: Check Rust exports and dependencies
         run: python3 scripts/check-rust-reachability.py
 
