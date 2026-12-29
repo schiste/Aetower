@@ -1,5 +1,6 @@
+mod cache;
+
 use std::{
-    fs,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -72,20 +73,6 @@ trait ScorecardSource {
 }
 
 struct CommandScorecardSource;
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct RepositoryScorecardCacheRecord {
-    schema_version: u64,
-    saved_at_millis: u64,
-    repo_root: String,
-    remote_url: String,
-    commit_sha: Option<String>,
-    requested_mode: String,
-    effective_mode: String,
-    scorecard_version: Option<String>,
-    source_timestamp: Option<String>,
-    report: RepositoryScorecardReport,
-}
 
 #[derive(Clone, Debug, Deserialize)]
 struct RawScorecardReport {
@@ -347,43 +334,29 @@ fn build_repository_scorecard_report_with_cache(
     cache_dir: Option<&Path>,
     source: &dyn ScorecardSource,
 ) -> RepositoryScorecardReport {
-    let normalized_mode = normalize_mode(mode);
-    let mut base = build_repository_scorecard_report(repo_root, &normalized_mode);
+    let base = build_repository_scorecard_report(repo_root, mode);
     if base.provider != "github" || base.owner.is_empty() || base.repo.is_empty() {
         return base;
     }
 
-    let lookup_key = scorecard_cache_lookup_key(&base, &normalized_mode);
-    if let Some(cache_dir) = cache_dir {
-        base.cache_key = Some(lookup_key.clone());
-        if !refresh {
-            // A commit's OpenSSF score can change without the commit changing
-            // (e.g. a newly disclosed CVE flips the Vulnerabilities check), so
-            // the cache — keyed only on the commit — must not be served
-            // forever. Beyond the hard max age we re-fetch; within it but past
-            // the fresh window we still serve (no latency surprise) but mark it
-            // stale so the UI can say "as of <time>" and nudge a refresh.
-            match read_scorecard_cache(cache_dir, &lookup_key, current_millis()) {
-                Some((mut cached, is_stale)) => {
-                    cached.cache_status = if is_stale { "stale" } else { "hit" }.to_owned();
-                    cached.cache_hit = true;
-                    return cached;
-                }
-                None => {
-                    base.cache_status = "miss".to_owned();
-                }
-            }
-        } else {
-            base.cache_status = "refresh".to_owned();
-        }
+    let fetch = |base| fetch_scorecard(base, timeout, source);
+    match cache_dir {
+        Some(dir) => cache::load_or_fetch(dir, base, timeout, refresh, fetch),
+        None => fetch(base),
     }
+}
 
+fn fetch_scorecard(
+    mut base: RepositoryScorecardReport,
+    timeout: Duration,
+    source: &dyn ScorecardSource,
+) -> RepositoryScorecardReport {
     let remote = GitHubRemote {
         owner: base.owner.clone(),
         repo: base.repo.clone(),
     };
 
-    let mut report = match normalized_mode.as_str() {
+    let mut report = match base.requested_mode.as_str() {
         "public_api" => match source.fetch_public_api(&remote, timeout) {
             Ok(raw_json) => merge_source_report(&base, "public_api", &raw_json),
             Err(error) => {
@@ -420,24 +393,8 @@ fn build_repository_scorecard_report_with_cache(
         },
     };
 
-    report.requested_mode = normalized_mode;
     if report.cache_key.is_none() {
         report.cache_key = Some(result_cache_key(&report));
-    }
-    if let Some(cache_dir) = cache_dir
-        && report.status == "ok"
-    {
-        let saved_at_millis = current_millis();
-        report.cached_at_millis = Some(saved_at_millis);
-        report.cache_status = "saved".to_owned();
-        report.cache_status =
-            match write_scorecard_cache(cache_dir, &lookup_key, saved_at_millis, &report) {
-                Ok(()) => "saved".to_owned(),
-                Err(error) => {
-                    report.warnings.push(format!("cache write failed: {error}"));
-                    "write_failed".to_owned()
-                }
-            };
     }
     report
 }
@@ -705,65 +662,6 @@ fn git_commit_sha(repo_root: &Path) -> Result<String, String> {
 
 fn default_scorecard_cache_dir() -> Option<PathBuf> {
     dirs::cache_dir().map(|path| path.join("Aetower").join("repository-scorecard").join("v1"))
-}
-
-/// Serve time after which a cached scorecard is considered stale but is still
-/// returned (flagged), and the hard ceiling past which it is dropped so the
-/// next read re-fetches. Supply-chain posture drifts under a fixed commit, so
-/// neither window can be unbounded.
-const SCORECARD_CACHE_FRESH_MILLIS: u64 = 24 * 60 * 60 * 1000; // 1 day
-const SCORECARD_CACHE_HARD_MAX_MILLIS: u64 = 14 * 24 * 60 * 60 * 1000; // 14 days
-
-/// Returns the cached report and whether it is stale (older than the fresh
-/// window). `None` means no usable cache: absent, wrong schema, or older than
-/// the hard max — all of which should trigger a re-fetch.
-fn read_scorecard_cache(
-    cache_dir: &Path,
-    lookup_key: &str,
-    now_millis: u64,
-) -> Option<(RepositoryScorecardReport, bool)> {
-    let path = scorecard_cache_file(cache_dir, lookup_key);
-    let content = fs::read_to_string(path).ok()?;
-    let record: RepositoryScorecardCacheRecord = serde_json::from_str(&content).ok()?;
-    if record.schema_version != 1 {
-        return None;
-    }
-    let age = now_millis.saturating_sub(record.saved_at_millis);
-    if age > SCORECARD_CACHE_HARD_MAX_MILLIS {
-        return None;
-    }
-    let mut report = record.report;
-    if report.cached_at_millis.is_none() {
-        report.cached_at_millis = Some(record.saved_at_millis);
-    }
-    Some((report, age > SCORECARD_CACHE_FRESH_MILLIS))
-}
-
-fn write_scorecard_cache(
-    cache_dir: &Path,
-    lookup_key: &str,
-    saved_at_millis: u64,
-    report: &RepositoryScorecardReport,
-) -> Result<(), String> {
-    fs::create_dir_all(cache_dir).map_err(|error| error.to_string())?;
-    let record = RepositoryScorecardCacheRecord {
-        schema_version: 1,
-        saved_at_millis,
-        repo_root: report.repo_root.clone(),
-        remote_url: report.remote_url.clone(),
-        commit_sha: report.commit_sha.clone(),
-        requested_mode: report.requested_mode.clone(),
-        effective_mode: report.mode.clone(),
-        scorecard_version: report.scorecard_version.clone(),
-        source_timestamp: report.source_timestamp.clone(),
-        report: report.clone(),
-    };
-    let json = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
-    fs::write(scorecard_cache_file(cache_dir, lookup_key), json).map_err(|error| error.to_string())
-}
-
-fn scorecard_cache_file(cache_dir: &Path, lookup_key: &str) -> PathBuf {
-    cache_dir.join(format!("{lookup_key}.json"))
 }
 
 fn scorecard_cache_lookup_key(report: &RepositoryScorecardReport, requested_mode: &str) -> String {
