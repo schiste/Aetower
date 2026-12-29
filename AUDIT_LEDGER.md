@@ -1105,3 +1105,12 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 - The static check reported six issues in 0.006 s. Four new tests failed on the original writer. Forced errors left table counts at (0, 1, 2) after prune and (0, 0, 2) after clear instead of (1, 1, 2). A later queued store wrapped the pending count to UInt64.max. A maximum retention request was accepted as a negative offset.
 - The private channel now preserves the operation and original SQLite, range, enqueue or reply error until the existing string boundary. Clear and time pruning commit all their related deletes together. The second statement failure and last statement failure both roll back and permit retry. The accepted zero count still keeps one, resolving timestamp ties by newest ID. No change to public types, table names, policy scope or cancellation order.
 - All 42 persistence tests, both strict Clippy targets, rustfmt, the source and patch clone gates and 594 script cases with two Darwin skips passed. Remaining public string errors are contract holds. This is a targeted change to the destructive path.
+
+### Historical finding 17 · A · Byte display compatibility
+
+- `rust/crates/aetower-core/src/engine.rs:2356` uses bytes below one MiB and two decimals at GiB. `src/adapters.rs:3730` uses KiB through GiB and one decimal. Medium. Route both through explicit IEC styles.
+- `rust/crates/aetower-mcp/src/reports/storage/mod.rs:443` correctly uses Finder decimal sizes. `src/lib.rs:3062`, `aetower-ffi/src/lib.rs:2847` and `aetower-cli/src/table.rs:108` use the historical binary scale with KB labels at two, adaptive and one decimal respectively. Medium. Changing those strings silently could break consumers. Use a single private, dependency-free workspace formatter with named compatibility modes and exact boundary fixtures. Keep existing adapter signatures and numeric wire fields. No new public SDK exports.
+
+### Byte display · B · Controls
+
+- The formatter check enumerated all six adapters and the architecture test rejected an unregistered member in 0.095 s. Added a layer rule that also rejects external dependencies for this private formatter. Keep the final adapter check with the last caller migration so each intermediate revision can build. Compare against original functions compiled directly from the pre-change tree, including boundary values and deterministic samples.

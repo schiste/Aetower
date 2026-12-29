@@ -7,7 +7,7 @@ import tomllib
 # Lower layers may not depend on their callers. Same-layer links still require a DAG.
 LAYERS = (
     "time model policy identity attribution friction history regression",
-    "diagnostics collector gpu sensors reputation",
+    "byte-format diagnostics collector gpu sensors reputation",
     "persistence telemetry",
     "core mcp",
     "cli ffi helper bench",
@@ -41,6 +41,8 @@ def validate(edges):
             if (rank[dependency] > rank[name] or
                     (rank[name] == rank[dependency] and rank[name] >= 3)):
                 raise ValueError(f"{name} must not depend on {dependency}")
+    if edges.get("aetower-byte-format"):
+        raise ValueError("aetower-byte-format must remain dependency-free")
     for domain in LAYERS[0].split():
         name = "aetower-" + domain
         allowed = {"serde", "smallvec"}
