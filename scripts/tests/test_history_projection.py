@@ -26,7 +26,28 @@ def check_quality_loader(handler):
         raise AssertionError("project history quality points before accumulating pages")
 
 
+def check_reboot_loader(source):
+    loader = compact(source.split("fn build_reboot_report(")[1].split("\n}")[0])
+    if "load_history_snapshots" in loader or not re.search(
+        r"collect_history_pages\(.*RebootPoint::from,?\)", loader
+    ):
+        raise AssertionError("retain reboot points instead of full history snapshots")
+    point = source.split("struct RebootPoint {")[1].split("}")[0]
+    if re.search(r"(?:System|Host|Entity)Snapshot", point):
+        raise AssertionError("reboot points must not retain snapshot payloads")
+    projection = compact(source.split("impl From<SystemSnapshot> for RebootPoint")[1].split("\n}")[0])
+    if ".take(5)" not in projection:
+        raise AssertionError("retain only the five displayed entity names")
+
+
 class HistoryProjectionTests(unittest.TestCase):
+    def test_reboot_projection(self):
+        check_reboot_loader((SRC / "reports/history.rs").read_text())
+
+    def test_rejects_reboot_full_snapshots(self):
+        with self.assertRaisesRegex(AssertionError, "reboot points"):
+            check_reboot_loader("fn build_reboot_report() { load_history_snapshots(source)\n}")
+
     def test_limit_and_projection(self):
         source = (SRC / "reports/history.rs").read_text()
         check_page_budget(source)

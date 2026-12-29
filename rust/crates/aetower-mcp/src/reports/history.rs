@@ -304,59 +304,91 @@ fn format_signed_rate(value: f64) -> String {
     }
 }
 
+struct RebootPoint {
+    captured_at_millis: u64,
+    sequence: u64,
+    boot_key: Option<String>,
+    boot_id: Option<String>,
+    boot_time_millis: Option<u64>,
+    previous_shutdown: Option<aetower_model::RebootCauseSnapshot>,
+    top_entities: Vec<String>,
+}
+
+impl From<SystemSnapshot> for RebootPoint {
+    fn from(snapshot: SystemSnapshot) -> Self {
+        let boot_key = snapshot_boot_key(&snapshot.host);
+        let boot = snapshot.host.boot_session.unwrap_or_default();
+        Self {
+            captured_at_millis: snapshot.captured_at_millis,
+            sequence: snapshot.sequence,
+            boot_key,
+            boot_id: boot.boot_id,
+            boot_time_millis: boot.boot_time_millis,
+            previous_shutdown: boot.previous_shutdown,
+            top_entities: snapshot
+                .entities
+                .into_iter()
+                .take(5)
+                .map(|entity| entity.display_name)
+                .collect(),
+        }
+    }
+}
+
 pub(crate) fn build_reboot_report(
     data_source: &dyn AetowerMcpDataSource,
     start_millis: u64,
     end_millis: u64,
 ) -> Result<RebootReport, String> {
-    let snapshots = load_history_snapshots(data_source, start_millis, end_millis, 2048)?;
-    if snapshots.is_empty() {
+    let points = collect_history_pages(
+        2048,
+        |cursor, limit| data_source.load_history_page(start_millis, end_millis, cursor, limit),
+        RebootPoint::from,
+    )?;
+    if points.is_empty() {
         return Err(
             "No persisted snapshots were available for that reboot report window.".to_owned(),
         );
     }
-    let mut sessions = Vec::<Vec<SystemSnapshot>>::new();
-    for snapshot in snapshots {
-        let key = snapshot_boot_key(&snapshot.host);
-        match sessions.last_mut() {
-            Some(current)
-                if current
-                    .last()
-                    .map(|last| snapshot_boot_key(&last.host) == key)
-                    .unwrap_or(false) =>
-            {
-                current.push(snapshot);
-            }
-            _ => sessions.push(vec![snapshot]),
-        }
-    }
-
     let diagnostics = load_reboot_diagnostics(
         data_source,
         start_millis.saturating_sub(60 * 60 * 1000),
         end_millis.saturating_add(30 * 60 * 1000),
     )?;
-    let session_reports = sessions
-        .iter()
-        .filter_map(|session| build_reboot_session_report(session))
-        .collect::<Vec<_>>();
-    let mut boundaries = Vec::new();
-    for pair in sessions.windows(2) {
-        let before = pair.first().and_then(|session| session.last());
-        let after = pair.get(1).and_then(|session| session.first());
-        if let (Some(before), Some(after)) = (before, after) {
-            boundaries.push(build_reboot_boundary_report(before, after, &diagnostics));
-        }
-    }
+    Ok(reboot_report_from_points(
+        points,
+        start_millis,
+        end_millis,
+        &diagnostics,
+    ))
+}
 
-    Ok(RebootReport {
+fn reboot_report_from_points(
+    mut points: Vec<RebootPoint>,
+    start_millis: u64,
+    end_millis: u64,
+    diagnostics: &[DiagnosticsEvent],
+) -> RebootReport {
+    points.sort_by_key(|point| point.captured_at_millis);
+    points.dedup_by_key(|point| (point.captured_at_millis, point.sequence));
+    let session_reports = points
+        .chunk_by(|before, after| before.boot_key == after.boot_key)
+        .filter_map(build_reboot_session_report)
+        .collect::<Vec<_>>();
+    let boundaries = points
+        .windows(2)
+        .filter(|pair| pair[0].boot_key != pair[1].boot_key)
+        .map(|pair| build_reboot_boundary_report(&pair[0], &pair[1], diagnostics))
+        .collect::<Vec<_>>();
+
+    RebootReport {
         range_start_millis: start_millis,
         range_end_millis: end_millis,
         session_count: session_reports.len(),
         boundary_count: boundaries.len(),
         sessions: session_reports,
         boundaries,
-    })
+    }
 }
 
 pub fn diff_snapshots_json(
@@ -737,46 +769,27 @@ pub(crate) fn investigation_history_diff(
     ))
 }
 
-pub(crate) fn build_reboot_session_report(
-    session: &[SystemSnapshot],
-) -> Option<RebootSessionReport> {
+fn build_reboot_session_report(session: &[RebootPoint]) -> Option<RebootSessionReport> {
     let first = session.first()?;
     let last = session.last()?;
     Some(RebootSessionReport {
-        boot_id: first
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.boot_id.clone()),
-        boot_time_millis: first
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.boot_time_millis),
+        boot_id: first.boot_id.clone(),
+        boot_time_millis: first.boot_time_millis,
         first_snapshot_millis: first.captured_at_millis,
         last_snapshot_millis: last.captured_at_millis,
         snapshot_count: session.len(),
         first_sequence: first.sequence,
         last_sequence: last.sequence,
-        previous_shutdown: first
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.previous_shutdown.clone()),
+        previous_shutdown: first.previous_shutdown.clone(),
     })
 }
 
-pub(crate) fn build_reboot_boundary_report(
-    before: &SystemSnapshot,
-    after: &SystemSnapshot,
+fn build_reboot_boundary_report(
+    before: &RebootPoint,
+    after: &RebootPoint,
     diagnostics: &[DiagnosticsEvent],
 ) -> RebootBoundaryReport {
-    let reboot_detected_at_millis = after
-        .host
-        .boot_session
-        .as_ref()
-        .and_then(|boot| boot.boot_time_millis)
-        .or(Some(after.captured_at_millis));
+    let reboot_detected_at_millis = after.boot_time_millis.or(Some(after.captured_at_millis));
     let window_start = before.captured_at_millis.saturating_sub(30 * 60 * 1000);
     let window_end = after.captured_at_millis.saturating_add(30 * 60 * 1000);
     let correlated_markers = diagnostics
@@ -817,46 +830,15 @@ pub(crate) fn build_reboot_boundary_report(
         gap_millis: after
             .captured_at_millis
             .saturating_sub(before.captured_at_millis),
-        before_boot_id: before
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.boot_id.clone()),
-        after_boot_id: after
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.boot_id.clone()),
-        before_boot_time_millis: before
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.boot_time_millis),
-        after_boot_time_millis: after
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.boot_time_millis),
-        previous_shutdown: after
-            .host
-            .boot_session
-            .as_ref()
-            .and_then(|boot| boot.previous_shutdown.clone())
-            .or_else(|| {
-                extract_previous_shutdown_from_events(diagnostics, window_start, window_end)
-            }),
-        before_top_entities: before
-            .entities
-            .iter()
-            .take(5)
-            .map(|entity| entity.display_name.clone())
-            .collect(),
-        after_top_entities: after
-            .entities
-            .iter()
-            .take(5)
-            .map(|entity| entity.display_name.clone())
-            .collect(),
+        before_boot_id: before.boot_id.clone(),
+        after_boot_id: after.boot_id.clone(),
+        before_boot_time_millis: before.boot_time_millis,
+        after_boot_time_millis: after.boot_time_millis,
+        previous_shutdown: after.previous_shutdown.clone().or_else(|| {
+            extract_previous_shutdown_from_events(diagnostics, window_start, window_end)
+        }),
+        before_top_entities: before.top_entities.clone(),
+        after_top_entities: after.top_entities.clone(),
         correlated_markers,
         pre_reboot_incidents,
     }
