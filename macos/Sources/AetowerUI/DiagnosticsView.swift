@@ -92,6 +92,7 @@ public struct DiagnosticsView: View {
     private static let regionLimit: UInt32 = 6
     let state: AppState
     let settings: SettingsStore
+    @State private var visibilityOwner = UUID()
     @State private var searchText = ""
     @State private var debouncedSearchText = ""
     @State private var subsystemFilter: DiagnosticsSubsystem?
@@ -125,11 +126,11 @@ public struct DiagnosticsView: View {
         .onAppear {
             isVisible = true
             debouncedSearchText = searchText
-            state.setDiagnosticsVisible(true)
+            state.setDiagnosticsVisible(true, owner: visibilityOwner)
         }
         .onDisappear {
             isVisible = false
-            state.setDiagnosticsVisible(false)
+            state.setDiagnosticsVisible(false, owner: visibilityOwner)
             searchFieldFocused = false
         }
         .task(id: isVisible && selectedSection == .memory) {

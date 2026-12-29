@@ -808,10 +808,26 @@ public final class AppState {
     private var lastSessionLogFingerprint: String?
     @ObservationIgnored
     private var lastSuppressedAnomalySummaryDate = Date.distantPast
-    @ObservationIgnored
-    private var historyVisible = false
-    @ObservationIgnored
-    private var diagnosticsVisible = false
+    private struct PanelVisibility {
+        private var owners: Set<UUID> = []
+        var isVisible: Bool { !owners.isEmpty }
+
+        mutating func set(_ visible: Bool, owner: UUID) -> Bool {
+            let previous = isVisible
+            if visible {
+                owners.insert(owner)
+            } else {
+                owners.remove(owner)
+            }
+            return previous != isVisible
+        }
+    }
+
+    private let legacyVisibilityOwner = UUID()
+    @ObservationIgnored private var historyVisibility = PanelVisibility()
+    @ObservationIgnored private var diagnosticsVisibility = PanelVisibility()
+    private var historyVisible: Bool { historyVisibility.isVisible }
+    private var diagnosticsVisible: Bool { diagnosticsVisibility.isVisible }
     @ObservationIgnored
     private var lagMonitoringActive = false
     @ObservationIgnored
@@ -1672,7 +1688,11 @@ public final class AppState {
     }
 
     public func setHistoryVisible(_ visible: Bool) {
-        historyVisible = visible
+        setHistoryVisible(visible, owner: legacyVisibilityOwner)
+    }
+
+    func setHistoryVisible(_ visible: Bool, owner: UUID) {
+        guard historyVisibility.set(visible, owner: owner) else { return }
         if visible {
             ensureHistoryLoaded()
         } else {
@@ -1686,7 +1706,11 @@ public final class AppState {
     }
 
     public func setDiagnosticsVisible(_ visible: Bool) {
-        diagnosticsVisible = visible
+        setDiagnosticsVisible(visible, owner: legacyVisibilityOwner)
+    }
+
+    func setDiagnosticsVisible(_ visible: Bool, owner: UUID) {
+        guard diagnosticsVisibility.set(visible, owner: owner) else { return }
         updateLagMonitoringState()
     }
 

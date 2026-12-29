@@ -1324,3 +1324,15 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 
 - The gate failed in 0.341 s on the old observer and unscoped feedback. Capture the endpoint and revision together. Only retire feedback for a different input, recheck after suspension and update the identity after a successful launch saves its endpoint. Cancellation still clears the task, captured input and status.
 - Three portable Swift cases passed. A harness using the actual observer and probe method preserved a matching startup task, removed a stale failure after editing and canceled a task after a revision change. Ten script cases, parser, reachability and diff checks passed. This exercises the event order explicitly using a stand-in for the view, without starting Chrome.
+
+## Integrated review · Shared window visibility
+
+### A · Closing one view interrupts another
+
+- `macos/Sources/AetowerUI/HistoryView.swift:171–185` and `DiagnosticsView.swift:125–134` pair appearance with disappearance by setting a shared boolean. `AppState.swift:812–814,1674–1691` cancels history work and updates lag monitoring for every close. High confidence. Two open windows can still have a visible consumer after the first closes. Track active view identifiers, perform work on first arrival and last departure and retain both published setters. Keep independent telemetry demand and the existing shared history range semantics.
+
+### B–D · Retain work while a window is visible
+
+- Both panels failed the ownership guard in 0.191 s. Each appearance now registers a stable view identifier and each disappearance removes only that identifier. Independent history and diagnostics sets notify AppState on the first arrival and last departure. Existing public setters retain separate ownership from SwiftUI. The history filter itself remains shared.
+- Three window lifetime tests and a Swift fixture using the actual visibility methods passed. The fixture covered two owners, duplicate arrivals, unmatched closures, reopening and interleaving with the public setters. Eleven targeted static cases, parser, reachability and strict SwiftLint passed. Reviewed for state changes between registering and canceling a view, including canceled tasks.
+- Integrated local checks passed 386 MCP and 346 other Rust cases, 647 script cases including two Darwin-only skips, strict Apple-target and Linux Clippy, dependency policy, Semgrep, ShellCheck and production duplication limits (1.35% Rust and 0.87% Swift). The final native result must come from the single integration run. None of the follow-up PRs requests a Mac runner.

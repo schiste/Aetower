@@ -71,6 +71,18 @@ def issues(state, task, pager=""):
 
 
 class AppStateLifetimeTests(unittest.TestCase):
+    def test_shared_view_visibility(self):
+        state = (UI / "AppState.swift").read_text()
+        for panel in ("History", "Diagnostics"):
+            view = (UI / f"{panel}View.swift").read_text()
+            with self.subTest(panel=panel):
+                self.assertTrue("@State private var visibilityOwner = UUID()" in view,
+                                f"each {panel} view needs its own visibility owner")
+                for flag in ("true", "false"):
+                    self.assertTrue(f"state.set{panel}Visible({flag}, owner: visibilityOwner)" in view)
+                self.assertTrue(f"public func set{panel}Visible(_ visible: Bool)" in state)
+                self.assertTrue(f"guard {panel.lower()}Visibility.set(visible, owner: owner)" in state)
+
     def test_task_ownership(self):
         task = UI / "AppStateTask.swift"
         pager = UI / "StorageItemsPager.swift"
