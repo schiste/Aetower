@@ -632,7 +632,7 @@ public struct SettingsView: View {
                 badge: settings.fleetEnabled ? "On" : "Off",
                 badgeColor: settings.fleetEnabled ? AetowerDesign.Status.warning : AetowerDesign.Status.success,
                 detail: settings.fleetEnabled
-                    ? "Advertises this Mac on the trusted local network and can serve current snapshots to nearby Aetower peers with Fleet enabled."
+                    ? "Opening Fleet shares a host and process snapshot with reachable clients without authentication or encryption. Use only on a trusted network."
                     : "This Mac is not advertising Fleet snapshots on the local network.",
                 systemImage: "network",
                 tone: .network,
@@ -688,7 +688,7 @@ public struct SettingsView: View {
         guard virusTotalKeyConfigured else {
             return "The lookup consent is enabled, but no API key is saved. Aetower cannot perform VirusTotal lookups until a key is added."
         }
-        return "For unsigned or ad-hoc binaries with network activity, Aetower sends only the executable SHA-256 hash to VirusTotal; it never uploads the file, path, or host context."
+        return "For unsigned or ad-hoc binaries with network activity, Aetower sends the executable’s SHA-256 hash and your API key to VirusTotal. It does not upload the file or path."
     }
 
     private func isCapabilityReady(_ kind: CapabilityKind) -> Bool {
@@ -1506,7 +1506,7 @@ public struct SettingsView: View {
                     .aetowerUtilityTextInput()
                     .disabled(!integrationDraft.binaryReputationEnabled)
                     Text(
-                        "Only the file's SHA-256 is sent — never the file, its path, or any host context. Signed Apple/Developer-ID apps are never checked. The key is stored in your Keychain."
+                        "VirusTotal receives the file’s SHA-256 hash and your API key. The file and its path stay on your Mac. Aetower stores the key in Keychain."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
