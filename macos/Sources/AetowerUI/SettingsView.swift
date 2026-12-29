@@ -25,6 +25,8 @@ public struct SettingsView: View {
     /// only when the user applies them, so endpoint edits are genuinely staged.
     @State private var integrationDraft = SettingsIntegrationDraft()
     @State private var credentialDraft = CredentialDraft()
+    @State private var browserActivity: Task<Void, Never>?
+    @State private var confirmationTimer: Task<Void, Never>?
     @State private var browserAttributionState: BrowserAttributionViewState = .notConfigured
 
     public init(state: AppState, settings: SettingsStore, nav: NavigationModel? = nil) {
@@ -141,7 +143,15 @@ public struct SettingsView: View {
         .onChange(of: CredentialDraft.revisions) {
             if hasLoadedIntegrationDraft { reloadCredentials(preservingEdits: true) }
         }
+        .onChange(of: settings.chromiumEndpointRevision) {
+            if browserAttributionIsBusy { cancelBrowserActivity() }
+        }
+        .onChange(of: browserAttributionEndpoint) {
+            if browserAttributionIsBusy { cancelBrowserActivity() }
+        }
         .onDisappear {
+            cancelBrowserActivity()
+            cancelConfirmation()
             focusedField = nil
         }
         .alert("Reset Aetower local data?", isPresented: $showResetLocalDataConfirmation) {
@@ -2087,14 +2097,34 @@ public struct SettingsView: View {
         }
     }
 
+    private func cancelConfirmation() {
+        confirmationTimer?.cancel()
+        confirmationTimer = nil
+        applyConfirmation = nil
+    }
+
     private func clearApplyConfirmationLater() {
-        Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+        confirmationTimer?.cancel()
+        confirmationTimer = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .seconds(4))
+            } catch {
+                return // Replaced or dismissed.
+            }
+            guard !Task.isCancelled else { return }
             applyConfirmation = nil
+            confirmationTimer = nil
         }
     }
 
+    private func cancelBrowserActivity() {
+        browserActivity?.cancel()
+        browserActivity = nil
+        browserAttributionState = .notConfigured
+    }
+
     private func enableCurrentChromeTabAttribution() {
+        cancelBrowserActivity()
         browserAttributionState = .checkingCurrentChrome
         integrationDraft.browserTabAutomationEnabled = true
         settings.browserTabAutomationEnabled = true
@@ -2102,63 +2132,79 @@ public struct SettingsView: View {
         appliedIntegrationSnapshot = currentIntegrationSnapshot
         applyConfirmation = "Current Chrome tab discovery enabled."
         clearApplyConfirmationLater()
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            if browserAttributionState == .checkingCurrentChrome {
-                browserAttributionState = .notConfigured
+        browserActivity = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(2_500))
+            } catch {
+                return // Replaced or dismissed.
             }
+            guard !Task.isCancelled else { return }
+            browserAttributionState = .notConfigured
+            browserActivity = nil
         }
     }
 
     private func disableCurrentChromeTabAttribution() {
+        cancelBrowserActivity()
         integrationDraft.browserTabAutomationEnabled = false
         settings.browserTabAutomationEnabled = false
         state.applyIntegrationSettings(settings)
         appliedIntegrationSnapshot = currentIntegrationSnapshot
-        browserAttributionState = .notConfigured
         applyConfirmation = "Current Chrome tab discovery disabled."
         clearApplyConfirmationLater()
     }
 
     private func enableDedicatedBrowserAttribution() {
-        browserAttributionState = .launching
-        Task { @MainActor in
-            do {
-                let summary = try await BrowserAttributionSetup.enableDedicatedChrome()
-                persistBrowserAttributionEndpoint(
-                    summary.endpoint,
-                    confirmation: browserAttributionConfirmation(for: summary)
-                )
-                browserAttributionState = .connected(summary)
-            } catch {
-                browserAttributionState = .failed(error.localizedDescription)
-            }
-        }
+        checkBrowser(launch: true)
     }
 
     private func testBrowserAttributionEndpoint() {
+        checkBrowser(launch: false)
+    }
+
+    private func checkBrowser(launch: Bool) {
+        cancelBrowserActivity()
         let endpoint = browserAttributionEndpoint
-        guard !endpoint.isEmpty else {
-            browserAttributionState = .notConfigured
-            return
-        }
-        browserAttributionState = .checking
-        Task { @MainActor in
+        let revision = settings.chromiumEndpointRevision
+        guard launch || !endpoint.isEmpty else { return }
+        browserAttributionState = launch ? .launching : .checking
+        browserActivity = Task { @MainActor in
+            let result: Result<BrowserAttributionEndpointSummary, Error>
             do {
-                let summary = try await BrowserAttributionSetup.probeEndpoint(endpoint)
-                browserAttributionState = .connected(summary)
+                let summary = try await (launch
+                    ? BrowserAttributionSetup.enableDedicatedChrome()
+                    : BrowserAttributionSetup.probeEndpoint(endpoint))
+                result = .success(summary)
             } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            browserActivity = nil
+            guard settings.chromiumEndpointRevision == revision, browserAttributionEndpoint == endpoint else {
+                browserAttributionState = .notConfigured
+                return
+            }
+            switch result {
+            case .success(let summary):
+                if launch {
+                    persistBrowserAttributionEndpoint(
+                        summary.endpoint,
+                        confirmation: browserAttributionConfirmation(for: summary)
+                    )
+                }
+                browserAttributionState = .connected(summary)
+            case .failure(let error):
                 browserAttributionState = .failed(error.localizedDescription)
             }
         }
     }
 
     private func disableBrowserAttribution() {
+        cancelBrowserActivity()
         persistBrowserAttributionEndpoint(
             "",
             confirmation: "Browser attribution disabled."
         )
-        browserAttributionState = .notConfigured
     }
 
     private func browserAttributionConfirmation(for summary: BrowserAttributionEndpointSummary) -> String {
@@ -2240,6 +2286,8 @@ public struct SettingsView: View {
     }
 
     private func resetSettings(includingLocalData: Bool) {
+        cancelBrowserActivity()
+        cancelConfirmation()
         var failures = settings.resetToDefaultsChecked()
         integrationDraft = SettingsIntegrationDraft()
         hasLoadedIntegrationDraft = false

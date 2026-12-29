@@ -328,8 +328,14 @@ public final class SettingsStore {
     public var refreshIntervalSeconds: Double {
         didSet { persist() }
     }
+    // A reset can write the same empty endpoint while another window is
+    // launching Chrome. Every explicit write retires those outstanding probes.
+    private(set) var chromiumEndpointRevision: UInt64 = 0
     public var chromiumEndpoint: String {
-        didSet { persist() }
+        didSet {
+            chromiumEndpointRevision &+= 1
+            persist()
+        }
     }
     public var browserTabAutomationEnabled: Bool {
         didSet { persist() }
