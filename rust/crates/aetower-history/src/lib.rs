@@ -26,6 +26,8 @@ pub struct History {
     cooccurrence: HashMap<(u16, u16), u32>,
     cooccurrence_tick: u32,
     cooccurrence_sample_count: u32,
+    /// One entry per active ID, including those without a qualifying partner.
+    grouping_cache: HashMap<String, CachedGrouping>,
     metric_history: HashMap<String, MetricTrendState>,
     host_history: HostTrendState,
     timeline: VecDeque<TimelineEvent>,
@@ -62,6 +64,23 @@ pub struct History {
     /// Whether a throttle forecast was active last tick — debounces the
     /// "throttle imminent" timeline event to fire only on onset.
     previous_forecast_active: bool,
+}
+
+struct CachedGrouping {
+    display_name: String,
+    suggestion: Option<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static GROUPING_PAIR_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn active_names(entities: &[EntitySnapshot]) -> HashMap<&str, &str> {
+    entities
+        .iter()
+        .map(|entity| (entity.entity_id.as_str(), entity.display_name.as_str()))
+        .collect()
 }
 
 struct MetricTrendState {
@@ -190,6 +209,7 @@ impl History {
             cooccurrence: HashMap::new(),
             cooccurrence_tick: 0,
             cooccurrence_sample_count: 0,
+            grouping_cache: HashMap::new(),
             metric_history: HashMap::new(),
             host_history: HostTrendState::default(),
             timeline: VecDeque::with_capacity(256),
@@ -213,6 +233,8 @@ impl History {
         if let Some(&idx) = self.entity_index.get(entity_id) {
             return idx;
         }
+        // A wrapping index can change the name associated with an existing pair.
+        self.grouping_cache.clear();
         let idx = self.next_entity_idx;
         self.next_entity_idx = self.next_entity_idx.wrapping_add(1);
         self.entity_index.insert(entity_id.to_owned(), idx);
@@ -393,14 +415,17 @@ impl History {
             self.previous_remote_hosts
                 .insert(entity.entity_id.clone(), current);
         }
-        {
-            let active_entity_id_set: HashSet<&str> = entities
-                .iter()
-                .map(|entity| entity.entity_id.as_str())
-                .collect();
-            self.previous_remote_hosts
-                .retain(|id, _| active_entity_id_set.contains(id.as_str()));
-        }
+        let names = active_names(entities);
+        self.previous_remote_hosts
+            .retain(|id, _| names.contains_key(id.as_str()));
+        self.metric_history
+            .retain(|id, _| names.contains_key(id.as_str()));
+        self.previous_scores
+            .retain(|id, _| names.contains_key(id.as_str()));
+        self.previous_anomaly
+            .retain(|id, _| names.contains_key(id.as_str()));
+        self.previous_entity_behaviors
+            .retain(|id, _| names.contains_key(id.as_str()));
 
         // Feature 6: Co-occurrence tracking with compact u16 indices.
         //
@@ -412,6 +437,7 @@ impl History {
             .cooccurrence_tick
             .is_multiple_of(COOCCURRENCE_SAMPLE_INTERVAL_TICKS);
         if sample_cooccurrence {
+            self.grouping_cache.clear();
             let active_indices: Vec<u16> = entities
                 .iter()
                 .map(|entity| self.intern_entity_id(&entity.entity_id))
@@ -429,28 +455,22 @@ impl History {
                 .retain(|(a, b), _| active_idx_set.contains(a) && active_idx_set.contains(b));
         }
         if self.cooccurrence_sample_count >= COOCCURRENCE_MIN_SAMPLES {
-            let mut suggestions = self.grouping_suggestions(entities);
-            for entity in entities.iter_mut() {
-                if entity.grouping_suggestion.is_none() {
-                    entity.grouping_suggestion = suggestions.remove(entity.entity_id.as_str());
+            if !self.cooccurrence.is_empty() {
+                self.refresh_grouping_cache(&names);
+                // Duplicate IDs use the last display name, but only the first
+                // entity without an existing hint receives the suggestion.
+                let has_duplicates = names.len() != entities.len();
+                let mut assigned = HashSet::new();
+                for entity in entities.iter_mut() {
+                    if entity.grouping_suggestion.is_none()
+                        && (!has_duplicates || assigned.insert(entity.entity_id.as_str()))
+                        && let Some(cached) = self.grouping_cache.get(&entity.entity_id)
+                    {
+                        entity.grouping_suggestion.clone_from(&cached.suggestion);
+                    }
                 }
             }
             self.compact_cooccurrence_window();
-        }
-
-        {
-            let active_entity_id_set: HashSet<&str> = entities
-                .iter()
-                .map(|entity| entity.entity_id.as_str())
-                .collect();
-            self.metric_history
-                .retain(|entity_id, _| active_entity_id_set.contains(entity_id.as_str()));
-            self.previous_scores
-                .retain(|entity_id, _| active_entity_id_set.contains(entity_id.as_str()));
-            self.previous_anomaly
-                .retain(|entity_id, _| active_entity_id_set.contains(entity_id.as_str()));
-            self.previous_entity_behaviors
-                .retain(|entity_id, _| active_entity_id_set.contains(entity_id.as_str()));
         }
 
         for entity in entities.iter().take(5) {
@@ -591,18 +611,50 @@ impl History {
         )
     }
 
+    fn refresh_grouping_cache(&mut self, names: &HashMap<&str, &str>) {
+        if self.grouping_cache.len() == names.len()
+            && names.iter().all(|(&id, &name)| {
+                self.grouping_cache
+                    .get(id)
+                    .is_some_and(|cached| cached.display_name == name)
+            })
+        {
+            return;
+        }
+        let mut suggestions = self.grouping_suggestions_for_names(names);
+        self.grouping_cache = names
+            .iter()
+            .map(|(&id, &name)| {
+                let cached = CachedGrouping {
+                    display_name: name.to_owned(),
+                    suggestion: suggestions.remove(id),
+                };
+                (id.to_owned(), cached)
+            })
+            .collect();
+    }
+
+    #[cfg(test)]
     fn grouping_suggestions(&self, entities: &[EntitySnapshot]) -> HashMap<&str, String> {
-        if self.cooccurrence.is_empty() {
+        self.grouping_suggestions_for_names(&active_names(entities))
+    }
+
+    fn grouping_suggestions_for_names(&self, names: &HashMap<&str, &str>) -> HashMap<&str, String> {
+        self.select_grouping_partners(names, true)
+    }
+
+    fn select_grouping_partners(
+        &self,
+        names: &HashMap<&str, &str>,
+        use_bitset: bool,
+    ) -> HashMap<&str, String> {
+        if self.cooccurrence.is_empty() || names.is_empty() {
             return HashMap::new();
         }
         let threshold = (self.cooccurrence_sample_count as f32 * 0.8).ceil() as u32;
-        let names: HashMap<&str, &str> = entities
-            .iter()
-            .map(|entity| (entity.entity_id.as_str(), entity.display_name.as_str()))
-            .collect();
-        if names.is_empty() {
-            return HashMap::new();
-        }
+        let pairs = self.cooccurrence.iter();
+        #[cfg(test)]
+        let pairs = pairs.inspect(|_| GROUPING_PAIR_VISITS.set(GROUPING_PAIR_VISITS.get() + 1));
         // Dense pair graphs reuse the existing integer IDs. Resolve each name
         // once instead of hashing both strings for every qualifying pair.
         // Keep sparse graphs on borrowed maps so old interned IDs do not grow
@@ -616,7 +668,7 @@ impl History {
                 .map(|id| names.get(id.as_str()).copied())
                 .collect();
             let mut partners = vec![None; self.entity_reverse_index.len()];
-            for (&(a, b), count) in &self.cooccurrence {
+            for (&(a, b), count) in pairs {
                 if *count < threshold {
                     continue;
                 }
@@ -645,9 +697,9 @@ impl History {
         // A sparse historical index need not force repeated string lookups
         // across a dense current graph. One bit per interned u16 index costs
         // at most 8 KiB and lets completed partners skip all further lookups.
-        if self.cooccurrence.len() > names.len().saturating_mul(2) {
+        if use_bitset && self.cooccurrence.len() > names.len().saturating_mul(2) {
             let mut selected = vec![0u64; self.entity_reverse_index.len().div_ceil(64)];
-            for (&(a_idx, b_idx), count) in &self.cooccurrence {
+            for (&(a_idx, b_idx), count) in pairs {
                 if *count < threshold {
                     continue;
                 }
@@ -676,7 +728,7 @@ impl History {
             }
             return suggestions;
         }
-        for (&(a_idx, b_idx), count) in &self.cooccurrence {
+        for (&(a_idx, b_idx), count) in pairs {
             if *count < threshold {
                 continue;
             }
@@ -698,71 +750,9 @@ impl History {
 
     #[cfg(test)]
     fn previous_grouping_suggestions(&self, entities: &[EntitySnapshot]) -> HashMap<&str, String> {
-        if self.cooccurrence.is_empty() {
-            return HashMap::new();
-        }
-        let threshold = (self.cooccurrence_sample_count as f32 * 0.8).ceil() as u32;
-        let names: HashMap<&str, &str> = entities
-            .iter()
-            .map(|entity| (entity.entity_id.as_str(), entity.display_name.as_str()))
-            .collect();
-        // Dense pair graphs reuse the existing integer IDs. Resolve each name
-        // once instead of hashing both strings for every qualifying pair.
-        // Keep sparse graphs on borrowed maps so old interned IDs do not grow
-        // their temporary storage in proportion to the entire index history.
-        if self.cooccurrence.len() > self.entity_reverse_index.len().saturating_mul(2)
-            && self.entity_reverse_index.len() <= names.len().saturating_mul(2)
-        {
-            let indexed_names: Vec<_> = self
-                .entity_reverse_index
-                .iter()
-                .map(|id| names.get(id.as_str()).copied())
-                .collect();
-            let mut partners = vec![None; self.entity_reverse_index.len()];
-            for (&(a, b), count) in &self.cooccurrence {
-                if *count < threshold {
-                    continue;
-                }
-                let (a, b) = (a as usize, b as usize);
-                if partners[a].is_none() {
-                    partners[a] = indexed_names[b];
-                }
-                if partners[b].is_none() {
-                    partners[b] = indexed_names[a];
-                }
-            }
-            return partners
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, partner)| {
-                    partner.map(|name| {
-                        (
-                            self.entity_reverse_index[index].as_str(),
-                            format!("Often runs alongside {name} — consider grouping"),
-                        )
-                    })
-                })
-                .collect();
-        }
-        let mut suggestions = HashMap::new();
-        for (&(a_idx, b_idx), count) in &self.cooccurrence {
-            if *count < threshold {
-                continue;
-            }
-            let a = self.entity_reverse_index[a_idx as usize].as_str();
-            let b = self.entity_reverse_index[b_idx as usize].as_str();
-            if let Some(b_name) = names.get(b) {
-                suggestions.entry(a).or_insert_with(|| {
-                    format!("Often runs alongside {b_name} — consider grouping")
-                });
-            }
-            if let Some(a_name) = names.get(a) {
-                suggestions.entry(b).or_insert_with(|| {
-                    format!("Often runs alongside {a_name} — consider grouping")
-                });
-            }
-        }
-        suggestions
+        // Benchmark the same dense and sparse algorithms without the newer
+        // bitset shortcut. The independent legacy oracle remains in tests.
+        self.select_grouping_partners(&active_names(entities), false)
     }
 
     fn compact_cooccurrence_window(&mut self) {
@@ -770,6 +760,7 @@ impl History {
             return;
         }
 
+        self.grouping_cache.clear();
         let retained_samples = (COOCCURRENCE_WINDOW_SAMPLES / 2).max(COOCCURRENCE_MIN_SAMPLES);
         for count in self.cooccurrence.values_mut() {
             *count = (*count / 2).min(retained_samples);
@@ -2164,6 +2155,8 @@ fn transition_verb(previous: AlertLevel, current: AlertLevel) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    mod grouping_cache;
+
     use aetower_model::{
         AggregateMetrics, ComponentKind, ComponentSnapshot, EntityKind, FrictionBreakdown,
         HostSnapshot, MetricTrend, ProvenanceSnapshot, TimelineSeverity,
