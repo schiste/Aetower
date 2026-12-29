@@ -111,10 +111,19 @@ public struct Chau7View: View {
         let timestampMillis: UInt64?
     }
 
-    private struct CompareChoice: Identifiable {
-        let id: UInt64
-        let millis: UInt64
-        let label: String
+    @State private var history = Chau7History()
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
+
+    private struct HistoryKey: Equatable {
+        let owner: ObjectIdentifier
+        let revision: UInt64
+        let locale: Locale
+        let timeZone: TimeZone
+    }
+
+    private var historyKey: HistoryKey {
+        HistoryKey(owner: ObjectIdentifier(state), revision: state.historyRevision, locale: locale, timeZone: timeZone)
     }
 
     private struct CompareReport {
@@ -191,18 +200,6 @@ public struct Chau7View: View {
             }
             return $0.subtreeCpuPercent > $1.subtreeCpuPercent
         }
-    }
-
-    private var compareChoices: [CompareChoice] {
-        state.historySnapshots
-            .sorted { $0.capturedAtMillis < $1.capturedAtMillis }
-            .map {
-                CompareChoice(
-                    id: $0.capturedAtMillis,
-                    millis: $0.capturedAtMillis,
-                    label: "\($0.sequence) · \(chau7Timestamp($0.capturedAtMillis))"
-                )
-            }
     }
 
     private var compareReport: CompareReport? {
@@ -396,10 +393,16 @@ public struct Chau7View: View {
             if let entityID = chau7Entity?.entityId {
                 state.loadEntityStaticAnalysis(entityID: entityID, force: true)
             }
-            initializeComparisonIfNeeded()
             ensureSelectedSessionValid(derivedSessions.sessionSummaries)
         }
-        .onChange(of: state.historySnapshots.count) { _, _ in
+        .onChange(of: historyKey, initial: true) { _, _ in
+            history = Chau7History(
+                state.historySnapshots,
+                sequence: \.sequence,
+                timestamp: \.capturedAtMillis,
+                label: { chau7Timestamp($0) },
+                count: { $0.entities.count(where: isChau7Linked) }
+            )
             initializeComparisonIfNeeded()
         }
         .onChange(of: state.snapshotSequence) { _, _ in
@@ -461,7 +464,7 @@ public struct Chau7View: View {
                     title: "Sessions",
                     value: "\(derivedSessions.sessionSummaries.count)",
                     subtitle: "\(sessionsAtPrompt) at prompt · \(approvals) approval",
-                    samples: state.historySnapshots.suffix(24).map { Double($0.entities.filter(isChau7Linked).count) },
+                    samples: history.sessionCounts,
                     tone: AetowerDesign.Status.ready
                 )
                 chau7MetricCard(
@@ -656,11 +659,11 @@ public struct Chau7View: View {
                 )
             )
 
-            if compareChoices.count >= 2 {
+            if history.choices.count >= 2 {
                 HStack(spacing: AetowerDesign.Spacing.md) {
                     LabeledContent("Before") {
                         Picker("Before", selection: $compareBeforeMillis) {
-                            ForEach(compareChoices) { choice in
+                            ForEach(history.choices) { choice in
                                 Text(choice.label).tag(Optional(choice.millis))
                             }
                         }
@@ -669,7 +672,7 @@ public struct Chau7View: View {
                     }
                     LabeledContent("After") {
                         Picker("After", selection: $compareAfterMillis) {
-                            ForEach(compareChoices) { choice in
+                            ForEach(history.choices) { choice in
                                 Text(choice.label).tag(Optional(choice.millis))
                             }
                         }
@@ -1505,10 +1508,9 @@ public struct Chau7View: View {
     }
 
     private func initializeComparisonIfNeeded() {
-        let sorted = state.historySnapshots.sorted { $0.capturedAtMillis < $1.capturedAtMillis }
         guard compareBeforeMillis == nil || compareAfterMillis == nil else { return }
-        compareBeforeMillis = sorted.first?.capturedAtMillis
-        compareAfterMillis = sorted.last?.capturedAtMillis
+        compareBeforeMillis = history.choices.first?.millis
+        compareAfterMillis = history.choices.last?.millis
     }
 
     private func isChau7Linked(_ entity: EntitySnapshot) -> Bool {
