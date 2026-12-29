@@ -1579,7 +1579,7 @@ fn refresh_chromium_cache(state: &Arc<Mutex<AdapterState>>) {
                 |builder| {
                     builder
                         .adapter("chromium")
-                        .field("error", error)
+                        .field("error", chromium_error_summary(&error))
                         .field("consecutive_failures", consecutive_failures)
                         .field("next_retry_interval_millis", next_retry_interval_millis)
                 },
@@ -2267,19 +2267,19 @@ fn capability_status(state: &AdapterState, kind: &CapabilityKind) -> (Capability
                     (
                         CapabilityState::Unavailable,
                         format!(
-                            "Chromium target discovery configured at {raw}, but the endpoint is currently unreachable. {detail}"
+                            "Chromium target discovery is configured, but the endpoint is currently unreachable. {detail}"
                         ),
                     )
                 } else {
                     (
                         CapabilityState::Granted,
-                        format!("Chromium target discovery configured at {raw}. {detail}"),
+                        format!("Chromium target discovery is configured. {detail}"),
                     )
                 }
             }
-            Some(raw) => (
+            Some(_) => (
                 CapabilityState::Denied,
-                format!("Chromium endpoint is invalid: {raw}."),
+                "Chromium endpoint is invalid.".to_owned(),
             ),
             None => (
                 CapabilityState::Unavailable,
@@ -2507,13 +2507,32 @@ fn capability_health(state: &AdapterState, kind: &CapabilityKind, now: u64) -> C
     }
 }
 
+// Preserve the original error for retry decisions, but never echo response data.
+fn chromium_error_summary(error: &str) -> &'static str {
+    let normalized = error.to_ascii_lowercase();
+    if normalized.contains("connection refused") {
+        "Connection refused"
+    } else if normalized.contains("timed out") {
+        "Request timed out"
+    } else if normalized.starts_with("invalid chromium json") {
+        "Invalid Chromium discovery response"
+    } else if is_peer_unavailable_adapter_error(error) {
+        "Endpoint unreachable"
+    } else {
+        "Chromium discovery request failed"
+    }
+}
+
 fn chromium_runtime_detail(state: &AdapterState, now: u64) -> String {
     adapter_runtime_detail(
         "tabs",
         state.cached_chromium_targets.len(),
         state.last_chromium_success_millis,
         state.last_chromium_fetch_millis,
-        state.chromium_last_error.as_deref(),
+        state
+            .chromium_last_error
+            .as_deref()
+            .map(chromium_error_summary),
         chromium_refresh_interval_millis(
             state.chromium_consecutive_failures,
             state.chromium_last_error.as_deref(),
@@ -4555,6 +4574,34 @@ mod tests {
             capability_status(&state, &CapabilityKind::PrivilegedHelper);
         assert_eq!(capability_state, CapabilityState::Unavailable);
         assert!(detail.contains("missing"));
+    }
+
+    #[test]
+    fn chromium_status_never_echoes_the_endpoint_or_response_details() {
+        let endpoint = "http://127.0.0.1:9222/json/list?token=private-value";
+        for (endpoint, error, expected) in [
+            (endpoint, None, CapabilityState::Granted),
+            ("invalid-private-value", None, CapabilityState::Denied),
+            (
+                endpoint,
+                Some("invalid chromium json: private-value"),
+                CapabilityState::Granted,
+            ),
+            (
+                endpoint,
+                Some("Connection refused: private-value"),
+                CapabilityState::Unavailable,
+            ),
+        ] {
+            let state = AdapterState {
+                chromium_endpoint: Some(endpoint.to_owned()),
+                chromium_last_error: error.map(str::to_owned),
+                ..AdapterState::default()
+            };
+            let (status, detail) = capability_status(&state, &CapabilityKind::ChromiumDebug);
+            assert_eq!(status, expected);
+            assert!(!detail.contains("private-value"));
+        }
     }
 
     #[test]
