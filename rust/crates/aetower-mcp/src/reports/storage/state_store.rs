@@ -5024,9 +5024,10 @@ impl StorageSizeIndex {
             self.load_growth_rates(connection, roots, window_start, window_days, "source_root");
         let volume_forecasts =
             self.load_volume_forecasts(connection, roots, volume_states, window_start);
+        let latest = self.latest_growth_scan_millis(connection, roots);
         let growth_anomalies =
-            self.load_growth_anomalies(connection, roots, window_start, window_days);
-        let since_last_scan = self.load_since_last_scan_diff(connection, roots);
+            self.load_growth_anomalies(connection, roots, window_start, window_days, latest);
+        let since_last_scan = self.load_since_last_scan_diff(connection, roots, latest);
         Some(StorageGrowthInsights {
             window_days,
             per_repo_rates,
@@ -5052,68 +5053,87 @@ impl StorageSizeIndex {
             vec![(window_start.min(i64::MAX as u64) as i64).into()];
         push_roots_predicate(&mut predicate, &mut bindings, roots, "source_root");
         let Ok(mut statement) = connection.prepare(&format!(
-            "SELECT {scope_column} AS scope,
-                    SUM(total_delta_bytes) AS total_delta,
-                    COUNT(DISTINCT bucket_millis / {DAY_MILLIS}) AS day_buckets,
-                    MIN(bucket_millis) AS first_bucket,
-                    MAX(bucket_millis) AS last_bucket
-             FROM storage_growth_rollup
-             WHERE {predicate}
-             GROUP BY scope
-             ORDER BY total_delta DESC, scope ASC
-             LIMIT {STORAGE_GROWTH_RATE_SCOPE_LIMIT}"
+            "WITH scoped AS (
+                SELECT {scope_column} AS scope, bucket_millis, total_delta_bytes AS delta
+                FROM storage_growth_rollup WHERE {predicate}
+             ), ranked AS (
+                SELECT scope, SUM(delta) AS total, MIN(bucket_millis) AS first,
+                       MAX(bucket_millis) AS last
+                FROM scoped GROUP BY scope
+                ORDER BY total DESC, scope ASC LIMIT {STORAGE_GROWTH_RATE_SCOPE_LIMIT}
+             )
+             SELECT r.scope, r.total, r.first, r.last,
+                    s.bucket_millis / {DAY_MILLIS} AS day_bucket, SUM(s.delta),
+                    SUM(CASE WHEN s.bucket_millis > r.first + (r.last - r.first) / 2
+                             THEN s.delta ELSE 0 END)
+             FROM ranked r JOIN scoped s ON s.scope = r.scope
+             GROUP BY r.scope, day_bucket
+             ORDER BY r.total DESC, r.scope ASC, day_bucket ASC"
         )) else {
             return Vec::new();
         };
         let Ok(rows) = statement.query_map(params_from_iter(bindings.iter()), |row| {
-            let scope: String = row.get(0)?;
-            let total_delta: i64 = row.get(1)?;
-            let day_buckets: i64 = row.get(2)?;
-            let first_bucket: i64 = row.get(3)?;
-            let last_bucket: i64 = row.get(4)?;
             Ok((
-                scope,
-                total_delta,
-                day_buckets.max(0) as u64,
-                first_bucket.max(0) as u64,
-                last_bucket.max(0) as u64,
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
+                row.get::<_, i64>(3)?.max(0) as u64,
+                row.get::<_, i64>(4)?.max(0) as u64,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         }) else {
             return Vec::new();
         };
-        let scoped = rows.flatten().collect::<Vec<_>>();
-        scoped
+        struct Series {
+            scope: String,
+            total_delta: i64,
+            first_bucket: u64,
+            last_bucket: u64,
+            second_half: i64,
+            days: Vec<(u64, i64)>,
+        }
+        // Keep the SQL ranking (including ties), and apply the midpoint
+        // to the original timestamps before aggregating by calendar day.
+        let mut series = Vec::<Series>::new();
+        for (scope, total_delta, first_bucket, last_bucket, day, delta, late) in rows.flatten() {
+            if let Some(previous) = series.last_mut()
+                && previous.scope == scope
+            {
+                previous.days.push((day, delta));
+                previous.second_half = previous.second_half.saturating_add(late);
+            } else {
+                series.push(Series {
+                    scope,
+                    total_delta,
+                    first_bucket,
+                    last_bucket,
+                    second_half: late,
+                    days: vec![(day, delta)],
+                });
+            }
+        }
+        series
             .into_iter()
             .map(
-                |(scope, total_delta, day_buckets, first_bucket, last_bucket)| {
-                    // Bytes/day over the observed span inside the retained
-                    // window (not the full window), so short histories do not
-                    // understate the rate.
+                |Series {
+                     scope,
+                     total_delta,
+                     first_bucket,
+                     last_bucket,
+                     second_half,
+                     days,
+                 }| {
                     let span_days =
                         (last_bucket.saturating_sub(first_bucket) / DAY_MILLIS).saturating_add(1);
-                    let daily_rate_bytes = total_delta / span_days.max(1) as i64;
+                    let daily_rate_bytes = total_delta / span_days as i64;
+                    let day_buckets = days.len() as u64;
                     let trend = if day_buckets < 2 {
                         "steady".to_owned()
                     } else {
-                        let midpoint = first_bucket + (last_bucket - first_bucket) / 2;
-                        let second_half_delta = self.scope_delta_since(
-                            connection,
-                            roots,
-                            window_start,
-                            scope_column,
-                            &scope,
-                            midpoint,
-                        );
-                        growth_trend(total_delta, second_half_delta)
+                        growth_trend(total_delta, second_half)
                     };
-                    let daily_stats =
-                        growth_forecast_stats_from_daily_totals(&self.load_daily_growth_totals(
-                            connection,
-                            roots,
-                            window_start,
-                            Some((scope_column, &scope)),
-                            None,
-                        ));
+                    let daily_stats = growth_forecast_stats_from_daily_totals(&days);
                     let repo_name = Path::new(&scope)
                         .file_name()
                         .and_then(|name| name.to_str())
@@ -5143,39 +5163,6 @@ impl StorageSizeIndex {
             .collect()
     }
 
-    /// Sum of deltas strictly after `midpoint_millis` for one scope; feeds the
-    /// half-window trend comparison.
-    fn scope_delta_since(
-        &self,
-        connection: &Connection,
-        roots: &[PathBuf],
-        window_start: u64,
-        scope_column: &str,
-        scope: &str,
-        midpoint_millis: u64,
-    ) -> i64 {
-        let mut predicate = format!(
-            "granularity = 'day' AND bucket_millis >= ? AND bucket_millis > ? AND {scope_column} = ?"
-        );
-        let mut bindings: Vec<rusqlite::types::Value> = vec![
-            (window_start.min(i64::MAX as u64) as i64).into(),
-            (midpoint_millis.min(i64::MAX as u64) as i64).into(),
-            scope.to_owned().into(),
-        ];
-        push_roots_predicate(&mut predicate, &mut bindings, roots, "source_root");
-        connection
-            .query_row(
-                &format!(
-                    "SELECT COALESCE(SUM(total_delta_bytes), 0)
-                     FROM storage_growth_rollup
-                     WHERE {predicate}"
-                ),
-                params_from_iter(bindings.iter()),
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-    }
-
     fn load_volume_forecasts(
         &self,
         connection: &Connection,
@@ -5183,16 +5170,12 @@ impl StorageSizeIndex {
         volume_states: &[StorageVolumeState],
         window_start: u64,
     ) -> Vec<StorageGrowthForecast> {
+        let observations = self.volume_observations(connection, roots, volume_states, window_start);
         volume_states
             .iter()
-            .filter_map(|volume| {
-                let daily_totals = self.load_daily_growth_totals(
-                    connection,
-                    roots,
-                    window_start,
-                    None,
-                    Some(&volume.path),
-                );
+            .zip(observations)
+            .filter_map(|(volume, observations)| {
+                let daily_totals = observations.all.into_iter().collect::<Vec<_>>();
                 let stats = growth_forecast_stats_from_daily_totals(&daily_totals);
                 // Forecast gating: require enough distinct day buckets to avoid
                 // day-one nonsense, and a positive aggregate rate (a flat or
@@ -5203,13 +5186,8 @@ impl StorageSizeIndex {
                 {
                     return None;
                 }
-                let cloud_stats =
-                    growth_forecast_stats_from_daily_totals(&self.load_cloud_daily_growth_totals(
-                        connection,
-                        roots,
-                        window_start,
-                        Some(&volume.path),
-                    ));
+                let cloud_days = observations.cloud.into_iter().collect::<Vec<_>>();
+                let cloud_stats = growth_forecast_stats_from_daily_totals(&cloud_days);
                 let cloud_growth_share_percent = if stats.daily_rate_bytes > 0
                     && cloud_stats.daily_rate_bytes > 0
                 {
@@ -5275,88 +5253,71 @@ impl StorageSizeIndex {
             .collect()
     }
 
-    fn load_daily_growth_totals(
+    fn volume_observations(
         &self,
         connection: &Connection,
         roots: &[PathBuf],
+        volumes: &[StorageVolumeState],
         window_start: u64,
-        scope_filter: Option<(&str, &str)>,
-        volume_path: Option<&str>,
-    ) -> Vec<(u64, i64)> {
-        let mut predicate = "granularity = 'day' AND bucket_millis >= ?".to_owned();
-        let mut bindings: Vec<rusqlite::types::Value> =
-            vec![(window_start.min(i64::MAX as u64) as i64).into()];
-        push_roots_predicate(&mut predicate, &mut bindings, roots, "source_root");
-        if let Some((scope_column, scope)) = scope_filter {
-            predicate.push_str(&format!(" AND {scope_column} = ?"));
-            bindings.push(scope.to_owned().into());
+    ) -> Vec<VolumeObservations> {
+        if volumes.is_empty() {
+            return Vec::new();
         }
-        push_volume_predicate(&mut predicate, &mut bindings, volume_path, "source_root");
-        let Ok(mut statement) = connection.prepare(&format!(
-            "SELECT bucket_millis / {DAY_MILLIS} AS day_bucket,
-                    COALESCE(SUM(total_delta_bytes), 0)
-             FROM storage_growth_rollup
-             WHERE {predicate}
-             GROUP BY day_bucket
-             ORDER BY day_bucket ASC"
-        )) else {
-            return Vec::new();
-        };
-        let Ok(rows) = statement.query_map(params_from_iter(bindings.iter()), |row| {
-            let day_bucket: i64 = row.get(0)?;
-            let total_delta: i64 = row.get(1)?;
-            Ok((day_bucket.max(0) as u64, total_delta))
-        }) else {
-            return Vec::new();
-        };
-        rows.flatten().collect()
-    }
-
-    fn load_cloud_daily_growth_totals(
-        &self,
-        connection: &Connection,
-        roots: &[PathBuf],
-        window_start: u64,
-        volume_path: Option<&str>,
-    ) -> Vec<(u64, i64)> {
+        let mut totals: Vec<_> = volumes
+            .iter()
+            .map(|_| VolumeObservations::default())
+            .collect();
+        let mut bindings = Vec::<rusqlite::types::Value>::new();
+        let mut entries = Vec::with_capacity(volumes.len());
+        // Index positions preserve duplicate and overlapping mounts. Paths and
+        // escaped child patterns are parameters, never SQL identifiers.
+        for (index, volume) in volumes.iter().enumerate() {
+            entries.push(format!("({index}, ?, ?)"));
+            bindings.push(volume.path.clone().into());
+            bindings.push(format!("{}/%", escape_like_pattern(&volume.path)).into());
+        }
+        let mounts = entries.join(",");
         let mut predicate = "granularity = 'day' AND bucket_millis >= ?".to_owned();
-        let mut bindings: Vec<rusqlite::types::Value> =
-            vec![(window_start.min(i64::MAX as u64) as i64).into()];
+        bindings.push((window_start.min(i64::MAX as u64) as i64).into());
         push_roots_predicate(&mut predicate, &mut bindings, roots, "source_root");
-        push_volume_predicate(&mut predicate, &mut bindings, volume_path, "source_root");
         let Ok(mut statement) = connection.prepare(&format!(
-            "SELECT bucket_millis / {DAY_MILLIS} AS day_bucket,
-                    source_root,
-                    repo_root,
-                    COALESCE(SUM(total_delta_bytes), 0)
-             FROM storage_growth_rollup
-             WHERE {predicate}
-             GROUP BY day_bucket, source_root, repo_root
-             ORDER BY day_bucket ASC"
+            "WITH mounts(position, mount, children) AS (VALUES {mounts}),
+             daily AS (
+                SELECT bucket_millis / {DAY_MILLIS} AS day_bucket, source_root,
+                       repo_root, SUM(total_delta_bytes) AS delta
+                FROM storage_growth_rollup WHERE {predicate}
+                GROUP BY day_bucket, source_root, repo_root
+             )
+             SELECT position, day_bucket, source_root, repo_root, delta
+             FROM daily JOIN mounts ON mount IN ('', '/') OR source_root = mount
+                                     OR source_root LIKE children ESCAPE '\\'"
         )) else {
-            return Vec::new();
+            return totals;
         };
         let Ok(rows) = statement.query_map(params_from_iter(bindings.iter()), |row| {
-            let day_bucket: i64 = row.get(0)?;
-            let source_root: String = row.get(1)?;
-            let repo_root: String = row.get(2)?;
-            let total_delta: i64 = row.get(3)?;
             Ok((
-                day_bucket.max(0) as u64,
-                source_root,
-                repo_root,
-                total_delta,
+                row.get::<_, i64>(0)? as usize,
+                row.get::<_, i64>(1)?.max(0) as u64,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         }) else {
-            return Vec::new();
+            return totals;
         };
-        let mut totals = BTreeMap::<u64, i64>::new();
-        for (day_bucket, source_root, repo_root, total_delta) in rows.flatten() {
-            if storage_path_is_cloud(&source_root) || storage_path_is_cloud(&repo_root) {
-                *totals.entry(day_bucket).or_default() += total_delta;
+        for (position, day, source, repo, delta) in rows.flatten() {
+            let Some(volume) = totals.get_mut(position) else {
+                continue;
+            };
+            let all = volume.all.entry(day).or_default();
+            *all = all.saturating_add(delta);
+            if storage_path_is_cloud(&source) || repo.as_deref().is_some_and(storage_path_is_cloud)
+            {
+                let cloud = volume.cloud.entry(day).or_default();
+                *cloud = cloud.saturating_add(delta);
             }
         }
-        totals.into_iter().collect()
+        totals
     }
 
     fn load_growth_anomalies(
@@ -5365,8 +5326,8 @@ impl StorageSizeIndex {
         roots: &[PathBuf],
         window_start: u64,
         window_days: u64,
+        latest_scan_millis: u64,
     ) -> Vec<StorageGrowthAnomaly> {
-        let latest_scan_millis = self.latest_growth_scan_millis(connection, roots);
         if latest_scan_millis == 0 {
             return Vec::new();
         }
@@ -5377,46 +5338,60 @@ impl StorageSizeIndex {
             (STORAGE_GROWTH_ANOMALY_MIN_DELTA_BYTES.min(i64::MAX as u64) as i64).into(),
         ];
         push_roots_predicate(&mut predicate, &mut bindings, roots, "path");
+        bindings.push((window_start.min(i64::MAX as u64) as i64).into());
+        // Group history independently of the candidate list. Two changes at
+        // the same path must not multiply baseline samples or each other.
         let Ok(mut statement) = connection.prepare(&format!(
-            "SELECT bucket_millis, scan_millis, path, source_root, repo_root, kind,
-                    cleanup_tier, delta_bytes
-             FROM storage_growth_delta
-             WHERE {predicate}
-             ORDER BY delta_bytes DESC, path ASC
-             LIMIT {STORAGE_GROWTH_ANOMALY_CANDIDATE_LIMIT}"
+            "WITH candidates AS (
+                SELECT bucket_millis, scan_millis, path, source_root, repo_root, kind,
+                       cleanup_tier, delta_bytes
+                FROM storage_growth_delta WHERE {predicate}
+                ORDER BY delta_bytes DESC, path ASC
+                LIMIT {STORAGE_GROWTH_ANOMALY_CANDIDATE_LIMIT}
+             ), baseline AS (
+                SELECT path, COUNT(*) AS n, AVG(delta_bytes) AS mean,
+                       AVG(CAST(delta_bytes AS REAL) * delta_bytes) AS square,
+                       MAX(delta_bytes) AS peak
+                FROM storage_growth_delta
+                WHERE path IN (SELECT path FROM candidates)
+                  AND scan_millis < ?1 AND bucket_millis >= ? AND delta_bytes > 0
+                GROUP BY path
+             )
+             SELECT c.bucket_millis, c.scan_millis, c.path, c.source_root, c.repo_root, c.kind,
+                    c.cleanup_tier, c.delta_bytes, COALESCE(b.n, 0), COALESCE(b.mean, 0),
+                    COALESCE(b.square, 0), COALESCE(b.peak, 0)
+             FROM candidates c LEFT JOIN baseline b ON c.path = b.path
+             ORDER BY c.delta_bytes DESC, c.path ASC"
         )) else {
             return Vec::new();
         };
         let Ok(rows) = statement.query_map(params_from_iter(bindings.iter()), |row| {
-            let bucket_millis: i64 = row.get(0)?;
-            let scan_millis: i64 = row.get(1)?;
-            let delta_bytes: i64 = row.get(7)?;
-            Ok(GrowthAnomalyCandidate {
-                bucket_millis: bucket_millis.max(0) as u64,
-                scan_millis: scan_millis.max(0) as u64,
+            let candidate = GrowthAnomalyCandidate {
+                bucket_millis: row.get::<_, i64>(0)?.max(0) as u64,
+                scan_millis: row.get::<_, i64>(1)?.max(0) as u64,
                 path: row.get(2)?,
                 source_root: row.get(3)?,
                 repo_root: row.get(4)?,
                 kind: row.get(5)?,
                 cleanup_tier: row.get(6)?,
-                delta_bytes: delta_bytes.max(0) as u64,
-            })
+                delta_bytes: row.get::<_, i64>(7)?.max(0) as u64,
+            };
+            let mean: f64 = row.get(9)?;
+            let baseline = GrowthBaseline {
+                count: row.get::<_, i64>(8)?.max(0) as u64,
+                mean,
+                stddev: (row.get::<_, f64>(10)? - mean * mean).max(0.0).sqrt(),
+                peak: row.get::<_, i64>(11)?.max(0) as u64,
+            };
+            Ok(growth_anomaly_for_candidate(
+                candidate,
+                baseline,
+                window_days,
+            ))
         }) else {
             return Vec::new();
         };
-
-        let mut anomalies = rows
-            .flatten()
-            .filter_map(|candidate| {
-                let baseline = self.growth_baseline_for_path(
-                    connection,
-                    &candidate.path,
-                    window_start,
-                    latest_scan_millis,
-                );
-                growth_anomaly_for_candidate(candidate, baseline, window_days)
-            })
-            .collect::<Vec<_>>();
+        let mut anomalies = rows.flatten().flatten().collect::<Vec<_>>();
         anomalies.sort_by(|left, right| {
             anomaly_rank(&right.severity)
                 .cmp(&anomaly_rank(&left.severity))
@@ -5446,70 +5421,16 @@ impl StorageSizeIndex {
             .max(0) as u64
     }
 
-    fn growth_baseline_for_path(
-        &self,
-        connection: &Connection,
-        path: &str,
-        window_start: u64,
-        latest_scan_millis: u64,
-    ) -> GrowthBaseline {
-        connection
-            .query_row(
-                "SELECT COUNT(*),
-                        COALESCE(AVG(delta_bytes), 0),
-                        COALESCE(AVG(CAST(delta_bytes AS REAL) * CAST(delta_bytes AS REAL)), 0),
-                        COALESCE(MAX(delta_bytes), 0)
-                 FROM storage_growth_delta
-                 WHERE path = ?1
-                   AND scan_millis < ?2
-                   AND bucket_millis >= ?3
-                   AND delta_bytes > 0",
-                params![
-                    path,
-                    latest_scan_millis.min(i64::MAX as u64) as i64,
-                    window_start.min(i64::MAX as u64) as i64
-                ],
-                |row| {
-                    let count: i64 = row.get(0)?;
-                    let mean: f64 = row.get(1)?;
-                    let mean_square: f64 = row.get(2)?;
-                    let peak: i64 = row.get(3)?;
-                    let variance = (mean_square - mean * mean).max(0.0);
-                    Ok(GrowthBaseline {
-                        count: count.max(0) as u64,
-                        mean,
-                        stddev: variance.sqrt(),
-                        peak: peak.max(0) as u64,
-                    })
-                },
-            )
-            .unwrap_or_default()
-    }
-
     fn load_since_last_scan_diff(
         &self,
         connection: &Connection,
         roots: &[PathBuf],
+        latest_scan_millis: u64,
     ) -> StorageScanDiff {
         let disappeared_note = "Disappeared items are not cleanly derivable: unchanged \
                                 directories are served from the size cache and keep prior scan \
                                 generations, so a stale generation does not imply deletion."
             .to_owned();
-        let mut predicate = "1 = 1".to_owned();
-        let mut bindings: Vec<rusqlite::types::Value> = Vec::new();
-        push_roots_predicate(&mut predicate, &mut bindings, roots, "path");
-        let latest_scan_millis = connection
-            .query_row(
-                &format!(
-                    "SELECT COALESCE(MAX(scan_millis), 0)
-                     FROM storage_growth_delta
-                     WHERE {predicate}"
-                ),
-                params_from_iter(bindings.iter()),
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            .max(0) as u64;
         if latest_scan_millis == 0 {
             return StorageScanDiff {
                 disappeared_note,
@@ -6519,17 +6440,21 @@ fn record_generation_growth_deltas(
     limits: StorageIndexBudgetLimits,
 ) -> rusqlite::Result<()> {
     let mut statement = transaction.prepare(
-        "SELECT path, device, inode, file_id, source_root, repo_root, kind,
-                storage_role, safety, cleanup_tier, logical_bytes, physical_bytes,
-                modified_millis, changed_millis, accessed_millis, birth_millis,
-                is_directory, entries, truncated, last_scan_millis
-         FROM storage_scan_generation_stage_file
-         WHERE generation_id = ?1
-         ORDER BY path ASC",
+        "SELECT s.path, s.device, s.inode, s.file_id, s.source_root, s.repo_root, s.kind,
+                s.storage_role, s.safety, s.cleanup_tier, s.logical_bytes, s.physical_bytes,
+                s.modified_millis, s.changed_millis, s.accessed_millis, s.birth_millis,
+                s.is_directory, s.entries, s.truncated, s.last_scan_millis,
+                COALESCE(previous.physical_bytes, 0)
+         FROM storage_scan_generation_stage_file AS s
+         LEFT JOIN storage_file_index AS previous ON previous.path = s.path
+         WHERE s.generation_id = ?1
+         ORDER BY s.path ASC",
     )?;
-    // Staging stays read-only while growth is recorded. Decode one row at a
-    // time so publishing a large scan does not retain the whole index in memory.
-    let rows = statement.query_map(params![generation_id], indexed_file_row_from_sql)?;
+    // The active index is replaced only after growth succeeds. Its primary
+    // key supplies at most one previous size per streamed stage row.
+    let rows = statement.query_map(params![generation_id], |row| {
+        Ok((indexed_file_row_from_sql(row)?, row.get::<_, i64>(20)?))
+    })?;
 
     let mut insert_delta = transaction.prepare(
         "INSERT INTO storage_growth_delta (
@@ -6553,14 +6478,8 @@ fn record_generation_growth_deltas(
             max_abs_delta_bytes = MAX(max_abs_delta_bytes, excluded.max_abs_delta_bytes),
             updated_at_millis = MAX(updated_at_millis, excluded.updated_at_millis)",
     )?;
-    let mut previous_physical_statement =
-        transaction.prepare("SELECT physical_bytes FROM storage_file_index WHERE path = ?1")?;
     for row in rows {
-        let row = row?;
-        let previous_physical: i64 = previous_physical_statement
-            .query_row(params![&row.path], |value| value.get(0))
-            .optional()?
-            .unwrap_or_default();
+        let (row, previous_physical) = row?;
         let previous_physical = previous_physical.max(0) as u64;
         if previous_physical == row.physical_bytes {
             continue;
@@ -6586,7 +6505,6 @@ fn record_generation_growth_deltas(
         ])?;
         upsert_growth_rollups(&mut upsert_rollup, &row, bucket_millis, delta)?;
     }
-    drop(previous_physical_statement);
     drop(statement);
     drop(insert_delta);
     drop(upsert_rollup);
@@ -7337,20 +7255,10 @@ fn push_roots_predicate(
     predicate.push_str(&format!(" AND ({})", clauses.join(" OR ")));
 }
 
-fn push_volume_predicate(
-    predicate: &mut String,
-    bindings: &mut Vec<rusqlite::types::Value>,
-    volume_path: Option<&str>,
-    column: &str,
-) {
-    let Some(volume_path) = volume_path else {
-        return;
-    };
-    if volume_path.is_empty() || volume_path == "/" {
-        return;
-    }
-    let volume = PathBuf::from(volume_path);
-    push_roots_predicate(predicate, bindings, &[volume], column);
+#[derive(Default)]
+struct VolumeObservations {
+    all: BTreeMap<u64, i64>,
+    cloud: BTreeMap<u64, i64>,
 }
 
 /// Half-window trend classification: compare the second half of the observed
