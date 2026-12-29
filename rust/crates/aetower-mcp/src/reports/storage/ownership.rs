@@ -297,10 +297,8 @@ pub fn storage_ownership_refresh_json(
         configured_repository_roots,
         captured_at_millis,
     )?;
-    let cached_repository_roots = storage_index
-        .load_repository_inventory_cache(&repository_roots)
-        .into_keys()
-        .collect::<BTreeSet<_>>();
+    let cached_repository_roots =
+        storage_index.load_repository_inventory_roots(&repository_roots)?;
     let repository_boundary_roots =
         repository_ownership_boundary_roots(&repository_roots, &cached_repository_roots);
     let boundaries = canonical_storage_ownership_boundaries(&repository_boundary_roots);
@@ -321,7 +319,11 @@ pub(super) fn refresh_ownership_boundaries(
     captured_at_millis: u64,
     force: bool,
 ) -> Result<StorageOwnershipRefreshResponse, String> {
-    let active_generation = storage_index.load_active_ownership_generation();
+    let active_generation = if force {
+        None
+    } else {
+        storage_index.load_active_ownership_generation()
+    };
     let current_boundary_ids = boundaries
         .iter()
         .map(|boundary| boundary.boundary_id.as_str())

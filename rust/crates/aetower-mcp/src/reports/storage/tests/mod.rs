@@ -1444,13 +1444,16 @@ fn storage_ownership_reads_dirty_paths_once_for_nested_boundaries()
     }
     let refresh = |force| {
         state_store::DIRTY_ROLLUP_READS.set(0);
-        ownership::refresh_ownership_boundaries(
+        state_store::PRIOR_ROLLUP_READS.set(0);
+        let response = ownership::refresh_ownership_boundaries(
             &index,
             &boundaries,
             &BTreeSet::new(),
             storage_now_millis(),
             force,
-        )
+        );
+        assert_eq!(state_store::PRIOR_ROLLUP_READS.get(), usize::from(!force));
+        response
     };
     let initial = refresh(false)?;
     assert_eq!(initial.measured_boundary_count, 4);
@@ -1518,7 +1521,9 @@ fn repository_workspace_dirty_reads_are_batched_and_literal()
     }
     let refresh = |count: usize, force| -> Result<serde_json::Value, String> {
         state_store::DIRTY_ROLLUP_READS.set(0);
+        state_store::PRIOR_ROLLUP_READS.set(0);
         let json = repository_workspace_refresh_json(roots[..count].to_vec(), force)?;
+        assert_eq!(state_store::PRIOR_ROLLUP_READS.get(), usize::from(!force));
         serde_json::from_str(&json).map_err(|error| error.to_string())
     };
     for count in [1, roots.len()] {
@@ -1549,6 +1554,57 @@ fn repository_workspace_dirty_reads_are_batched_and_literal()
     assert_eq!(state_store::DIRTY_ROLLUP_READS.get(), 1);
     assert_eq!(warm["measured_root_count"], 1);
     assert_eq!(warm["reused_root_count"], 23);
+    Ok(())
+}
+
+#[test]
+fn repository_inventory_roots_projection_preserves_scope_and_reports_read_errors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let guard = storage_index_test_guard();
+    let index = StorageSizeIndex::open();
+    let sql = Connection::open(guard.directory.join(STORAGE_INDEX_FILE_NAME))?;
+    let workspace = guard.directory.join("Work_%");
+    let child = workspace.join("tools");
+    fs::create_dir_all(&child)?;
+    let paths = [
+        workspace.clone(),
+        child.clone(),
+        guard.directory.join("Work_%-other/tools"),
+        guard.directory.join("work_%/tools"),
+        guard.directory.join("WorkAX/tools"),
+    ];
+    for path in &paths {
+        sql.execute(
+            "INSERT INTO storage_repository_inventory_cache (
+                repo_root, discovered_root, git_config_fingerprint, git_index_fingerprint,
+                first_seen_millis, last_seen_millis, last_scan_millis
+             ) VALUES (?1, '', '', '', 1, 1, 1)",
+            params![path.display().to_string()],
+        )?;
+    }
+    let mut roots = (0..MAX_ROOTS)
+        .map(|i| guard.directory.join(format!("unused-{i}")))
+        .collect::<Vec<_>>();
+    roots.extend([workspace.clone(), child.clone()]);
+    assert_eq!(
+        index.load_repository_inventory_roots(&roots)?,
+        BTreeSet::from([workspace.display().to_string(), child.display().to_string()])
+    );
+    assert_eq!(
+        index.load_repository_inventory_roots(&[])?.len(),
+        paths.len()
+    );
+    let response: serde_json::Value = serde_json::from_str(&repository_workspace_refresh_json(
+        vec![workspace.display().to_string()],
+        true,
+    )?)?;
+    assert_eq!(response["rollups"][0]["repository_count"], 2);
+    sql.execute("DROP TABLE storage_repository_inventory_cache", [])?;
+    assert!(
+        index
+            .load_repository_inventory_roots(&roots)
+            .is_err_and(|error| error.contains("repository inventory roots"))
+    );
     Ok(())
 }
 

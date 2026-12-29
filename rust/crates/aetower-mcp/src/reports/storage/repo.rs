@@ -92,13 +92,16 @@ pub fn repository_workspace_refresh_json(
     let captured_at_millis = storage_now_millis();
     let requested_roots = normalize_repository_workspace_roots(roots);
     let storage_index = StorageSizeIndex::open();
-    let repository_cache = storage_index.load_repository_inventory_cache(&requested_roots);
-    let repository_roots = repository_cache.keys().cloned().collect::<BTreeSet<_>>();
-    let cached_rollups = storage_index
-        .load_repository_workspace_rollups(&requested_roots)
-        .into_iter()
-        .map(|rollup| (rollup.root_path.clone(), rollup))
-        .collect::<BTreeMap<_, _>>();
+    let repository_roots = storage_index.load_repository_inventory_roots(&requested_roots)?;
+    let cached_rollups = if force {
+        BTreeMap::new()
+    } else {
+        storage_index
+            .load_repository_workspace_rollups(&requested_roots)
+            .into_iter()
+            .map(|rollup| (rollup.root_path.clone(), rollup))
+            .collect()
+    };
 
     let dirty_by_root = if force || cached_rollups.is_empty() {
         BTreeMap::new()

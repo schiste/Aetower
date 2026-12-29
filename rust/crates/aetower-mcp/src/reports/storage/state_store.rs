@@ -43,6 +43,7 @@ fn storage_index_directory() -> Option<PathBuf> {
 #[cfg(test)]
 thread_local! {
     pub(super) static DIRTY_ROLLUP_READS: Cell<usize> = const { Cell::new(0) };
+    pub(super) static PRIOR_ROLLUP_READS: Cell<usize> = const { Cell::new(0) };
     static STORAGE_INDEX_TEST_DIRECTORY_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
@@ -4210,6 +4211,28 @@ impl StorageSizeIndex {
         Ok(())
     }
 
+    pub(super) fn load_repository_inventory_roots(
+        &self,
+        roots: &[PathBuf],
+    ) -> Result<BTreeSet<String>, String> {
+        let Some(connection) = self.connection.as_ref() else {
+            return Ok(BTreeSet::new());
+        };
+        let read_error = |error| format!("Failed to read repository inventory roots: {error}");
+        let (predicate, roots_json) =
+            exact_roots_predicate(roots, "repo_root").map_err(read_error)?;
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT repo_root FROM storage_repository_inventory_cache WHERE {predicate}"
+            ))
+            .map_err(read_error)?;
+        statement
+            .query_map([roots_json], |row| row.get::<_, String>(0))
+            .map_err(read_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(read_error)
+    }
+
     pub(super) fn load_repository_inventory_cache(
         &self,
         roots: &[PathBuf],
@@ -4304,6 +4327,8 @@ impl StorageSizeIndex {
         &self,
         roots: &[PathBuf],
     ) -> Vec<StorageRepositoryWorkspaceRollup> {
+        #[cfg(test)]
+        PRIOR_ROLLUP_READS.set(PRIOR_ROLLUP_READS.get() + 1);
         let Some(connection) = self.connection.as_ref() else {
             return Vec::new();
         };
@@ -4458,6 +4483,8 @@ impl StorageSizeIndex {
     }
 
     pub(super) fn load_active_ownership_generation(&self) -> Option<StorageOwnershipGeneration> {
+        #[cfg(test)]
+        PRIOR_ROLLUP_READS.set(PRIOR_ROLLUP_READS.get() + 1);
         let connection = self.connection.as_ref()?;
         let (generation_id, classifier_version, measured_at_millis, activated_at_millis, status) =
             connection
