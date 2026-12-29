@@ -173,7 +173,7 @@ printf '  cloudflare site: %s\n' "$SITE_OUTPUT"
 
 if [ "$DEPLOY_CLOUDFLARE" -eq 1 ]; then
     printf '\n=== publish release payload (aetower-releases) ===\n'
-    printf 'Publishing updates %s and makes this build discoverable by Sparkle clients.\n' "${AETOWER_APPCAST_URL:-the configured appcast URL}"
+    printf 'Publishing updates the configured appcast and makes this build discoverable by Sparkle clients.\n'
     sh "$ROOT/scripts/deploy-release-payload.sh"
     if [ "$VERIFY_PUBLIC" -eq 1 ]; then
         printf '\n=== verify published release ===\n'
