@@ -5,6 +5,9 @@ use serde_json::Value;
 
 use crate::*;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) fn build_export_query_response(
     data_source: &dyn AetowerMcpDataSource,
     mut snapshot: SystemSnapshot,
@@ -38,9 +41,14 @@ pub(crate) fn build_export_query_response(
         );
     }
 
+    // Keep only the inputs later sections need. Explicit history failures
+    // are fatal, while an AI-only page failure still produces a warning.
+    let load_summary =
+        || data_source.history_range_summary(options.start_millis, options.end_millis);
+    let mut health_summary = None;
+    let mut ai_page = None;
     if options.include_history {
-        let summary =
-            data_source.history_range_summary(options.start_millis, options.end_millis)?;
+        let summary = load_summary()?;
         let page = data_source.load_history_page(
             options.start_millis,
             options.end_millis,
@@ -57,6 +65,8 @@ pub(crate) fn build_export_query_response(
                 options.privacy_tier,
             ),
         );
+        health_summary = options.include_session_health.then_some(summary);
+        ai_page = options.include_ai_runtime_report.then_some(page);
     }
 
     if options.include_diagnostics {
@@ -77,8 +87,10 @@ pub(crate) fn build_export_query_response(
     if options.include_session_health {
         let diagnostics = data_source.diagnostics_overview()?;
         let runtime = data_source.latest_runtime_lag_metrics()?;
-        let history =
-            data_source.history_range_summary(options.start_millis, options.end_millis)?;
+        let history = match health_summary {
+            Some(summary) => summary,
+            None => load_summary()?,
+        };
         let history_events =
             data_source.query_diagnostics(history_diagnostics_query(options.start_millis, 64))?;
         let runtime_events = data_source.query_diagnostics(runtime_diagnostics_query(
@@ -103,12 +115,15 @@ pub(crate) fn build_export_query_response(
     }
 
     if options.include_ai_runtime_report {
-        let (history_page, history_warning) = load_ai_runtime_history(
-            data_source,
-            options.start_millis,
-            options.end_millis,
-            options.history_limit,
-        );
+        let (history_page, history_warning) = match ai_page {
+            Some(page) => (page, None),
+            None => load_ai_runtime_history(
+                data_source,
+                options.start_millis,
+                options.end_millis,
+                options.history_limit,
+            ),
+        };
         let report = build_ai_runtime_report(&snapshot, &history_page);
         payload.insert(
             "aiRuntimeReport".to_owned(),
