@@ -16,7 +16,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 - [x] #11 Configuration hygiene and secret isolation — green · PRs #81–91, native CI pending
 - [x] #5 Type safety and boundary validation — green · scoped checks passed, storage race tracked separately
 - [x] #12 Redundant defensive checks and silent defaults — green · scoped checks passed
-- [ ] #14 Architectural layer boundaries — red
+- [x] #14 Architectural layer boundaries — red · design reviewed, scoped checks passed
 
 ## Wave 3 · Domain correctness and concurrency
 
@@ -347,3 +347,10 @@ No direct SQL or third-party calls in MCP dispatch or FFI handlers. Keep the fra
 Frontier review approved the seven-branch report split and four Swift file dependency splits before implementation. Keep the two demand modifier overloads public and use a main-actor class-bound weak sink for storage. The existing app composition and presenter callbacks stay at their current boundary. Also identified a longer AppState → RepositorySummaryModel → SnapshotSlices → AppState dependency addressed by the same modifier split.
 
 `test_rust_layers.py` rejected seven envelope calls, seven extractions and the extractor in 0.207 s, and passed in 0.204 s. Five focused MCP tests and nine boundary tests passed. A single structured conversion feeds the shared byte ceiling and text formatter. Review checked the hidden-tool message, invalid argument code, normal report shape and explicit tool failures. No changes to approval order, actor or thread ownership. Apple-target strict Rust Clippy passed for MCP. The previous #12 candidate also passed workspace-wide Apple-target Clippy with external C link declarations.
+
+### #14 layer gates, native UI and verification · B–D
+
+- `check-crate-layers.py` validated the live graph in 0.040 s and rejected a synthetic reputation → MCP edge in 0.050 s. Includes inherited aliases and platform build dependencies. All 291 isolated MCP tests passed. `check-swift-targets.py` agreed with SwiftPM's dump, rejected a synthetic UI → bindings edge in 0.057 s and passed in 0.109 s. Both now run before the CI build. The Swift screen covers the manifest's literal target syntax only.
+- `test_swift_cycles.py` rejected the four dependency groups in 0.083, 0.119, 0.093 and 0.199 s. All scanned files passed after the splits. The gate approximates edges by visible type name. It cannot infer every extension or closure dependency. Six moved declaration blocks matched baseline bytes. Three Chau7 tests and five portable storage tests passed, including weak sink release, main-actor callbacks and decode failure. Bridge and persistence stand-ins were used in the latter.
+- `test_settings_credentials.py` rejected four view sites in 0.098 s and passed in 0.122 s. Six portable credential tests passed with an in-memory store. No real Keychain reads. `test_storage_actions.py` rejected process creation in 0.143 s and a suppressed error in 0.131 s. The gate passed in 0.099 s. Six Swift 6 XCTest cases passed for argument construction, comparison fallback and Quick Look. AppKit now presents launch errors. Native tool launches remain untested.
+- Combined script suite ran 201 tests with two Darwin skips. Quality, reachability and clone checks passed. Rust fingerprints fell from 264 to 263. Swift remained at 55. Review preserved public view methods, actor isolation, demand timing, process arguments and wire responses. The raw byte Worker needs no feature-module refactor.
