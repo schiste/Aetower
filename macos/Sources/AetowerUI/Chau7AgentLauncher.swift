@@ -84,7 +84,7 @@ enum Chau7AgentLauncher {
         name: String,
         arguments: [String: Any],
         timeoutSeconds: TimeInterval
-    ) throws -> [String: Any] {
+    ) throws -> Chau7ToolResult {
         try client.call(
             method: "tools/call",
             params: [
@@ -95,31 +95,23 @@ enum Chau7AgentLauncher {
         )
     }
 
-    private static func parseLaunchResult(_ result: [String: Any]) throws -> Chau7AgentLaunchResult {
-        if let isError = result["isError"] as? Bool, isError {
-            throw Chau7AgentLaunchError.toolError(extractToolText(result) ?? "Chau7 returned an error.")
-        }
-
-        let payload = extractStructuredContent(result) ?? parseToolTextPayload(result) ?? [:]
-        if let error = payload["error"] as? String {
-            throw Chau7AgentLaunchError.toolError(error)
-        }
-
-        let agents = payload["agents"] as? [[String: Any]] ?? []
-        let launchedAgents = agents.filter { ($0["status"] as? String) == "launched" }
-        let launchedCount = payload["launched"] as? Int ?? launchedAgents.count
-        let tabIDs = launchedAgents.compactMap { $0["tab_id"] as? String }
-        let promptStatus = launchedAgents.compactMap { $0["prompt"] as? String }.first
+    private static func parseLaunchResult(_ result: Chau7ToolResult) throws -> Chau7AgentLaunchResult {
+        let payload = try result.payload(errorMessage: "Chau7 returned an error.")
+        let agents = payload?.agents ?? []
+        let launchedAgents = agents.filter { $0.status == "launched" }
+        let launchedCount = payload?.launched ?? launchedAgents.count
+        let tabIDs = launchedAgents.compactMap(\.tabID)
+        let promptStatus = launchedAgents.compactMap(\.prompt).first
 
         let summary: String
         if !tabIDs.isEmpty {
             summary = "Launched \(launchedCount) Chau7 tab\(launchedCount == 1 ? "" : "s"): \(tabIDs.joined(separator: ", "))"
         } else if launchedCount > 0 {
             summary = "Launched \(launchedCount) Chau7 tab\(launchedCount == 1 ? "" : "s")."
-        } else if let firstError = agents.compactMap({ $0["error"] as? String }).first {
+        } else if let firstError = agents.compactMap(\.error).first {
             throw Chau7AgentLaunchError.toolError(firstError)
         } else {
-            summary = extractToolText(result) ?? "Chau7 accepted the launch request."
+            summary = result.toolText ?? "Chau7 accepted the launch request."
         }
 
         return Chau7AgentLaunchResult(
@@ -156,14 +148,7 @@ enum Chau7AgentLauncher {
                 arguments: ["tab_id": tabID],
                 timeoutSeconds: 8
             )
-            let payload = extractStructuredContent(submitResult) ?? parseToolTextPayload(submitResult) ?? [:]
-            if let isError = submitResult["isError"] as? Bool, isError {
-                throw Chau7AgentLaunchError.toolError(extractToolText(submitResult) ?? "submit failed for \(tabID)")
-            }
-            if let error = payload["error"] as? String {
-                throw Chau7AgentLaunchError.toolError(error)
-            }
-            let enterCount = payload["enter_count"] as? Int
+            let enterCount = try submitResult.payload(errorMessage: "submit failed for \(tabID)")?.enterCount
             return enterCount.map { "\(tabID): enter#\($0)" } ?? "\(tabID): submitted"
         }
 
@@ -194,28 +179,6 @@ enum Chau7AgentLauncher {
             "error",
             "unsupported",
         ].contains(normalized)
-    }
-
-    private static func extractStructuredContent(_ result: [String: Any]) -> [String: Any]? {
-        result["structuredContent"] as? [String: Any]
-    }
-
-    private static func parseToolTextPayload(_ result: [String: Any]) -> [String: Any]? {
-        guard let text = extractToolText(result),
-              let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        return object
-    }
-
-    private static func extractToolText(_ result: [String: Any]) -> String? {
-        guard let content = result["content"] as? [[String: Any]] else {
-            return result["text"] as? String
-        }
-        return content.compactMap { item in
-            item["text"] as? String
-        }.joined(separator: "\n")
     }
 }
 
@@ -267,7 +230,7 @@ private final class Chau7JSONRPCClient {
         Darwin.close(fd)
     }
 
-    func call(method: String, params: [String: Any], timeoutSeconds: TimeInterval) throws -> [String: Any] {
+    func call(method: String, params: [String: Any], timeoutSeconds: TimeInterval) throws -> Chau7ToolResult {
         let id = nextID
         nextID += 1
         try send([
@@ -307,11 +270,11 @@ private final class Chau7JSONRPCClient {
         }
     }
 
-    private func readResponse(id: Int, timeoutSeconds: TimeInterval) throws -> [String: Any] {
+    private func readResponse(id: Int, timeoutSeconds: TimeInterval) throws -> Chau7ToolResult {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
-            if let object = try nextBufferedObject(matching: id) {
-                return try Self.extractResult(from: object)
+            if let result = try nextBufferedResult(matching: id) {
+                return result
             }
 
             var pollDescriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -339,36 +302,15 @@ private final class Chau7JSONRPCClient {
         throw Chau7AgentLaunchError.timeout("no response for request \(id) after \(Int(timeoutSeconds))s")
     }
 
-    private func nextBufferedObject(matching id: Int) throws -> [String: Any]? {
+    private func nextBufferedResult(matching id: Int) throws -> Chau7ToolResult? {
         while let newline = buffer.firstIndex(of: 0x0A) {
             let line = buffer[..<newline]
             buffer.removeSubrange(...newline)
             guard !line.isEmpty else { continue }
-            guard let object = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else {
-                throw Chau7AgentLaunchError.json("expected JSON-RPC object")
-            }
-            if Self.objectID(object) == id {
-                return object
+            if let result = try Chau7ToolResult.decodeReply(Data(line), matching: id) {
+                return result
             }
         }
-        return nil
-    }
-
-    private static func extractResult(from object: [String: Any]) throws -> [String: Any] {
-        if let error = object["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? "\(error)"
-            throw Chau7AgentLaunchError.rpc(message)
-        }
-        guard let result = object["result"] as? [String: Any] else {
-            throw Chau7AgentLaunchError.rpc("missing result object")
-        }
-        return result
-    }
-
-    private static func objectID(_ object: [String: Any]) -> Int? {
-        if let id = object["id"] as? Int { return id }
-        if let id = object["id"] as? Double { return Int(id) }
-        if let id = object["id"] as? String { return Int(id) }
         return nil
     }
 
