@@ -2,14 +2,10 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${AETOWER_RELEASE_ENV_FILE:-$ROOT/.env.release.local}"
+# shellcheck source=scripts/release-environment.sh
+. "$ROOT/scripts/release-environment.sh"
 
-if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
-fi
+load_release_environment "$@"
 
 VERSION="${AETOWER_VERSION:-}"
 BUILD_NUMBER="${AETOWER_BUILD_NUMBER:-}"

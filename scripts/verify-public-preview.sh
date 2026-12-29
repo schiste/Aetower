@@ -2,7 +2,8 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${AETOWER_RELEASE_ENV_FILE:-$ROOT/.env.release.local}"
+# shellcheck source=scripts/release-environment.sh
+. "$ROOT/scripts/release-environment.sh"
 APP_DIR="$ROOT/dist/Aetower.app"
 APP_BIN="$APP_DIR/Contents/MacOS/Aetower"
 
@@ -101,12 +102,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
-fi
+load_release_environment "$@"
 
 if [ "$RUN_PREFLIGHT" -eq 1 ]; then
     sh "$ROOT/scripts/release-candidate.sh" --preflight-only
