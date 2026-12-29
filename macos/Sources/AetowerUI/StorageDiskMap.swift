@@ -10,7 +10,7 @@ struct StorageDiskMap<Table: View>: View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
             HStack(alignment: .center, spacing: AetowerDesign.Spacing.md) {
                 Label("Full disk map and advanced explorer", systemImage: "square.grid.3x3.topleft.filled")
-                    .font(.headline)
+                    .font(AetowerDesign.Typography.sectionTitle)
                 Spacer()
                 Picker("", selection: $navigation.mode) {
                     ForEach(StorageVisualExplorerMode.allCases) { mode in
@@ -23,8 +23,8 @@ struct StorageDiskMap<Table: View>: View {
             }
 
             Text("The table opens first for responsiveness. Switch to Full disk or Treemap when you want the heavier visual map.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(AetowerDesign.Typography.caption)
+                .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
 
             switch navigation.mode {
@@ -89,7 +89,7 @@ struct StorageDiskMap<Table: View>: View {
                         .frame(width: proxy.size.width, height: proxy.size.height)
                     }
                     .frame(minHeight: 360, idealHeight: 460)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .clipShape(AetowerDesign.Storage.mapClip)
 
                     HStack(spacing: AetowerDesign.Spacing.sm) {
                         Label("Area is proportional to displayed bytes", systemImage: "ruler")
@@ -116,8 +116,8 @@ struct StorageDiskMap<Table: View>: View {
                     )
                 } else {
                     Label("Treemap is idle until requested.", systemImage: "pause.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.caption)
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                     Spacer()
                     Button {
                         navigation.isExpanded = true
@@ -167,8 +167,8 @@ struct StorageDiskMap<Table: View>: View {
 
             ForEach(breadcrumbs) { node in
                 Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(AetowerDesign.Typography.metadata)
+                    .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
                 Button(node.label) {
                     navigation.selectedID = node.id
                 }
@@ -205,26 +205,17 @@ struct StorageDiskMap<Table: View>: View {
             }
         } label: {
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [color.opacity(0.22), color.opacity(0.06)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                AetowerDesign.Storage.tile.fill(AetowerDesign.Storage.tileGradient(color, expanded: true))
                 storageFullDiskCubeCanvas(
                     cubeCount: cubeBin?.cubeCount ?? 0,
                     color: color,
                     isTiny: isTiny
                 )
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(color.opacity(0.28), lineWidth: AetowerDesign.Stroke.hairline)
+                AetowerDesign.Storage.tileBorder(color, expanded: true)
 
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                     HStack(alignment: .top, spacing: AetowerDesign.Spacing.xs) {
-                        Image(systemName: storageTreemapIcon(node))
-                            .foregroundStyle(color)
+                        AetowerStorageSymbol(name: storageTreemapIcon(node), tone: color)
                         if !isTiny {
                             Text(node.label)
                                 .font(AetowerDesign.Typography.caption.weight(.semibold))
@@ -235,7 +226,7 @@ struct StorageDiskMap<Table: View>: View {
                     if !isTiny {
                         Spacer(minLength: AetowerDesign.Spacing.xs)
                         Text(storageFileSize(node.sizeBytes))
-                            .font(.system(size: isCompact ? 14 : 18, weight: .semibold, design: .rounded))
+                            .font(AetowerDesign.Typography.metricValue(size: isCompact ? 14 : 18, weight: .semibold))
                             .lineLimit(1)
                         Text("\(Int((share * 100).rounded()))% of displayed total")
                             .font(AetowerDesign.Typography.caption)
@@ -306,40 +297,29 @@ struct StorageDiskMap<Table: View>: View {
         } label: {
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                 HStack(alignment: .top, spacing: AetowerDesign.Spacing.xs) {
-                    Image(systemName: storageTreemapIcon(node))
-                        .foregroundStyle(color)
+                    AetowerStorageSymbol(name: storageTreemapIcon(node), tone: color)
                     Text(node.label)
-                        .font(.caption.weight(.semibold))
+                        .font(AetowerDesign.Typography.caption.weight(.semibold))
                         .lineLimit(2)
                     Spacer(minLength: AetowerDesign.Spacing.xs)
                 }
                 Spacer(minLength: AetowerDesign.Spacing.sm)
                 Text(storageFileSize(node.sizeBytes))
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .font(AetowerDesign.Typography.metricValue(size: 18, weight: .semibold))
                 Text("\(node.itemCount) item\(node.itemCount == 1 ? "" : "s") · \(node.fileType)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(AetowerDesign.Typography.metadata)
+                    .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                     .lineLimit(1)
                 if node.hasMore {
                     Text("Grouped overflow")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.metadata.weight(.medium))
+                        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 }
             }
             .padding(AetowerDesign.Spacing.md)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .topLeading)
-            .background(
-                LinearGradient(
-                    colors: [color.opacity(0.24), color.opacity(0.08)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(color.opacity(0.22), lineWidth: 1)
-            )
+            .background(AetowerDesign.Storage.tileGradient(color, expanded: false), in: AetowerDesign.Storage.tile)
+            .overlay(AetowerDesign.Storage.tileBorder(color, expanded: false))
         }
         .buttonStyle(.plain)
         .help(node.path)

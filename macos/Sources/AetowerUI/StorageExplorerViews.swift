@@ -92,14 +92,7 @@ struct StorageExplorerTable<Row: View>: View {
                 storageLocalExplorerTable()
             }
         }
-        .overlay(alignment: .center) {
-            if state.storageItemsPageIsLoading {
-                ProgressView("Loading page…")
-                    .controlSize(.small)
-                    .padding(AetowerDesign.Spacing.md)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-        }
+        .overlay(AetowerDesign.Storage.loadingPage(state.storageItemsPageIsLoading))
         .task(id: reportKey) {
             guard !Task.isCancelled, let reportKey, reportKey == currentReportKey else { return }
             state.loadStorageItemsPage(
@@ -115,8 +108,8 @@ struct StorageExplorerTable<Row: View>: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(AetowerDesign.Status.warning)
             Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(AetowerDesign.Typography.caption)
+                .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Retry") {
@@ -132,7 +125,7 @@ struct StorageExplorerTable<Row: View>: View {
             .disabled(state.storageItemsPageIsLoading)
         }
         .padding(AetowerDesign.Spacing.sm)
-        .background(AetowerDesign.Status.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(AetowerDesign.Status.warning.opacity(0.1), in: AetowerDesign.Storage.compactRow)
     }
 
     private func storageServerExplorerTable(_ page: StorageHygieneItemsPageModel) -> some View {
@@ -152,8 +145,8 @@ struct StorageExplorerTable<Row: View>: View {
                     AetowerBadge("\(visibleItems.count) match on this page", tone: AetowerDesign.Tone.memory)
                 }
                 Text("Sorted server-side from the storage index; click a column to re-sort. Search filters current page.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(AetowerDesign.Typography.metadata)
+                    .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 Spacer()
                 Button("Previous") {
                     state.loadStorageItemsPage(
@@ -215,8 +208,8 @@ struct StorageExplorerTable<Row: View>: View {
             Text("Actions")
                 .frame(width: 52, alignment: .trailing)
         }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
+        .font(AetowerDesign.Typography.metadataStrong)
+        .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
         .padding(.horizontal, AetowerDesign.Spacing.sm)
     }
 
@@ -242,11 +235,11 @@ struct StorageExplorerTable<Row: View>: View {
                 sortDescending: descending
             )
         } label: {
-            HStack(spacing: 2) {
+            HStack(spacing: AetowerDesign.Spacing.xxs) {
                 Text(label)
                 if isActive {
                     Image(systemName: state.storageItemsPageSortDescending ? "arrow.down" : "arrow.up")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(AetowerDesign.Storage.sortIndicator)
                 }
             }
         }
@@ -263,8 +256,8 @@ struct StorageExplorerTable<Row: View>: View {
                 AetowerBadge("\(total) visible", tone: AetowerDesign.Tone.disk)
                 AetowerBadge("Page \(page + 1)/\(pageCount)", tone: AetowerDesign.Tone.memory)
                 Text("Sort/filter uses the same controls as Raw artifacts; MCP item pages now expose sort + offset for agent clients.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(AetowerDesign.Typography.metadata)
+                    .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 Spacer()
                 Button("Previous") {
                     browse.pageIndex = max(0, page - 1)
@@ -328,8 +321,8 @@ struct StorageRawArtifacts<Row: View, Header: View>: View {
                         Spacer()
 
                         Text("\(visibleItems.count) visible of \(candidates.count)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(AetowerDesign.Typography.caption)
+                            .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                     }
 
                     if visibleItems.isEmpty {

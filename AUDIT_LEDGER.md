@@ -1190,3 +1190,13 @@ Paths relative to `rust/crates` at `23dbf19`. These lines are the initial guard 
 
 - The in-app check caught both Fleet descriptions and the missing API key detail in 0.014 s. It passed together with seven related guards in 0.013 s. The setup and settings copy explain that clients require neither authentication nor the Aetower app. VirusTotal copy now mentions the key sent with a hash. All 632 script cases ran with two Darwin skips. Swift parsing, usage, reachability, target ownership and source duplication gates passed.
 - The change is disclosure only. Fleet remains opt-in and its current transport still requires a trusted network. A peer authentication or encrypted transport rollout would need a separately approved protocol and compatibility design.
+
+### Combined review · A · Storage presentation duplication
+
+- The full diff against `23120fc` passes blocking quality checks but reports 86 design warnings. In `StorageDiskMap.swift:13–341` 24 warnings cover label styles, duplicate map tile shapes and borders. In `StorageExplorerViews.swift:95–332` 15 cover the loading overlay, label styles, sort icon and warning row. In `StorageView.swift:6847–7044` 47 concern row styling, including four nearly identical status badges at 6947–6978. Medium, high confidence. Reuse typed typography and spacing, share the map fill and stroke primitives and group status badge styling.
+- Preserve hierarchical label styles, original point sizes and spacing, per-tile gradient and stroke opacity, canvas order, hit areas, the four independent badge predicates, callbacks and view ownership. No changes to paging, selected IDs, classification, cleanup or network access. Use the existing quality guard patterns as the scoped regression check, including the row blocks when their batch starts.
+
+### Combined review · B–D · Disk map and Explorer
+
+- Running existing quality rules against both extracted children reproduced the 24 and 15 warnings in 0.005 s. Synthetic literals failed as expected. Shared symbols, typography, clip and row shapes and tile fill and border definitions now cover both children. The canvas remains between the gradient and its border. The same page loading state drives the centered progress view.
+- Ten focused checks passed along with Swift parsing, usage, reachability and 634 script cases with two Darwin skips. The scoped quality check reported no issues. Native rendering still requires macOS.
