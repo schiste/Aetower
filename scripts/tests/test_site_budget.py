@@ -1,26 +1,53 @@
-"""Protect the static landing page and lazy-loaded screenshots."""
-import gzip
-from html.parser import HTMLParser
+"""Protect homepage, rendered docs and responsive deployment images."""
 from pathlib import Path
+import random
+import runpy
+import tempfile
 import unittest
 
 
-class EntryParser(HTMLParser):
-    def handle_starttag(self, tag, attrs):
-        values = dict(attrs)
-        if tag == "script" and ("src" in values or values.get("type") != "application/ld+json"):
-            raise AssertionError("Executable scripts need an explicit entry budget")
-        if tag == "img" and values.get("src", "").startswith("/assets/aetower-"):
-            if not values["src"].endswith("app-icon-preview.png") and values.get("loading") != "lazy":
-                raise AssertionError(f"Load screenshot lazily: {values['src']}")
+ROOT = Path(__file__).resolve().parents[2]
+IMAGES = runpy.run_path(str(ROOT / "scripts/prepare-site-images.py"))
+PAGES = runpy.run_path(str(ROOT / "scripts/build-site-pages.py"))
 
 
 class SiteBudgetTests(unittest.TestCase):
     def test_entry_budget(self):
-        site = Path(__file__).resolve().parents[2] / "site"
-        entry = (site / "index.html").read_bytes()
-        self.assertLessEqual(len(gzip.compress(entry, compresslevel=9)), 12 * 1024)
-        EntryParser().feed(entry.decode())
+        site = ROOT / "site"
+        home = (site / "index.html").read_text()
+        for route, page in [("/", home), *PAGES["iter_pages"]()]:
+            with self.subTest(route=route):
+                deployed = IMAGES["web_markup"](page)
+                shots = IMAGES["check_page"](route, deployed)
+                self.assertEqual(deployed.count(IMAGES["ICON"]), 2)
+                for src, height in shots.items():
+                    IMAGES["check_png"](site / src[1:], (1600, height), 450 * 1024)
         for image in (site / "assets").glob("*.png"):
             with self.subTest(asset=image.name):
                 self.assertLessEqual(image.stat().st_size, 450 * 1024)
+
+    def test_reject_script_and_unoptimized_images(self):
+        for snippet, message in [
+            ('<script src="/big.js"></script>', "Executable scripts"),
+            ('<img src="/assets/aetower-app-icon-preview.png">', "small wordmark"),
+            ('<img src="/assets/aetower-x.png">', "Load screenshot lazily"),
+            ('<img src="/assets/aetower-x.png" loading="lazy" decoding="async">', "responsive"),
+        ]:
+            with self.subTest(fragment=snippet), self.assertRaisesRegex(ValueError, message):
+                IMAGES["check_page"]("/docs/", snippet)
+
+    def test_compressed_limits(self):
+        body = random.Random(1).randbytes(64 * 1024).hex()
+        IMAGES["check_page"]("/docs/", body[:32000])
+        for route, page in [("/", body[:32000]), ("/docs/", body)]:
+            with self.assertRaisesRegex(ValueError, "exceeds gzip budget"):
+                IMAGES["check_page"](route, page)
+
+    def test_missing_oversized_and_wrong_dimension_pngs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "icon.png"
+            for content in [None, bytes(65537), b"invalid"]:
+                if content is not None:
+                    path.write_bytes(content)
+                with self.assertRaises(ValueError):
+                    IMAGES["check_png"](path, (96, 96), 64 * 1024)

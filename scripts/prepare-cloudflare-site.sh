@@ -63,6 +63,7 @@ else
     cp "$FALLBACK_ICON" "$SITE_OUTPUT/assets/aetower-app-icon-preview.png"
 fi
 
+"${PYTHON_BIN:-python3}" "$ROOT/scripts/prepare-site-images.py" "$SITE_OUTPUT"
 "${PYTHON_BIN:-python3}" "$ROOT/scripts/check-site-config.py" "$SITE_OUTPUT"
 
 printf 'prepared Cloudflare Pages website: %s\n' "$SITE_OUTPUT"
