@@ -4,20 +4,23 @@
 //!
 //! The default scan is deliberately lightweight: it reads known persistence
 //! locations and file metadata, but avoids fork-per-entry code-signing work.
-//! A separate deep scan enriches the same inventory with signing data and is
-//! cached by path + mtime + size so unchanged startup surfaces do not pay that
-//! cost repeatedly.
+//! Deep scans share successful identity-checked signature reads. Rebuild the
+//! report on every discovery so age-dependent risk and source fields stay live.
 
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use super::file_cache::FileCache;
 use crate::ProcessSignatureInfo;
+
+#[cfg(test)]
+mod signature_tests;
 use crate::reports::process::{plist_value, read_process_signature};
 
 /// Defensive upper bound on items so a pathological filesystem can't make the
@@ -114,15 +117,6 @@ pub(crate) struct PersistenceScanReport {
     degraded: Vec<DegradedSource>,
 }
 
-#[derive(Debug, Clone)]
-struct PersistenceScanCache {
-    mode: String,
-    cache_key: String,
-    json: String,
-}
-
-static SCAN_CACHE: OnceLock<Mutex<Option<PersistenceScanCache>>> = OnceLock::new();
-
 pub fn persistence_scan_json() -> Result<String, String> {
     persistence_scan_json_for_mode(PersistenceScanMode::Fast)
 }
@@ -133,42 +127,9 @@ pub fn persistence_deep_scan_json() -> Result<String, String> {
 
 fn persistence_scan_json_for_mode(mode: PersistenceScanMode) -> Result<String, String> {
     let start = Instant::now();
-    let mut report = discover_persistence_scan(mode);
-
-    if let Some(cached) = cached_scan(mode, &report.cache_key) {
-        return Ok(cached);
-    }
-
-    if mode == PersistenceScanMode::Deep {
-        enrich_signatures(&mut report);
-    }
-
-    report.summary = summarize_items(&report.items);
+    let mut report = build_persistence_scan_with_mode(mode);
     report.scan_duration_millis = start.elapsed().as_millis() as u64;
-    let json = serde_json::to_string(&report).map_err(|error| error.to_string())?;
-    store_cached_scan(mode, &report.cache_key, &json);
-    Ok(json)
-}
-
-fn cached_scan(mode: PersistenceScanMode, cache_key: &str) -> Option<String> {
-    let cache = SCAN_CACHE.get_or_init(|| Mutex::new(None));
-    let guard = cache.lock().ok()?;
-    let cached = guard.as_ref()?;
-    if cached.mode == mode.as_str() && cached.cache_key == cache_key {
-        return Some(cached.json.clone());
-    }
-    None
-}
-
-fn store_cached_scan(mode: PersistenceScanMode, cache_key: &str, json: &str) {
-    let cache = SCAN_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some(PersistenceScanCache {
-            mode: mode.as_str().to_owned(),
-            cache_key: cache_key.to_owned(),
-            json: json.to_owned(),
-        });
-    }
+    serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -176,7 +137,6 @@ pub(crate) fn build_persistence_scan() -> PersistenceScanReport {
     build_persistence_scan_with_mode(PersistenceScanMode::Fast)
 }
 
-#[cfg(test)]
 pub(crate) fn build_persistence_scan_with_mode(mode: PersistenceScanMode) -> PersistenceScanReport {
     let mut report = discover_persistence_scan(mode);
     if mode == PersistenceScanMode::Deep {
@@ -439,23 +399,41 @@ fn parse_cron_lines(contents: &str, now_millis: u64) -> Vec<PersistenceItem> {
 }
 
 fn enrich_signatures(report: &mut PersistenceScanReport) {
-    let mut signing_cache: HashMap<String, ProcessSignatureInfo> = HashMap::new();
-    for item in &mut report.items {
-        let Some(program) = item.program.as_deref() else {
+    static SIGNATURES: OnceLock<FileCache<ProcessSignatureInfo>> = OnceLock::new();
+    sign_items(
+        &mut report.items,
+        SIGNATURES.get_or_init(FileCache::default),
+        read_process_signature,
+    );
+}
+
+fn sign_items(
+    items: &mut [PersistenceItem],
+    cache: &FileCache<ProcessSignatureInfo>,
+    probe: impl Fn(&str) -> ProcessSignatureInfo,
+) {
+    // At most one probe per program in this inventory, even on a failed
+    // codesign invocation. Only successful classifications survive the scan.
+    let mut seen: HashMap<String, Option<Arc<ProcessSignatureInfo>>> = HashMap::new();
+    for item in items {
+        let Some(program) = item.program.as_deref().filter(|_| item.kind != "cron") else {
             classify_item(item, true);
             continue;
         };
-        if item.kind == "cron" || !Path::new(program).exists() {
+        let signature = seen.entry(program.to_owned()).or_insert_with(|| {
+            cache.read(
+                Path::new(program),
+                || Some(probe(program)),
+                |signature, _| signature.classification != "unknown",
+            )
+        });
+        let Some(signature) = signature.as_deref() else {
             classify_item(item, true);
             continue;
-        }
-        let signature = signing_cache
-            .entry(program.to_owned())
-            .or_insert_with(|| read_process_signature(program))
-            .clone();
+        };
         item.is_apple =
             item.is_apple || matches!(signature.classification.as_str(), "apple" | "mac_app_store");
-        item.signature = Some(signature);
+        item.signature = Some(signature.clone());
         classify_item(item, true);
     }
 }
