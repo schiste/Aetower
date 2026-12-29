@@ -23,6 +23,9 @@ use aetower_mcp::{
 };
 use aetower_model as model;
 
+mod engine_access;
+use engine_access::EngineAccess;
+
 uniffi::setup_scaffolding!();
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -1069,7 +1072,7 @@ pub struct HistoryMaintenanceReport {
 
 #[derive(uniffi::Object)]
 pub struct MonitorEngine {
-    inner: Arc<std::sync::Mutex<Engine>>,
+    inner: Arc<EngineAccess>,
     mcp_server: std::sync::Mutex<Option<(LocalMcpServerHandle, std::fs::Metadata)>>,
     ui_snapshot_cache: std::sync::Mutex<UiSnapshotCache>,
 }
@@ -1081,7 +1084,7 @@ impl MonitorEngine {
         let mut engine = Engine::new();
         engine.start();
         Arc::new(Self {
-            inner: Arc::new(std::sync::Mutex::new(engine)),
+            inner: Arc::new(EngineAccess::new(engine)),
             mcp_server: std::sync::Mutex::new(None),
             ui_snapshot_cache: std::sync::Mutex::new(UiSnapshotCache::default()),
         })
@@ -1089,16 +1092,16 @@ impl MonitorEngine {
 
     pub fn latest_snapshot(&self) -> SystemSnapshot {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .latest_snapshot()
+            .read()
+            .map(|engine| engine.latest_snapshot())
+            .unwrap_or_default()
             .into()
     }
 
     pub fn latest_snapshot_if_newer(&self, last_sequence: u64) -> Option<SystemSnapshot> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
+            .read()
+            .ok()?
             .latest_snapshot_if_newer(last_sequence)
             .map(Into::into)
     }
@@ -1109,7 +1112,7 @@ impl MonitorEngine {
         trend_points: u32,
         selected_entity_id: Option<String>,
     ) -> UiSnapshot {
-        let Ok(engine) = self.inner.lock() else {
+        let Ok(engine) = self.inner.read() else {
             return ui_snapshot_from(
                 &model::SystemSnapshot::default(),
                 process_limit,
@@ -1138,7 +1141,7 @@ impl MonitorEngine {
         trend_points: u32,
         selected_entity_id: Option<String>,
     ) -> Option<UiSnapshot> {
-        let Ok(engine) = self.inner.lock() else {
+        let Ok(engine) = self.inner.read() else {
             return None;
         };
         let snapshot = engine.latest_snapshot_arc_if_newer(last_sequence)?;
@@ -1163,7 +1166,7 @@ impl MonitorEngine {
         selected_entity_id: Option<String>,
     ) -> UiSnapshotDelta {
         let key = ui_snapshot_cache_key(process_limit, trend_points, selected_entity_id.as_deref());
-        let Ok(engine) = self.inner.lock() else {
+        let Ok(engine) = self.inner.read() else {
             return ui_snapshot_delta_no_update(
                 &model::SystemSnapshot::default(),
                 last_sequence,
@@ -1196,16 +1199,16 @@ impl MonitorEngine {
 
     pub fn latest_sequence(&self) -> u64 {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .latest_sequence()
+            .read()
+            .map(|engine| engine.latest_sequence())
+            .unwrap_or_default()
     }
 
     pub fn latest_runtime_lag_metrics(&self) -> RuntimeLagMetrics {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .latest_runtime_lag_metrics()
+            .read()
+            .map(|engine| engine.latest_runtime_lag_metrics())
+            .unwrap_or_default()
             .into()
     }
 
@@ -1215,51 +1218,39 @@ impl MonitorEngine {
         state: CapabilityState,
         detail_override: Option<String>,
     ) {
-        self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .set_capability_state(kind.into(), state.into(), detail_override);
+        self.inner.update(|engine| {
+            engine.set_capability_state(kind.into(), state.into(), detail_override)
+        });
     }
 
     pub fn update_frontmost_app_state(&self, state: FrontmostAppState) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .update_frontmost_app_state(state.into());
+            .update(|engine| engine.update_frontmost_app_state(state.into()));
     }
 
     pub fn clear_frontmost_app_state(&self) {
-        self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .clear_frontmost_app_state();
+        self.inner.update(Engine::clear_frontmost_app_state);
     }
 
     pub fn configure_chromium_endpoint(&self, endpoint: Option<String>) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .configure_chromium_endpoint(endpoint);
+            .update(|engine| engine.configure_chromium_endpoint(endpoint));
     }
 
     pub fn update_browser_tab_context(&self, tabs: Vec<BrowserTabContextSnapshot>) {
-        if let Ok(engine) = self.inner.lock() {
-            engine.update_browser_tab_context(tabs.into_iter().map(Into::into).collect());
-        }
+        self.inner.update(|engine| {
+            engine.update_browser_tab_context(tabs.into_iter().map(Into::into).collect())
+        });
     }
 
     pub fn configure_docker_socket_path(&self, socket_path: String) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .configure_docker_socket_path(socket_path);
+            .update(|engine| engine.configure_docker_socket_path(socket_path));
     }
 
     pub fn configure_privileged_helper(&self, helper_path: Option<String>, enabled: bool) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .configure_privileged_helper(helper_path, enabled);
+            .update(|engine| engine.configure_privileged_helper(helper_path, enabled));
     }
 
     /// Pin a fan to a manual minimum RPM via the privileged helper.
@@ -1268,41 +1259,26 @@ impl MonitorEngine {
     /// on failure (privileged helper not configured, helper exit non-zero,
     /// SMC write failed). The UI surfaces the message directly to the user.
     pub fn set_fan_min_rpm(&self, fan_id: u8, rpm: f32) -> String {
-        let Ok(engine) = self.inner.lock() else {
-            return "engine lock poisoned".to_owned();
-        };
-        match engine.set_fan_min_rpm(fan_id, rpm) {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        }
+        self.inner
+            .command(|engine| engine.set_fan_min_rpm(fan_id, rpm))
     }
 
     /// Restore a fan to automatic (OS-controlled) mode.
     pub fn reset_fan_auto(&self, fan_id: u8) -> String {
-        let Ok(engine) = self.inner.lock() else {
-            return "engine lock poisoned".to_owned();
-        };
-        match engine.reset_fan_auto(fan_id) {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        }
+        self.inner.command(|engine| engine.reset_fan_auto(fan_id))
     }
 
     pub fn configure_chau7_endpoint(&self, socket_path: Option<String>) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .configure_chau7_endpoint(socket_path);
+            .update(|engine| engine.configure_chau7_endpoint(socket_path));
     }
 
     /// Push binary-reputation consent + the VirusTotal API key into the engine.
     /// Pass an empty key to clear it. The key is session-only (never persisted
     /// by the engine).
     pub fn set_binary_reputation_config(&self, enabled: bool, api_key: String) {
-        let Ok(engine) = self.inner.lock() else {
-            return;
-        };
-        engine.set_binary_reputation_config(enabled, api_key);
+        self.inner
+            .update(|engine| engine.set_binary_reputation_config(enabled, api_key));
     }
 
     pub fn configure_telemetry(
@@ -1312,29 +1288,17 @@ impl MonitorEngine {
         export_interval_secs: u32,
     ) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .configure_telemetry(endpoint, enabled, export_interval_secs);
+            .update(|engine| engine.configure_telemetry(endpoint, enabled, export_interval_secs));
     }
 
     pub fn verify_telemetry_export(&self) -> String {
-        match self
-            .inner
-            .lock()
-            .expect("engine lock poisoned")
-            .verify_telemetry_export()
-        {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        }
+        self.inner.command(Engine::verify_telemetry_export)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn configure_runtime_collection(&self, settings: RuntimeCollectionSettingsInput) {
-        self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .configure_runtime_collection(RuntimeCollectionSettings {
+        self.inner.update(|engine| {
+            engine.configure_runtime_collection(RuntimeCollectionSettings {
                 full_collection: settings.full_collection,
                 adaptive_cadence: settings.adaptive_cadence,
                 active_tick_millis: settings.active_tick_millis,
@@ -1343,25 +1307,19 @@ impl MonitorEngine {
                 gpu_sample_interval_millis: settings.gpu_sample_interval_millis,
                 gpu_sample_low_power_interval_millis: settings.gpu_sample_low_power_interval_millis,
             });
+        });
     }
 
     pub fn stop_agent_session(&self, session_id: String, force: bool) -> String {
-        match self
-            .inner
-            .lock()
-            .expect("engine lock poisoned")
-            .stop_agent_session(session_id, force)
-        {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        }
+        self.inner
+            .command(|engine| engine.stop_agent_session(session_id, force))
     }
 
     pub fn load_history_range(&self, start_millis: u64, end_millis: u64) -> Vec<SystemSnapshot> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .load_history_range(start_millis, end_millis)
+            .read()
+            .map(|engine| engine.load_history_range(start_millis, end_millis))
+            .unwrap_or_default()
             .into_iter()
             .map(Into::into)
             .collect()
@@ -1375,9 +1333,11 @@ impl MonitorEngine {
         limit: u32,
     ) -> Vec<SystemSnapshot> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .load_history_page(start_millis, end_millis, before_millis_exclusive, limit)
+            .read()
+            .map(|engine| {
+                engine.load_history_page(start_millis, end_millis, before_millis_exclusive, limit)
+            })
+            .unwrap_or_default()
             .into_iter()
             .map(Into::into)
             .collect()
@@ -1389,8 +1349,8 @@ impl MonitorEngine {
         end_millis: u64,
     ) -> Option<HistoryRangeSummary> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
+            .read()
+            .ok()?
             .history_range_summary(start_millis, end_millis)
             .map(Into::into)
     }
@@ -1400,16 +1360,11 @@ impl MonitorEngine {
         start_millis: u64,
         end_millis: u64,
     ) -> HistoryRangeSummaryResult {
-        let engine = match self.inner.lock() {
-            Ok(engine) => engine,
-            Err(_) => {
-                return HistoryRangeSummaryResult {
-                    summary: None,
-                    error_message: Some("engine lock poisoned".to_owned()),
-                };
-            }
-        };
-        match engine.try_history_range_summary(start_millis, end_millis) {
+        match self
+            .inner
+            .read()
+            .and_then(|engine| engine.try_history_range_summary(start_millis, end_millis))
+        {
             Ok(summary) => HistoryRangeSummaryResult {
                 summary: Some(summary.into()),
                 error_message: None,
@@ -1428,17 +1383,9 @@ impl MonitorEngine {
         before_millis_exclusive: Option<u64>,
         limit: u32,
     ) -> HistoryPageLoadResult {
-        let engine = match self.inner.lock() {
-            Ok(engine) => engine,
-            Err(_) => {
-                return HistoryPageLoadResult {
-                    snapshots: Vec::new(),
-                    error_message: Some("engine lock poisoned".to_owned()),
-                };
-            }
-        };
-        match engine.try_load_history_page(start_millis, end_millis, before_millis_exclusive, limit)
-        {
+        match self.inner.read().and_then(|engine| {
+            engine.try_load_history_page(start_millis, end_millis, before_millis_exclusive, limit)
+        }) {
             Ok(snapshots) => HistoryPageLoadResult {
                 snapshots: snapshots.into_iter().map(Into::into).collect(),
                 error_message: None,
@@ -1452,17 +1399,16 @@ impl MonitorEngine {
 
     pub fn maintain_history_store(&self, aggressive: bool) -> Option<HistoryMaintenanceReport> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .maintain_history_store(aggressive)
+            .with_effect(|engine| engine.maintain_history_store(aggressive))
+            .ok()?
             .map(Into::into)
     }
 
     pub fn latest_diagnostics(&self, limit: u32) -> Vec<DiagnosticsEvent> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .latest_diagnostics(limit as usize)
+            .read()
+            .map(|engine| engine.latest_diagnostics(limit as usize))
+            .unwrap_or_default()
             .into_iter()
             .map(Into::into)
             .collect()
@@ -1470,9 +1416,9 @@ impl MonitorEngine {
 
     pub fn query_diagnostics(&self, query: DiagnosticsQuery) -> Vec<DiagnosticsEvent> {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .query_diagnostics(query.into())
+            .read()
+            .map(|engine| engine.query_diagnostics(query.into()))
+            .unwrap_or_default()
             .into_iter()
             .map(Into::into)
             .collect()
@@ -1480,70 +1426,49 @@ impl MonitorEngine {
 
     pub fn diagnostics_overview(&self) -> DiagnosticsOverview {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .diagnostics_overview()
+            .read()
+            .map(|engine| engine.diagnostics_overview())
+            .unwrap_or_default()
             .into()
     }
 
     pub fn clear_diagnostics(&self) -> String {
-        match self
-            .inner
-            .lock()
-            .expect("engine lock poisoned")
-            .clear_diagnostics()
-        {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        }
+        self.inner.command(Engine::clear_diagnostics)
     }
 
     pub fn clear_history(&self) -> String {
-        match self
-            .inner
-            .lock()
-            .expect("engine lock poisoned")
-            .clear_history()
-        {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        }
+        self.inner.command(Engine::clear_history)
     }
 
     pub fn export_diagnostics_json(&self, limit: u32) -> String {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .export_diagnostics_json(limit as usize)
+            .read()
+            .map(|engine| engine.export_diagnostics_json(limit as usize))
+            .unwrap_or_else(engine_error_json)
     }
 
     pub fn export_diagnostics_query_json(&self, query: DiagnosticsQuery) -> String {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .export_diagnostics_query_json(query.into())
+            .read()
+            .map(|engine| engine.export_diagnostics_query_json(query.into()))
+            .unwrap_or_else(engine_error_json)
     }
 
     pub fn record_diagnostics_event(&self, event: DiagnosticsEvent) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .record_diagnostics_event(event.into());
+            .update(|engine| engine.record_diagnostics_event(event.into()));
     }
 
     pub fn update_ui_lag_metrics(&self, metrics: UiLagMetrics) {
         self.inner
-            .lock()
-            .expect("engine lock poisoned")
-            .update_ui_lag_metrics(metrics.into());
+            .update(|engine| engine.update_ui_lag_metrics(metrics.into()));
     }
 
     pub fn export_snapshot_json(&self) -> String {
-        let snapshot = self
-            .inner
-            .lock()
-            .expect("engine lock poisoned")
-            .latest_snapshot_arc();
+        let snapshot = match self.inner.read() {
+            Ok(engine) => engine.latest_snapshot_arc(),
+            Err(error) => return engine_error_json(error),
+        };
         serde_json::to_string_pretty(snapshot.as_ref())
             .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
     }
@@ -1598,7 +1523,7 @@ impl MonitorEngine {
             Ok(server) => {
                 *slot = Some(server);
                 drop(slot);
-                if let Ok(engine) = self.inner.lock() {
+                self.inner.update(|engine| {
                     engine.record_diagnostics_event(
                         diagnostics::DiagnosticsEvent::builder(
                             diagnostics::DiagnosticsLevel::Info,
@@ -1610,13 +1535,13 @@ impl MonitorEngine {
                         .field("operator_actions_enabled", operator_actions_enabled)
                         .build(),
                     );
-                }
+                });
                 String::new()
             }
             Err(error) => {
                 drop(slot);
                 // The caller needs the socket error, but it can include a private path.
-                if let Ok(engine) = self.inner.lock() {
+                self.inner.update(|engine| {
                     engine.record_diagnostics_event(
                         diagnostics::DiagnosticsEvent::builder(
                             diagnostics::DiagnosticsLevel::Error,
@@ -1628,7 +1553,7 @@ impl MonitorEngine {
                         .field("error", "<redacted>")
                         .build(),
                     );
-                }
+                });
                 error
             }
         }
@@ -2080,50 +2005,32 @@ impl MonitorEngine {
 impl Drop for MonitorEngine {
     fn drop(&mut self) {
         self.stop_local_mcp_server();
-        if let Ok(mut engine) = self.inner.lock() {
-            engine.stop();
-        }
+        self.inner.stop();
     }
 }
 
 struct MonitorEngineDataSource {
-    engine: Arc<std::sync::Mutex<Engine>>,
+    engine: Arc<EngineAccess>,
 }
 
 impl AetowerMcpDataSource for MonitorEngineDataSource {
     fn latest_snapshot(&self) -> Result<model::SystemSnapshot, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
-        Ok(engine.latest_snapshot())
+        Ok(self.engine.read()?.latest_snapshot())
     }
 
     fn latest_snapshot_if_newer(
         &self,
         last_sequence: u64,
     ) -> Result<Option<model::SystemSnapshot>, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
-        Ok(engine.latest_snapshot_if_newer(last_sequence))
+        Ok(self.engine.read()?.latest_snapshot_if_newer(last_sequence))
     }
 
     fn latest_sequence(&self) -> Result<u64, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
-        Ok(engine.latest_sequence())
+        Ok(self.engine.read()?.latest_sequence())
     }
 
     fn latest_runtime_lag_metrics(&self) -> Result<model::RuntimeLagMetrics, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
-        Ok(engine.latest_runtime_lag_metrics())
+        Ok(self.engine.read()?.latest_runtime_lag_metrics())
     }
 
     fn history_range_summary(
@@ -2131,10 +2038,7 @@ impl AetowerMcpDataSource for MonitorEngineDataSource {
         start_millis: u64,
         end_millis: u64,
     ) -> Result<HistorySummaryResponse, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
+        let engine = self.engine.read()?;
         engine
             .try_history_range_summary(start_millis, end_millis)
             .map(|summary| HistorySummaryResponse {
@@ -2158,36 +2062,24 @@ impl AetowerMcpDataSource for MonitorEngineDataSource {
         before_millis_exclusive: Option<u64>,
         limit: u32,
     ) -> Result<Vec<model::SystemSnapshot>, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
+        let engine = self.engine.read()?;
         engine.try_load_history_page(start_millis, end_millis, before_millis_exclusive, limit)
     }
 
     fn diagnostics_overview(&self) -> Result<diagnostics::DiagnosticsOverview, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
-        Ok(engine.diagnostics_overview())
+        Ok(self.engine.read()?.diagnostics_overview())
     }
 
     fn query_diagnostics(
         &self,
         query: diagnostics::DiagnosticsQuery,
     ) -> Result<Vec<diagnostics::DiagnosticsEvent>, String> {
-        let engine = self
-            .engine
-            .lock()
-            .map_err(|_| "engine lock poisoned".to_owned())?;
-        Ok(engine.query_diagnostics(query))
+        Ok(self.engine.read()?.query_diagnostics(query))
     }
 
     fn record_diagnostics_event(&self, event: diagnostics::DiagnosticsEvent) {
-        if let Ok(engine) = self.engine.lock() {
-            engine.record_diagnostics_event(event);
-        }
+        self.engine
+            .update(|engine| engine.record_diagnostics_event(event));
     }
 
     fn record_mcp_runtime_observation(
@@ -2196,14 +2088,18 @@ impl AetowerMcpDataSource for MonitorEngineDataSource {
         active_client_count: u64,
         total_requests: u64,
     ) {
-        if let Ok(engine) = self.engine.lock() {
+        self.engine.update(|engine| {
             engine.record_mcp_runtime_observation(
                 total_connections,
                 active_client_count,
                 total_requests,
             );
-        }
+        });
     }
+}
+
+fn engine_error_json(error: String) -> String {
+    serde_json::json!({ "error": error }).to_string()
 }
 
 fn json_query_result(result: Result<String, String>) -> JsonQueryResult {
