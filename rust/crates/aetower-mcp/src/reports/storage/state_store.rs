@@ -1,5 +1,7 @@
 use super::*;
 
+#[cfg(test)]
+mod dirty_query_tests;
 mod dirty_revision;
 #[cfg(test)]
 mod schema_tests;
@@ -387,6 +389,26 @@ const STORAGE_DIRTY_QUEUE_BACKPRESSURE_ROOT_CAP: usize = 128;
 const STORAGE_DIRTY_QUEUE_NOISY_EVENT_COUNT: u64 = 8;
 const STORAGE_DIRTY_QUEUE_NOISY_WINDOW_MILLIS: u64 = 30_000;
 const STORAGE_DIRTY_QUEUE_DEBOUNCE_MILLIS: u64 = 2_000;
+
+// Bound the queue before root filtering and before looking up exact sizes.
+// Each joined table has a primary key on path, so no queue row can multiply.
+const DIRTY_PATH_CANDIDATES_SQL: &str =
+    "SELECT dirty.path, dirty.source, dirty.flags, dirty.first_seen_millis,
+            dirty.last_seen_millis, dirty.event_count, dirty.deferred_at_millis,
+            MAX(COALESCE(rollup.physical_bytes, 0),
+                COALESCE(indexed.physical_bytes, 0),
+                COALESCE(size.allocated_bytes, 0))
+     FROM (
+        SELECT path, source, flags, first_seen_millis, last_seen_millis, event_count,
+               deferred_at_millis
+        FROM storage_dirty_path
+        WHERE status = 'dirty'
+        ORDER BY first_seen_millis ASC, last_seen_millis DESC, path ASC
+        LIMIT ?1
+     ) AS dirty
+     LEFT JOIN storage_directory_rollup AS rollup ON rollup.path = dirty.path
+     LEFT JOIN storage_path AS indexed ON indexed.path = dirty.path
+     LEFT JOIN storage_size_index AS size ON size.path = dirty.path";
 
 #[derive(Clone, Debug)]
 struct StorageDirtyPathPolicyRecord {
@@ -2244,40 +2266,42 @@ impl StorageSizeIndex {
             return Vec::new();
         };
         let limit = limit.clamp(1, 4096);
-        let Ok(mut statement) = connection.prepare(
-            "SELECT path, source, flags, first_seen_millis, last_seen_millis, event_count,
-                    deferred_at_millis
-             FROM storage_dirty_path
-             WHERE status = 'dirty'
-             ORDER BY first_seen_millis ASC, last_seen_millis DESC, path ASC
-             LIMIT ?1",
-        ) else {
+        let candidate_limit = limit
+            .saturating_mul(16)
+            .min(STORAGE_DIRTY_QUEUE_CANDIDATE_CAP);
+        let Ok(mut statement) = connection.prepare_cached(DIRTY_PATH_CANDIDATES_SQL) else {
             return Vec::new();
         };
-        let Ok(rows) = statement.query_map(
-            params![
-                limit
-                    .saturating_mul(16)
-                    .clamp(1, STORAGE_DIRTY_QUEUE_CANDIDATE_CAP) as i64
-            ],
-            dirty_path_record_from_sql,
-        ) else {
+        let Ok(rows) = statement.query_map([candidate_limit as i64], |row| {
+            let record = dirty_path_record_from_sql(row)?;
+            let previous_bytes = row.get::<_, i64>(7).unwrap_or_default().max(0) as u64;
+            Ok((record, previous_bytes))
+        }) else {
             return Vec::new();
         };
-        let mut candidates = Vec::new();
-        for record in rows.flatten() {
-            if !roots.is_empty()
-                && !roots
-                    .iter()
-                    .any(|root| path_is_under_root(&record.path, root))
-            {
-                continue;
-            }
-            candidates.push(self.score_dirty_path_record(record, roots, now_millis));
-            if candidates.len() >= STORAGE_DIRTY_QUEUE_CANDIDATE_CAP {
-                break;
-            }
+        let mut visible = rows
+            .flatten()
+            .filter(|(record, _)| {
+                roots.is_empty()
+                    || roots
+                        .iter()
+                        .any(|root| path_is_under_root(&record.path, root))
+            })
+            .peekable();
+        // Keep the candidate cursor open for the domain query so both reads
+        // use one SQLite snapshot. Empty queues need no domain scan.
+        if visible.peek().is_none() {
+            return Vec::new();
         }
+        let domains = dirty_queue_domains(connection).unwrap_or_else(|error| {
+            self.record_queue_error("read_dirty_queue_domains", &error);
+            BTreeMap::new()
+        });
+        let mut candidates: Vec<_> = visible
+            .map(|(record, previous_bytes)| {
+                Self::score_dirty_path_record(record, previous_bytes, &domains, now_millis)
+            })
+            .collect();
         candidates.sort_by(|left, right| {
             left.deferred_at_millis
                 .is_some()
@@ -2633,35 +2657,23 @@ impl StorageSizeIndex {
     }
 
     fn score_dirty_path_record(
-        &self,
         record: StorageDirtyPathRecord,
-        roots: &[PathBuf],
+        previous_bytes: u64,
+        domains: &BTreeMap<String, String>,
         now_millis: u64,
     ) -> StorageDirtyPathPolicyRecord {
-        let Some(connection) = self.connection.as_ref() else {
-            return StorageDirtyPathPolicyRecord {
-                debounced: dirty_path_record_is_debounced(&record, now_millis),
-                deferred_at_millis: record.deferred_at_millis,
-                priority_score: 0.0,
-                record,
-            };
-        };
-        let domain_kind = dirty_queue_domain_kind(connection, &record.path);
-        let previous_bytes = dirty_queue_previous_physical_bytes(connection, &record.path);
-        let visible_root_score = if roots.is_empty()
-            || roots
-                .iter()
-                .any(|root| path_is_under_root(&record.path, root))
-        {
-            200.0
-        } else {
-            0.0
-        };
+        // Match exact paths, then slash-delimited prefixes longest first.
+        // Do not normalize repeated separators or use partial component matches.
+        let path = record.path.as_str();
+        let domain_kind = std::iter::once(path)
+            .chain(path.rmatch_indices('/').map(|(index, _)| &path[..index]))
+            .find_map(|prefix| domains.get(prefix));
+        let visible_root_score = 200.0; // Non-visible candidates were filtered before scoring.
         let age_millis = now_millis.saturating_sub(record.first_seen_millis);
         let age_score = (age_millis as f64 / 60_000.0).min(240.0);
         let event_pressure_score = record.event_count.min(64) as f64 * 2.0;
         let size_score = dirty_queue_size_score(previous_bytes);
-        let domain_score = dirty_queue_domain_score(&record.path, domain_kind.as_deref());
+        let domain_score = dirty_queue_domain_score(path, domain_kind.map(String::as_str));
         StorageDirtyPathPolicyRecord {
             debounced: dirty_path_record_is_debounced(&record, now_millis),
             deferred_at_millis: record.deferred_at_millis,
@@ -7703,39 +7715,16 @@ fn dirty_path_record_is_debounced(record: &StorageDirtyPathRecord, now_millis: u
         && now_millis.saturating_sub(record.last_seen_millis) < STORAGE_DIRTY_QUEUE_DEBOUNCE_MILLIS
 }
 
-fn dirty_queue_domain_kind(connection: &Connection, path: &str) -> Option<String> {
-    connection
-        .query_row(
-            "SELECT domain_kind
-             FROM storage_domain
-             WHERE ?1 = path_prefix
-                OR substr(?1, 1, length(path_prefix) + 1) = path_prefix || '/'
-             ORDER BY length(path_prefix) DESC
-             LIMIT 1",
-            params![path],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-}
-
-fn dirty_queue_previous_physical_bytes(connection: &Connection, path: &str) -> u64 {
-    connection
-        .query_row(
-            "SELECT MAX(physical_bytes)
-             FROM (
-                SELECT physical_bytes FROM storage_directory_rollup WHERE path = ?1
-                UNION ALL
-                SELECT physical_bytes FROM storage_path WHERE path = ?1
-                UNION ALL
-                SELECT allocated_bytes AS physical_bytes FROM storage_size_index WHERE path = ?1
-             )",
-            params![path],
-            |row| row.get::<_, Option<i64>>(0),
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-        .max(0) as u64
+fn dirty_queue_domains(connection: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut statement = connection
+        .prepare_cached("SELECT path_prefix, domain_kind FROM storage_domain ORDER BY rowid")?;
+    let mut rows = statement.query([])?;
+    let mut domains = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        // Equal prefixes previously tied on length and used the first table row.
+        domains.entry(row.get(0)?).or_insert(row.get(1)?);
+    }
+    Ok(domains)
 }
 
 fn dirty_queue_size_score(bytes: u64) -> f64 {
