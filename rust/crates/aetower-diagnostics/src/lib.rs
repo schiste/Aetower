@@ -67,6 +67,55 @@ pub struct DiagnosticsEvent {
 }
 
 impl DiagnosticsEvent {
+    // Older persisted rows predate producer-side filtering. Apply the same
+    // policy before admitting them to either the ring or a persisted query.
+    fn redact_credentials(&mut self) {
+        for field in &mut self.fields {
+            let key = field.key.to_ascii_lowercase().replace('-', "_");
+            let private = match key.as_str() {
+                "authorization"
+                | "proxy_authorization"
+                | "cookie"
+                | "set_cookie"
+                | "password"
+                | "secret"
+                | "token"
+                | "api_key"
+                | "action_value" => true,
+                // Bare loopback labels from local probes carry no path or credentials.
+                "endpoint" => !matches!(field.value.as_str(), "localhost" | "127.0.0.1" | "::1"),
+                "error" | "path" if self.event_type.starts_with("mcp-server-") => true,
+                "error" if self.subsystem == DiagnosticsSubsystem::Telemetry => {
+                    field.value.contains("://")
+                        || field
+                            .value
+                            .strip_prefix("telemetry request: ")
+                            .is_some_and(|reason| {
+                                !matches!(
+                                    reason,
+                                    "timeout"
+                                        | "connection failed"
+                                        | "host not found"
+                                        | "I/O failure"
+                                        | "invalid endpoint"
+                                        | "TLS failure"
+                                        | "transport failure"
+                                )
+                            })
+                }
+                _ => {
+                    key.ends_with("_token")
+                        || key.ends_with("_password")
+                        || key.ends_with("_secret")
+                }
+            };
+            if private {
+                field.value = "<redacted>".to_owned();
+                self.sensitive = true;
+            }
+        }
+    }
+
     pub fn builder(
         level: DiagnosticsLevel,
         subsystem: DiagnosticsSubsystem,
@@ -259,6 +308,7 @@ impl DiagnosticsStore {
     }
 
     pub fn emit(&self, mut event: DiagnosticsEvent) {
+        event.redact_credentials();
         let mut guard = self.inner.lock();
         if event.timestamp_millis == 0 {
             event.timestamp_millis = now_millis();
@@ -480,10 +530,11 @@ impl PersistedDiagnostics {
 
         for line in reader.lines() {
             let Ok(line) = line else { continue };
-            let Ok(event) = serde_json::from_str::<DiagnosticsEvent>(&line) else {
+            let Ok(mut event) = serde_json::from_str::<DiagnosticsEvent>(&line) else {
                 needs_rewrite = true;
                 continue;
             };
+            event.redact_credentials();
             if !should_persist_event(&event) {
                 needs_rewrite = true;
                 continue;
@@ -601,9 +652,10 @@ impl PersistedDiagnostics {
         };
         let mut retained = VecDeque::with_capacity(limit.max(1));
         for line in BufReader::new(file).lines().map_while(Result::ok) {
-            let Ok(event) = serde_json::from_str::<DiagnosticsEvent>(&line) else {
+            let Ok(mut event) = serde_json::from_str::<DiagnosticsEvent>(&line) else {
                 continue;
             };
+            event.redact_credentials();
             if retained.len() >= limit.max(1) {
                 retained.pop_front();
             }
@@ -973,6 +1025,55 @@ mod tests {
         drop(last);
         let data = std::fs::read_to_string(&path).unwrap();
         assert!(data.lines().last().unwrap().contains("event-31"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn credentials_are_removed_before_persistence_and_on_legacy_reads() {
+        let path = std::env::temp_dir().join(format!("diag-privacy-{}.ndjson", std::process::id()));
+        let mut event = DiagnosticsEvent::builder(
+            DiagnosticsLevel::Error,
+            DiagnosticsSubsystem::Telemetry,
+            "telemetry-export-failed",
+            "export failed",
+        )
+        .field("endpoint", "https://host/path?secret=sentinel")
+        .field("error", "telemetry request: invalid URL sentinel")
+        .field("Authorization", "Bearer sentinel")
+        .field("api-key", "sentinel")
+        .field("action_value", "sentinel")
+        .field("metric_count", 42)
+        .build();
+        event.id = "diag-1".to_owned();
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&event).unwrap()),
+        )
+        .unwrap();
+        let store = DiagnosticsStore::with_persistence(1, &path, 8).unwrap();
+        assert!(!format!("{:?}", store.recent(1)).contains("sentinel"));
+        store.emit(event);
+        store.flush_persistence().unwrap();
+        let data = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(data.lines().count(), 2);
+        assert!(!data.lines().last().unwrap().contains("sentinel"));
+        let events = store.query(&DiagnosticsQuery {
+            limit: 8,
+            include_persisted: true,
+            ..Default::default()
+        });
+        assert_eq!(events.len(), 2);
+        for event in events {
+            assert!(event.sensitive);
+            assert!(
+                event
+                    .fields
+                    .iter()
+                    .any(|f| f.key == "metric_count" && f.value == "42")
+            );
+            assert!(!serde_json::to_string(&event).unwrap().contains("sentinel"));
+        }
+        drop(store);
         std::fs::remove_file(path).unwrap();
     }
 

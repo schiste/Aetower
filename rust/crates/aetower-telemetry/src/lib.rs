@@ -11,11 +11,21 @@ use serde::Serialize;
 use ureq::Agent;
 
 /// Configuration for the OpenTelemetry exporter.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OtlpConfig {
     pub endpoint: String,
     pub export_interval_secs: u32,
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for OtlpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtlpConfig")
+            .field("endpoint", &"<redacted>")
+            .field("export_interval_secs", &self.export_interval_secs)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 impl Default for OtlpConfig {
@@ -152,7 +162,7 @@ impl TelemetryExporter {
                     },
                 )
                 .sequence(snapshot.sequence)
-                .field("endpoint", &self.config.endpoint)
+                .field("endpoint", "<redacted>")
                 .field("entity_count", snapshot.entities.len())
                 .build(),
             );
@@ -182,7 +192,7 @@ impl TelemetryExporter {
                         },
                     )
                     .sequence(snapshot.sequence)
-                    .field("endpoint", &self.config.endpoint)
+                    .field("endpoint", "<redacted>")
                     .field("payload_bytes", body.len())
                     .field("metric_count", metric_count)
                     .field("latency_millis", latency_millis)
@@ -204,7 +214,7 @@ impl TelemetryExporter {
                         },
                     )
                     .sequence(snapshot.sequence)
-                    .field("endpoint", &self.config.endpoint)
+                    .field("endpoint", "<redacted>")
                     .field("payload_bytes", body.len())
                     .field("metric_count", metric_count)
                     .field("latency_millis", latency_millis)
@@ -701,12 +711,34 @@ fn snapshot_time_nanos(captured_at_millis: u64) -> String {
 
 impl TelemetryExporter {
     fn post_json(&self, body: &[u8]) -> Result<(), String> {
+        let uri = self
+            .config
+            .endpoint
+            .parse::<ureq::http::Uri>()
+            .ok()
+            .filter(|uri| {
+                matches!(uri.scheme_str(), Some("http" | "https"))
+                    && uri.host().is_some_and(|host| !host.is_empty())
+            })
+            .ok_or_else(|| "telemetry request: invalid endpoint".to_owned())?;
         let response = self
             .client
-            .post(&self.config.endpoint)
+            .post(uri)
             .header("content-type", "application/json")
             .send(body)
-            .map_err(|error| format!("telemetry request: {error}"))?;
+            .map_err(|error| {
+                // Transport errors may contain the entire request URL.
+                let reason = match error {
+                    ureq::Error::Timeout(_) => "timeout",
+                    ureq::Error::ConnectionFailed => "connection failed",
+                    ureq::Error::HostNotFound => "host not found",
+                    ureq::Error::Io(_) => "I/O failure",
+                    ureq::Error::BadUri(_) => "invalid endpoint",
+                    ureq::Error::Tls(_) => "TLS failure",
+                    _ => "transport failure",
+                };
+                format!("telemetry request: {reason}")
+            })?;
 
         let status = response.status();
         if status.is_success() {
@@ -743,6 +775,20 @@ mod tests {
                 super::entity_kind_label(&kind)
             );
         }
+    }
+
+    #[test]
+    fn invalid_endpoint_never_reaches_debug_or_error_messages() {
+        let config = OtlpConfig {
+            endpoint: "file:///private/sentinel".to_owned(),
+            ..Default::default()
+        };
+        assert!(!format!("{config:?}").contains("sentinel"));
+        let exporter = TelemetryExporter::new(config);
+        let error = exporter
+            .verify_export(&SystemSnapshot::default(), &RuntimeLagMetrics::default())
+            .unwrap_err();
+        assert_eq!(error, "telemetry request: invalid endpoint");
     }
 
     #[test]

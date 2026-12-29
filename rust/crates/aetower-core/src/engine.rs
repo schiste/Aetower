@@ -2024,7 +2024,7 @@ impl Engine {
             )
             .field("enabled", enabled)
             .field("export_interval_secs", export_interval_secs.max(5))
-            .field("endpoint", guard.config().endpoint.clone())
+            .field("endpoint", "<redacted>")
             .build(),
         );
     }
