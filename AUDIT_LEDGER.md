@@ -1363,3 +1363,10 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - The gate failed on unconditional export in 0.111 s. The listener now rejects incomplete or malformed requests before snapshot creation, limits headers to 8 KiB and allows up to 32 simultaneous incoming connections. The poller accumulates fragments up to the existing 1 MiB maximum. Close-delimited replies wait for EOF. Status, duplicate lengths, truncation and unsupported transfer coding are checked before decoding. Old callbacks still verify connection identity.
 - Thirteen Swift fixture tests passed with the real service logic and Network stand-ins. Coverage included every byte split, multibyte JSON, invalid replies, an invalid request returning no snapshot, exact response bytes, concurrent admission and cancellation. Thirteen Fleet source checks, 648 script cases including two Darwin skips, strict SwiftLint, target checks, reachability and duplication gates passed.
 - Reviewed the retained timeouts, weak captures, terminal receive paths and valid GET and JSON wire bytes. A well-formed request still requires no credentials. Keep Fleet disabled on untrusted networks.
+
+### Native verification follow-up — runner capacity
+
+- .github/workflows/quality.yml:27 pinned the single integration job to Apple Silicon. Runs 52531067700 and 52616862065 both ended before step one. GitHub reported hosted runner capacity constraints.
+- Keep tags and normal dispatch on macos-15. Allow only an explicit manual switch to one standard Intel runner. No matrix or automatic retry.
+
+- The gate failed on the previous workflow and rejects an unlisted runner. Eight dependency policy tests and actionlint passed. Reviewed dispatch defaults, tag behavior, compiler cache architecture keys and unchanged permissions.

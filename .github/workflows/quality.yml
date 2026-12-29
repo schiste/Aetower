@@ -5,6 +5,10 @@ on:
     tags: ["**"]
   workflow_dispatch:
     inputs:
+      intel:
+        description: Use standard Intel if Apple Silicon capacity is unavailable
+        type: boolean
+        default: false
       diff_base:
         description: Full commit SHA before the integration batch
         required: true
@@ -24,7 +28,7 @@ concurrency:
 jobs:
   quality:
     name: macOS 15 quality gate
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel && 'macos-15-intel' || 'macos-15' }}
     # The gate runs the full Rust workspace and Swift suites, so a cold run
     # is long. Bump
     # this if the gate outgrows it rather than letting runs be killed
