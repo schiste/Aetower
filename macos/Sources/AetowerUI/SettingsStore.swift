@@ -860,6 +860,84 @@ public final class SettingsStore {
     }
 }
 
+/// A window may keep a manual-token draft open across connects, disconnects
+/// and resets in other windows. Only explicitly changed fields may be written.
+@MainActor
+struct CredentialDraft {
+    enum Field: CaseIterable {
+        case virusTotal, github, cloudflare
+
+        @MainActor var authority: ProviderCredentialAuthority {
+            switch self {
+            case .virusTotal: return .binaryReputation
+            case .github: return .github
+            case .cloudflare: return .cloudflare
+            }
+        }
+    }
+
+    enum Failure: LocalizedError {
+        case stale, write
+
+        var errorDescription: String? {
+            switch self {
+            case .stale: return "Credentials changed elsewhere. Reload the saved credentials before editing again."
+            case .write: return "Some credentials could not be saved. Check Keychain access and try again."
+            }
+        }
+    }
+
+    private var baseline: [Field: (value: String, revision: UUID)] = [:]
+
+    static var revisions: [UUID] { Field.allCases.map { $0.authority.revision } }
+
+    static func invalidateAll() {
+        for field in Field.allCases { field.authority.invalidate() }
+    }
+
+    mutating func read(_ field: Field, from store: ProviderCredentialStore, preserving draft: String? = nil) throws -> String {
+        if let draft, let saved = baseline[field],
+           draft != saved.value || saved.revision == field.authority.revision {
+            return draft
+        }
+        let value: String
+        switch field {
+        case .virusTotal: value = try store.checkedBinaryReputationKey() ?? ""
+        case .github: value = try store.checkedManualToken(for: .github) ?? ""
+        case .cloudflare: value = try store.checkedManualToken(for: .cloudflare) ?? ""
+        }
+        baseline[field] = (value, field.authority.revision)
+        return value
+    }
+
+    mutating func save(_ values: [Field: String], to store: ProviderCredentialStore) throws {
+        var changes: [(Field, String)] = []
+        for field in Field.allCases {
+            guard let input = values[field] else { continue }
+            let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let saved = baseline[field] else { throw Failure.stale }
+            guard saved.value != value else { continue }
+            guard saved.revision == field.authority.revision else { throw Failure.stale }
+            changes.append((field, value))
+        }
+        // Validate every touched revision before the first write. Each completed
+        // field advances separately so retrying a partial failure is safe.
+        for (field, value) in changes {
+            let authority = field.authority
+            authority.invalidate()
+            let saved: Bool
+            switch field {
+            case .virusTotal: saved = store.storeBinaryReputationKey(value)
+            case .github: saved = store.storeManualToken(value, for: .github)
+            case .cloudflare: saved = store.storeManualToken(value, for: .cloudflare)
+            }
+            baseline[field]?.revision = authority.revision
+            guard saved else { throw Failure.write }
+            baseline[field]?.value = value
+        }
+    }
+}
+
 extension SettingsStore {
     /// Reset persisted settings to factory defaults. Runtime application
     /// state still belongs to the caller because SettingsStore intentionally
@@ -873,6 +951,7 @@ extension SettingsStore {
     func resetToDefaultsChecked(
         secrets: ProviderCredentialSecretStoring = KeychainProviderCredentialSecretStore()
     ) -> [String] {
+        CredentialDraft.invalidateAll()
         var failures: [String] = []
         showMenuBarExtra = true
         refreshIntervalSeconds = 2.0

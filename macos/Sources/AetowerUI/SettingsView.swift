@@ -24,6 +24,7 @@ public struct SettingsView: View {
     /// In-memory integration draft. Values are written to SettingsStore/Keychain
     /// only when the user applies them, so endpoint edits are genuinely staged.
     @State private var integrationDraft = SettingsIntegrationDraft()
+    @State private var credentialDraft = CredentialDraft()
     @State private var browserAttributionState: BrowserAttributionViewState = .notConfigured
 
     public init(state: AppState, settings: SettingsStore, nav: NavigationModel? = nil) {
@@ -136,6 +137,9 @@ public struct SettingsView: View {
         .onAppear {
             loadIntegrationDraftIfNeeded()
             refreshBrowserAttributionStatusIfConfigured()
+        }
+        .onChange(of: CredentialDraft.revisions) {
+            if hasLoadedIntegrationDraft { reloadCredentials(preservingEdits: true) }
         }
         .onDisappear {
             focusedField = nil
@@ -1234,8 +1238,10 @@ public struct SettingsView: View {
                 )
             }
 
-            if !hasLoadedIntegrationDraft {
-                Button("Reload saved credentials", action: loadIntegrationDraftIfNeeded)
+            if integrationError != nil {
+                Button("Reload saved credentials") {
+                    reloadCredentials(preservingEdits: false)
+                }
             }
 
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
@@ -2189,15 +2195,15 @@ public struct SettingsView: View {
         var normalizedDraft = integrationDraft
         normalizedDraft.normalize()
         integrationDraft = normalizedDraft
-        let credentialStore = ProviderCredentialStore()
-        // Independent Keychain writes may succeed only in part. Keep the draft
-        // pending and never send test metrics when a credential write fails.
-        guard credentialStore.storeBinaryReputationKey(normalizedDraft.virusTotalKey),
-              credentialStore.storeManualToken(normalizedDraft.githubToken, for: .github),
-              credentialStore.storeManualToken(normalizedDraft.cloudflareToken, for: .cloudflare)
-        else {
+        do {
+            try credentialDraft.save([
+                .virusTotal: normalizedDraft.virusTotalKey,
+                .github: normalizedDraft.githubToken,
+                .cloudflare: normalizedDraft.cloudflareToken,
+            ], to: ProviderCredentialStore())
+        } catch {
             applyConfirmation = nil
-            integrationError = "Some credentials could not be saved. Check Keychain access and apply the draft again."
+            integrationError = error.localizedDescription
             return false
         }
         integrationError = nil
@@ -2262,33 +2268,40 @@ public struct SettingsView: View {
 
     private func loadIntegrationDraftIfNeeded() {
         guard !hasLoadedIntegrationDraft else { return }
-        let credentials = ProviderCredentialStore()
-        let virusTotalKey: String?
-        let githubToken: String?
-        let cloudflareToken: String?
-        do {
-            virusTotalKey = try credentials.checkedBinaryReputationKey()
-            githubToken = try credentials.checkedManualToken(for: .github)
-            cloudflareToken = try credentials.checkedManualToken(for: .cloudflare)
-        } catch {
-            integrationError = "Could not read saved credentials. Check Keychain access and reload."
-            return
-        }
         integrationDraft = SettingsIntegrationDraft(
             settings: settings,
-            virusTotalKey: virusTotalKey ?? "",
+            virusTotalKey: "",
             githubOAuthClientID: settings.githubOAuthClientID,
             githubOAuthScopes: settings.githubOAuthScopes,
             cloudflareOAuthAccountID: settings.cloudflareOAuthAccountID,
             cloudflareOAuthClientID: settings.cloudflareOAuthClientID,
             cloudflareOAuthScopes: settings.cloudflareOAuthScopes,
             cloudflareOAuthRedirectURI: settings.cloudflareOAuthRedirectURI,
-            githubToken: githubToken ?? "",
-            cloudflareToken: cloudflareToken ?? ""
+            githubToken: "",
+            cloudflareToken: ""
         )
-        hasLoadedIntegrationDraft = true
-        integrationError = nil
-        appliedIntegrationSnapshot = currentIntegrationSnapshot
+        reloadCredentials(preservingEdits: false)
+    }
+
+    private func reloadCredentials(preservingEdits: Bool) {
+        let credentials = ProviderCredentialStore()
+        let existing = preservingEdits ? integrationDraft : nil
+        let wasPending = hasPendingIntegrationChanges
+        var baseline = credentialDraft
+        do {
+            let key = try baseline.read(.virusTotal, from: credentials, preserving: existing?.virusTotalKey)
+            let github = try baseline.read(.github, from: credentials, preserving: existing?.githubToken)
+            let cloudflare = try baseline.read(.cloudflare, from: credentials, preserving: existing?.cloudflareToken)
+            integrationDraft.virusTotalKey = key
+            integrationDraft.githubToken = github
+            integrationDraft.cloudflareToken = cloudflare
+            credentialDraft = baseline
+            hasLoadedIntegrationDraft = true
+            if !preservingEdits { integrationError = nil }
+            if !wasPending { appliedIntegrationSnapshot = currentIntegrationSnapshot }
+        } catch {
+            integrationError = "Could not read saved credentials. Check Keychain access and reload."
+        }
     }
 
     private func isAdapterCapability(_ kind: CapabilityKind) -> Bool {
