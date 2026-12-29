@@ -306,6 +306,7 @@ def check_outbound_defaults(validator: ClaimsValidator) -> None:
 
 def check_storage_materialized_workflow(validator: ClaimsValidator) -> None:
     state_store = read_text(ROOT / "rust/crates/aetower-mcp/src/reports/storage/state_store.rs")
+    schema = read_text(ROOT / "rust/crates/aetower-mcp/src/reports/storage/state_store/schema.rs")
     projection = read_text(ROOT / "rust/crates/aetower-mcp/src/reports/storage/projection.rs")
     report = read_text(ROOT / "rust/crates/aetower-mcp/src/reports/storage/report.rs")
     jobs = read_text(ROOT / "rust/crates/aetower-mcp/src/reports/storage/jobs.rs")
@@ -333,7 +334,7 @@ def check_storage_materialized_workflow(validator: ClaimsValidator) -> None:
     missing_tables = [
         table
         for table in required_tables
-        if f"CREATE TABLE IF NOT EXISTS {table}" not in state_store
+        if f"CREATE TABLE IF NOT EXISTS {table}" not in schema
     ]
     validator.require(
         not missing_tables,
