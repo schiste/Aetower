@@ -13,16 +13,18 @@ use std::{
 
 #[cfg(unix)]
 fn available_bytes(path: &Path) -> Option<u64> {
-    let path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+    let path = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: `path` is a NUL-terminated path and `stats` points to writable
-    // storage owned by this function. libc fills the structure atomically.
+    // storage of the correct type and alignment for this synchronous call.
     let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
     if result != 0 {
         return None;
     }
+    // SAFETY: Only a successful statvfs above initializes the output fields.
     let stats = unsafe { stats.assume_init() };
-    (stats.f_bavail as u64).checked_mul(stats.f_frsize)
+    // fsblkcnt_t has different widths on Darwin and Linux.
+    u64::try_from(u128::from(stats.f_bavail) * u128::from(stats.f_frsize)).ok()
 }
 
 #[cfg(not(unix))]
@@ -2327,6 +2329,20 @@ mod tests {
         std::fs::create_dir_all(&dir).ok();
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         dir.join(format!("history-{}-{n}.db", std::process::id()))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn volume_query_preserves_non_utf8_paths() -> std::io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut path = temp_db();
+        path.set_extension(std::ffi::OsStr::from_bytes(b"db-\xff"));
+        std::fs::File::create_new(&path)?;
+        let result = available_bytes(&path);
+        std::fs::remove_file(&path)?;
+        assert!(result.is_some());
+        assert_eq!(available_bytes(&path), None);
+        Ok(())
     }
 
     fn test_retention_policy() -> HistoryRetentionPolicy {
