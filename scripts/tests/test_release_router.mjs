@@ -60,7 +60,35 @@ globalThis.fetch = async () => { throw new Error("offline fixture"); };
 caches.default.match = async () => new Response(null, { status: 304 });
 assert.equal((await router.fetch(request)).status, 304);
 caches.default.match = async () => undefined;
+const diagnostics = [];
+console.error = (...args) => diagnostics.push(args);
 const unavailable = await router.fetch(request);
 assert.equal(unavailable.status, 502);
 assert.equal(unavailable.headers.get("cache-control"), "no-store");
 assert.equal(await unavailable.text(), "release origin unavailable\n");
+
+assert.deepEqual(diagnostics.pop(), ["release_router_failed", { operation: "origin" }]);
+
+// The cache is optional. Failed cache operations should preserve the original bytes.
+const privateFailure = new Error("never log URL or credentials " + url);
+globalThis.fetch = async () => new Response(bytes);
+for (const failing of ["lookup", "store", "revalidate"]) {
+  let matches = 0;
+  let writes = 0;
+  caches.default.match = async () => {
+    matches += 1;
+    if (failing === (matches === 1 ? "lookup" : "revalidate")) throw privateFailure;
+  };
+  caches.default.put = async (_key, value) => {
+    writes += 1;
+    await value.arrayBuffer();
+    if (failing === "store") throw privateFailure;
+  };
+  const direct = await router.fetch(request);
+  assert.equal(direct.status, 200);
+  assert.equal(direct.headers.get("x-aetower-release-router"), "1");
+  assert.deepEqual(new Uint8Array(await direct.arrayBuffer()), bytes);
+  assert.deepEqual(diagnostics.splice(0), [["release_router_failed", { operation: failing }]]);
+  assert.equal(matches, failing === "revalidate" ? 2 : 1);
+  assert.equal(writes, failing === "lookup" ? 0 : 1);
+}

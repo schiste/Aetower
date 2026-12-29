@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -57,3 +58,17 @@ class SiteConfigurationTests(unittest.TestCase):
     def test_public_release_router(self):
         subprocess.run(["node", str(Path(__file__).with_name("test_release_router.mjs"))],
                        check=True, timeout=10)
+
+    def test_worker_failure_boundaries(self):
+        source = (Path(__file__).parents[2] / "infra/release-router/src/worker.js").read_text()
+        silent = re.compile(r"(?:\bcatch\s*(?:\([^)]*\))?|\.catch\(\s*\([^)]*\)\s*=>)\s*\{\s*\}")
+        for sample in ("catch {}", "catch (err) { }", "pending.catch(() => {})"):
+            self.assertRegex(sample, silent)
+        self.assertNotRegex(source, silent)
+        for match in re.finditer(r"\b(?:fetch|cache\.(?:put|match))\(", source):
+            prefix = source[:match.start()].rsplit("\n", 1)[-1].strip()
+            if prefix.startswith("//") or prefix == "async":
+                continue
+            self.assertRegex(prefix, r"\bawait$", "inspect every router promise")
+        for body in re.findall(r"\bcatch\s*(?:\([^)]*\))?\s*\{([^}]*)", source):
+            self.assertRegex(body, r"\breportFailure\(", "diagnose failures without request details")

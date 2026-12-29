@@ -387,3 +387,25 @@ Address storage UI terminal regressions in #1. One scan owner handles start, pol
 - Ten UI gate tests passed together in 0.194 s. All UI files parsed. Diff review preserved public getters, command and status names, and backend error reporting. Native macOS runtime coverage remains pending.
 
 The combined script suite ran 212 tests with two Darwin skips. Local reachability and duplication checks passed.
+
+## Wave 3 · #7 · A · Error handling
+
+Baseline `e327a1f`. Inspected discarded SQL and I/O results, Swift optional writes, catches, promise rejection and CLI exception paths. Treat failed mutations as observable outcomes. Preserve optional discovery probes, clock timeouts that resume polling, absent rows and best-effort cleanup after a reported error.
+
+| Location | Defect and risk | Proposed fix |
+| --- | --- | --- |
+| `aetower-mcp/src/reports/storage/state_store.rs:2175–2233,2266–2302,3388,3450` | SQL failures become zero inserts or disappear. Native and per-event cursors can skip unrecorded events. | Check dirty writes, gaps and cursors together in a transaction. Report sanitized failure through the existing partial-result path. |
+| Same file `:2414–2436,2478–2530,2821–2828,2845–2883,7753–7770` | Volatile and pressure compaction can clean children after parent enqueue fails, losing pending work. | Reject failed reads, updates and commits, roll back each compaction and exercise aborting SQLite triggers. |
+| `infra/release-router/src/worker.js:32–35,54–59,65–71` | Origin failure has no diagnostic. Cache read, write and re-match errors escape the release handler. | Record only the operation, preserve the origin 502, fall back to the existing uncached response if the optional cache fails. Test exact bytes and redaction. |
+| `StorageCleanupPersistence.swift:22–43,76–90,100–136`, `StorageView.swift:10146,10786,10868,10900–10940,11067` | Unreadable records can be mistaken for an empty list. Write errors silently lose undo tracking. Duplicate records can trap. Audit append can overwrite history when opening fails. | Keep unparseable records intact, distinguish missing data and failed writes, preserve in-session undo and surface a tracking warning without misreporting file moves. |
+
+### #7 · A · Native credential and settings boundaries
+
+- `KeychainHelper.swift:31–39,52–57` deletes before replacement and conflates absence with a read failure. `ProviderAuthModels.swift:257–267,314–370` can mix token generations or erase metadata despite a failed deletion. Update in place and distinguish missing items, failed reads, partial writes and retryable clears. Keep existing public signatures.
+- `GitHubOAuthConnectorView.swift:234–241`, `CloudflareOAuthConnectorView.swift:397–413`, `ProjectsView.swift:693–730` can announce disconnect without local deletion or delete a new token after a failed revoke. Check local success first. Revoke the captured token only and separate remote errors from local state.
+- `SettingsView.swift:1509–1512,2021–2042,2197–2207,2235–2258`, `SettingsStore.swift:912–913`, `AppState.swift:1528–1532,1552–1556` can announce save/reset or send test telemetry despite failed writes or purges. Keep drafts dirty, show an actionable error and gate subsequent actions on success. Isolate real Keychain access in `SettingsStoreTests.swift:43,308–315`.
+- `RepositoryProjectModels.swift:817–820,848–853` ignores a failed corrupt-record backup and then loads an empty view. Protect the original from subsequent writes until recovery succeeds. Optional profile lookup and absent browser integrations remain optional.
+
+### #7 · B–D · Release router
+
+The gate rejected the missing diagnostic and failed the offline contract test in 0.316 s. Six tests passed in 0.358 s after the change. Lookup, cache insertion and cold revalidation failures now log an operation name only and return a marked, byte-identical uncached origin body. A failed origin still yields its original no-store 502. Verified 206, 304, HEAD, forwarded headers, body bytes, diagnostic redaction, syntax and the working-tree guard. No deployment or live cache tests.
