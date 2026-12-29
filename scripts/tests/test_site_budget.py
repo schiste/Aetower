@@ -1,6 +1,7 @@
-"""Protect homepage, rendered docs and responsive deployment images."""
+"""Protect homepage, rendered docs, responsive images and release streaming."""
 from pathlib import Path
 import random
+import re
 import runpy
 import tempfile
 import unittest
@@ -9,9 +10,23 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = runpy.run_path(str(ROOT / "scripts/prepare-site-images.py"))
 PAGES = runpy.run_path(str(ROOT / "scripts/build-site-pages.py"))
+WHOLE_BODY = re.compile(
+    r"""(?:\.\s*|\[\s*["'])(?:arrayBuffer|blob|bytes|formData|json|text)(?:["']\s*\])?\s*(?:\?\.\s*)?\("""
+)
 
 
 class SiteBudgetTests(unittest.TestCase):
+    def test_release_worker_streams_bodies(self):
+        worker = (ROOT / "infra/release-router/src/worker.js").read_text()
+        self.assertNotRegex(worker, WHOLE_BODY, "Keep release responses streaming")
+
+    def test_reject_whole_body_reads(self):
+        for method in ("arrayBuffer", "blob", "bytes", "formData", "json", "text"):
+            with self.subTest(method=method):
+                self.assertRegex(f"await response.clone().{method}()", WHOLE_BODY)
+                self.assertRegex(f"await cached['{method}']()", WHOLE_BODY)
+        self.assertNotRegex("return new Response(response.body, options)", WHOLE_BODY)
+
     def test_entry_budget(self):
         site = ROOT / "site"
         home = (site / "index.html").read_text()

@@ -15,11 +15,12 @@ const request = new Request(url, { headers });
 
 let stored;
 let upstream;
+let originReads = 0;
 globalThis.caches = {
   default: {
     async match(key) {
       assert.equal(key.headers.get("Range"), "bytes=1-2");
-      if (stored) return new Response(bytes.slice(1, 3), { status: 206 });
+      if (stored) return new Response(stored.slice(1, 3), { status: 206 });
     },
     async put(key, response) {
       assert.equal(key.url, url);
@@ -29,6 +30,7 @@ globalThis.caches = {
   },
 };
 globalThis.fetch = async (target, options) => {
+  originReads += 1;
   upstream = { target, ...options };
   return new Response(bytes);
 };
@@ -45,6 +47,14 @@ assert.deepEqual(stored, bytes);
 assert.equal(result.status, 206);
 assert.equal(result.headers.get("x-aetower-release-router"), "1");
 assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes.slice(1, 3));
+assert.equal(originReads, 1, "cold range should fetch the full release once");
+
+originReads = 0;
+const warm = await router.fetch(request);
+assert.equal(warm.status, 206);
+assert.equal(warm.headers.get("x-aetower-release-router"), "1");
+assert.deepEqual(new Uint8Array(await warm.arrayBuffer()), bytes.slice(1, 3));
+assert.equal(originReads, 0, "warm range should use only cached bytes");
 
 globalThis.fetch = async (target, options) => {
   upstream = { target, ...options };

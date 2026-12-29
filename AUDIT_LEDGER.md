@@ -30,7 +30,7 @@ Green uses direct execution. Yellow limits each turn to one module or directory,
 - [x] #2 Memory leaks and resource cleanup — yellow · scoped checks passed
 - [x] #3 Data fetching, I/O cascades and sequential async work — yellow · scoped checks passed
 - [x] #6 Over-fetching and payload bloat — green · scoped checks passed
-- [ ] #10 CPU hotspots and render thrashing — yellow
+- [x] #10 CPU hotspots and render thrashing — yellow · scoped checks passed
 - [ ] #15 Cache invalidation, stampedes and memory bounds — yellow
 
 ## Wave 1 · #4 · Phase A
@@ -781,3 +781,24 @@ Baseline `347cafc`. Rust code is synchronous. The relevant dependencies are betw
 
 - The ranking gate rejected all three full sorts in 0.193 s. Synthetic failure and green run took under 0.08 s. Metrics and recommendations now keep three and five candidates respectively with input-stable ties. Scoring 1,024 entities invoked 1,024 metric calls. For 4,096 increasingly competitive rows the ranking used 12,282 and 20,465 comparisons. Six Swift tests passed with extracted bridge records, shimmed colors and Swift 6 warnings as errors.
 - The storage growth gate caught repeated footprint scans in 0.147 s, passed in 0.154 s. Six portable Swift tests and seven adjacent checks passed. For 2,000 cards each previous and baseline row was visited once, with 1,999 previous and 1,000 fallback lookups and one formatted delta per card. No index if all deltas were supplied. Review confirmed zero, first-match, label, sign and overflow behavior. Swift parse, portable closure typecheck, diff and quality checks passed.
+
+- Additional evidence for #10 on macOS. The utility-task gate found 19 calls in 0.098 s. One is the active-writer probe returned to the Trash operation. Keep it adjacent to the mutation. Put the 18 reads on serial utility executors, isolate long samples from history and fast reads, and suppress cancelled publications.
+- `ExportController.swift:165–189,399–411,443–456` reparses two redacted JSON strings for support bundles. `AppState.swift:1657–1705` and `FleetService.swift:144` consume results synchronously. Keep error reporting and panel capture order synchronous. Avoid duplicate parsing and cancelled CSV rendering.
+
+- Storage display guard red in 0.124 s on twelve sites and green in 0.138 s. Fifteen adjacent checks, nine portable tests and a mocked Swift 6 integration fixture passed. Display reads now coalesce, adopt resolved roots, validate poll generations, and verify inventory after publication. Scan completion, cancellation and ownership errors retain their own paths. The two updated native fixtures await actual UI publication.
+- Chau7 guard caught four recomputations in 0.122 s, green with eight adjacent checks in 0.103 s. Build shared menus and a 24-sample sparkline on history or formatting context changes. The test read the menus 100 times for 4,096 inputs with 4,096 label calls and 24 counts. A Swift Observation probe passed same-count replacement. Review retained timestamps as picker values and distinguished rows by sequence.
+
+- Bridge worker checks rejected the remaining 18 blocking reads in 0.112 s. A second negative control caught in-place history page sorting. Eleven adjacent gates including cancellation passed in 0.097 s. Separate serial queues handle long samples, inspection, history and telemetry. A Swift 6 test held sampling open while history completed and the main actor replaced a request. Pending reads skipped work and in-flight responses did not publish on stop. A second test verified independent destinations and optional success. Native calls that already started can finish. Approvals and the final pre-Trash probe remain ordered with the associated write.
+- AI groups gate red in 0.107 s, green in 0.080 s. The last 24 sample totals were read once across 200 ranking changes. Five portable tests plus six adjacent cases verified owner/revision changes, missing providers, ties, zeros, duplicate timestamps, top-four selection and overflow. Only one scalar window is retained.
+- Export guard red in 0.272 s, green in 0.099 s. Eight Swift tests plus two comparisons with the original code passed with stand-in panels. Restricted support bundle parses went from four to two. All three tiers produced identical standalone bytes and equivalent bundle and manifest values apart from creation times. Thirty-five CSV rows remained byte-identical. Cancelled CSV rendering dropped from one to zero. File completion and error returns remain synchronous.
+- Swift source parsing, reachability, quality, per-commit and combined clone guards passed. Runtime clone fingerprints held at 51 for Swift. SwiftUI tests here used Linux fixtures. GitHub macOS integration is a separate pending check.
+
+### #10 · A · site and release delivery
+
+- `site/index.html:32,1004–1168` ships structured metadata and five dimensioned, lazy, asynchronously decoded screenshots. The existing page budget rejects executable scripts and missing image hints. Fixed gradients at `index.html:98–101`, `templates/shell.html:63–66` would need paint profiling before a design change. No component or JavaScript rendering loop. Build-time command-line tools are excluded.
+- `infra/release-router/src/worker.js:27–88,92–105,130–135` streams response bytes, bounds header work and makes one origin request per miss. Protect against future buffering. Preserve the conditional cache-write wait for precise range and revalidation semantics and retain the original branch for failure recovery.
+
+### #10 · B–D · release delivery and combined review
+
+- A synthetic buffered Worker response was rejected in 0.132 s. All six site checks passed in 0.289 s. The offline Node test confirmed one origin read on a cold range request and zero on a warm range request with identical 206 bytes in 0.127 s. No production change needed here.
+- The combined script suite discovered 436 tests with two Darwin skips and no failures. Rust formatting and strict Clippy for the Apple target passed with link declarations. Linux Rust checks passed 277 tests outside MCP. No MCP logic changed since the 348 passing #6 tests. The absolute code clone check measured 1.46% Rust and 0.94% Swift. Individual changed-line gates, full source comparison, reachability, whitespace and contracts passed. Real macOS timing, native UI tests and release integration remain distinct from these portable checks.
