@@ -1226,3 +1226,15 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - The script and static gate results are scoped. Timings are local measurements for particular checks and controls. The full suite, compilers, coverage, dependency refresh and multi-language clone comparisons take longer than two seconds. Hosted macOS builds were queued when the assessment was written.
 
 - Gitleaks 8.30.1 reported no leaks across the audited commits. SwiftLint 0.65.1 passed in strict mode over the configured targets. Semgrep 1.190.0 passed the local rules with metrics off. ShellCheck 0.11.0 passed all scripts and both hooks at the CI warning threshold. The Linux lint runs used isolated tools outside the checkout. The macOS application build, release and hardware checks remain separate.
+
+## Native build follow-up · History diff
+
+### A · Cloud compiler finding
+
+- [Delayed macOS job](https://github.com/schiste/Aetower/actions/runs/52445770869/job/162239513185) at `AppState.swift:5601`, still present on merged `843caba` at `macos/Sources/AetowerUI/AppState.swift:5665–5683`. High, reproduced by inspection. A trailing bare cancellation return inside `worker.read` makes the history comparison closure infer Void and discards `EngineBridge.swift:188–200`'s JsonQueryResult. The original source gate only checked executor placement. Require the bridge result type and reject discarded values inside read closures. Keep the queue's preflight cancellation, caller cancellation and selected-snapshot checks. Other delayed diagnostics at CredentialDraftTests.swift:8 predate the correction in #221.
+
+### B–D · Keep the typed history result
+
+- The expanded bridge guard found the dropped result at line 5665 in 0.013 s. Swift 6.2.1 independently reproduced the same Void conversion error by compiling the exact method with the actual queue and generated result type against a fixture bridge. Explicitly type the worker closure, return the value and leave post-read cancellation in the caller.
+- The same method compiled with strict concurrency and warnings as errors, then passed normalized ranges, superseded selection, cancellation and equal timestamps. The two queue tests and four static checks passed. The full script suite ran 638 tests, including two Darwin-only skips. Strict SwiftLint and Semgrep passed. Review confirmed the stale-selection and cancellation guards still precede publication.
+- Separate manual checks on the unchanged Rust sources exercised the seven release benchmarks, the ignored export of 49 tool definitions and two indexed and overview reads in an isolated synthetic database. All returned successful results. The four history fixture shapes and UI trend outputs matched across retained implementations. These runs do not establish native UI performance or real database timings.
