@@ -14,6 +14,11 @@ description: Use after repo-onboarding or Explore when moving from orientation i
 
 - Load repo-onboarding first if the repository or area is unfamiliar.
 - Run Aethyme Explore on the user task before broad manual search.
+- When reusing a closed or adopted checkout, inspect the returned
+  `integration_drift` even if `--sync-integration` was requested. If it
+  reports `behind`, follow `safe_next_action` (usually `aethyme broker
+  sync --session <id>`) and verify the session is `current` before editing
+  or building.
 - Verify answer candidates before concluding when trust_policy is not answer-safe.
 - Identify the nearest fast test or validation command before editing.
 - Inspect caution zones before changing generated or vendored areas.
