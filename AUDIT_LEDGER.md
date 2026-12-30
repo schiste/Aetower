@@ -1415,3 +1415,10 @@ The [status report](AUDIT_STATUS.md) revisits all nine categories from the histo
 - ProcessResponsiveness.swift:174–181 retains one worker slot and checks generation at publish. Keep that contract. Check cancellation before starting native work, reject late results as before and expose read-only slot occupancy internally. Test the queued, started and published states independently.
 
 - The queued-work regression test failed with the old scan call and passed after the guard. Nine portable Swift tests passed in 20 consecutive runs. All 650 applicable Python tests and strict lint passed. Reviewed ownership of the detached slot and cancellation during a native call. No API changes.
+
+### Phase D — integrated macOS result
+
+- [Run 52639097096](https://github.com/schiste/Aetower/actions/runs/52639097096) on master 9cef7bcd0e1179811b71682345fa4e47e1f453c6 passed all 16 executed stages on macOS 15 Intel. Swift test built every product, so the redundant build step was skipped. No PR triggered a full native job.
+- 652 script tests, 766 Rust test passes (nine manual cases ignored), 419 XCTest cases and 16 Swift Testing cases. Both Fleet handshakes and the multiwindow regression passed. Benchmark budget, telemetry and package smoke passed.
+- The initial ARM allocation failed before checkout. Stopped the Intel Homebrew source build. Subsequent integrated runs exposed the handshake fixture timeout and monitor race. Reviewed the fixes and recorded this green source revision without triggering another paid build for documentation.
+- AUDIT_STATUS.md:33–37 and docs/local-ci.md:87 needed refreshed native evidence and storage fixture ownership. Remaining release, ARM hardware, cross-device, coverage, contract and provenance limits are explicit. No release or deployment.
