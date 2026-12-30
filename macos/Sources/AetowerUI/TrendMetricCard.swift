@@ -76,31 +76,31 @@ struct TrendMetricCard: View {
     var body: some View {
         let compact = minHeight < 110
         GeometryReader { geometry in
-            let inset: CGFloat = 9
+            let inset = AetowerDesign.Size.metricInset
             let index = hoverX.flatMap {
                 MetricCursor.index(x: $0, width: geometry.size.width - 2 * inset, count: samples.count)
             }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 3) {
+            VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
+                HStack(spacing: AetowerDesign.Spacing.xs) {
                     Text(title)
-                        .font(.callout.weight(.medium))
+                        .font(AetowerDesign.Typography.body.weight(.medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.9)
                     if let symbol = valueAppearance.warningSymbol {
-                        Image(systemName: symbol).font(.caption)
+                        Image(systemName: symbol).font(AetowerDesign.Typography.caption)
                     }
                 }
-                .padding(.trailing, 19)
+                .padding(.trailing, AetowerDesign.Spacing.xl)
                 Text(index.map { sampleValueFormatter(samples[$0]) } ?? value)
-                    .font(.system(size: compact ? 19 : 23, weight: .semibold, design: .rounded))
+                    .font(AetowerDesign.Typography.metricValue(size: compact ? 19 : 23, weight: .semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(AetowerDesign.Ink.primary)
                 if !compact {
                     Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.caption)
+                        .foregroundStyle(AetowerDesign.Ink.secondary)
                         .lineLimit(minHeight >= 150 ? 2 : 1)
                 }
                 MetricCardSparkline(samples: samples, color: style.color, hoverX: hoverX, fixedCeiling: fixedCeiling)
@@ -114,16 +114,11 @@ struct TrendMetricCard: View {
                     }
                     .accessibilityHidden(true)
             }
-            .padding(inset)
+            .padding(AetowerDesign.Size.metricInset)
             .frame(width: geometry.size.width, height: minHeight, alignment: .topLeading)
         }
         .frame(height: minHeight)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9)
-                .stroke(Color.secondary.opacity(contrast == .increased ? 0.9 : 0.23))
-                .allowsHitTesting(false)
-        }
+        .monitorSurface(AetowerDesign.Surface.chart, contrast: contrast)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(summary)

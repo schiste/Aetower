@@ -228,15 +228,15 @@ struct MonitorLiveEntityRow: View {
     var body: some View {
         HStack(spacing: MonitorColumnLayout.spacing) {
             Image(systemName: symbol)
-                .font(.body)
-                .foregroundStyle(row.anomalyDetected || isNotResponding ? Color.red : Color.secondary)
+                .font(AetowerDesign.Typography.reading)
+                .foregroundStyle(row.anomalyDetected || isNotResponding ? AetowerDesign.Status.error : AetowerDesign.Ink.secondary)
                 .accessibilityHidden(true)
                 .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: AetowerDesign.Spacing.xs) {
                     Text(row.displayName)
-                        .font(.body.weight(.medium))
+                        .font(AetowerDesign.Typography.reading.weight(.medium))
                         .foregroundStyle(AetowerDesign.Ink.primary)
                         .lineLimit(1)
                     if isNotResponding {
@@ -273,36 +273,27 @@ struct MonitorLiveEntityRow: View {
                 )
                 metric(String(row.processCount), width: MonitorColumnLayout.processCountWidth)
             }
-            HStack(spacing: 4) {
+            HStack(spacing: AetowerDesign.Spacing.xs) {
                 Image(systemName: severityIcon)
-                    .font(.caption)
-                    .foregroundStyle(row.frictionScore >= 15 ? AetowerDesign.frictionColor(row.frictionScore) : .secondary)
+                    .font(AetowerDesign.Typography.caption)
+                    .foregroundStyle(row.frictionScore >= 40 ? AetowerDesign.frictionColor(row.frictionScore) : AetowerDesign.Ink.secondary)
                 Text(String(format: "%.1f", row.frictionScore))
-                    .font(.body.weight(.semibold).monospacedDigit())
+                    .font(AetowerDesign.Typography.reading.weight(.semibold).monospacedDigit())
             }
             .frame(width: MonitorColumnLayout.frictionWidth, alignment: .trailing)
             .help(AetowerDesign.frictionLabel(row.frictionScore))
 
             Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(AetowerDesign.Typography.caption.weight(.semibold))
+                .foregroundStyle(AetowerDesign.Ink.secondary)
                 .opacity(hovered || isSelected ? 1 : 0)
                 .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, AetowerDesign.Spacing.sm)
-        .padding(.vertical, 5)
+        .padding(.vertical, AetowerDesign.Spacing.xs)
         .frame(minHeight: 32)
-        .background(
-            isSelected ? AetowerDesign.Surface.rowSelected : (hovered ? AetowerDesign.Surface.rowHover : Color.clear),
-            in: RoundedRectangle(cornerRadius: 6)
-        )
-        .overlay(alignment: .leading) {
-            if isSelected { Capsule().fill(Color.accentColor).frame(width: 3).padding(.vertical, 3) }
-        }
-        .overlay(alignment: .bottom) {
-            Divider().padding(.leading, 30)
-        }
+        .monitorRowMarks(selected: isSelected, hovered: hovered)
         .onHover { hovered = $0 }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -328,7 +319,7 @@ struct MonitorLiveEntityRow: View {
 
     private func metric(_ value: String, width: CGFloat) -> some View {
         Text(value)
-            .font(.body)
+            .font(AetowerDesign.Typography.reading)
             .foregroundStyle(AetowerDesign.Ink.primary)
             .monospacedDigit()
             .lineLimit(1)

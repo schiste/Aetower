@@ -38,6 +38,7 @@ public enum AetowerDesign {
     // MARK: - Sizing
 
     public enum Size {
+        public static let metricInset: CGFloat = 9
         public static let controlHeight: CGFloat = 30
         public static let minTouchTarget: CGFloat = 32
         public static let iconSlot: CGFloat = 24
@@ -58,6 +59,8 @@ public enum AetowerDesign {
     // MARK: - Typography
 
     public enum Typography {
+        public static let pageTitle: Font = .title3.weight(.semibold)
+        public static let reading: Font = .body
         public static let sectionTitle: Font = .headline
         public static let controlLabel: Font = .subheadline.weight(.medium)
         public static let body: Font = .callout
@@ -163,6 +166,8 @@ public enum AetowerDesign {
         public static let rowHover = Color.secondary.opacity(0.08)
         public static let rowSelected = Color.accentColor.opacity(0.10)
         public static let card = Color.clear
+        public static let input = Color(nsColor: .textBackgroundColor)
+        public static let chart = Color(nsColor: .controlBackgroundColor)
         public static let control = Color.secondary.opacity(0.05)
         public static let cardHover = Color.secondary.opacity(0.09)
         public static let badge = Color.secondary.opacity(0.08)

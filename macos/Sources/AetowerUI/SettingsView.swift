@@ -760,13 +760,12 @@ public struct SettingsView: View {
         let progress = setupChecklistProgress
         SettingsCard(
             title: "Set up Aetower",
-            subtitle: "Monitoring works without connecting other apps. Choose which features to set up.",
-            status: status(for: .setup)
+            subtitle: "Monitoring works without connecting other apps. Choose which features to set up."
         ) {
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
                 ProgressView(value: Double(progress.completed), total: Double(progress.total)) {
                     Text("\(progress.completed) of \(progress.total) ready")
-                        .font(.callout.weight(.medium))
+                        .font(AetowerDesign.Typography.body.weight(.medium))
                 }
             }
 
@@ -3058,14 +3057,14 @@ private struct SettingsCard<Content: View>: View {
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                 HStack(spacing: AetowerDesign.Spacing.sm) {
                     Text(title)
-                        .font(.title3.weight(.semibold))
+                        .font(AetowerDesign.Typography.pageTitle.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
                     if let status {
                         SettingsBadge(status.label, color: status.color)
                     }
                 }
                 Text(subtitle)
-                    .font(.callout)
+                    .font(AetowerDesign.Typography.body)
                     .foregroundStyle(.secondary)
             }
             content
@@ -3201,7 +3200,7 @@ private struct SettingsChecklistRow: View {
                         )
                     }
                     Text(detail)
-                        .font(.callout)
+                        .font(AetowerDesign.Typography.body)
                         .foregroundStyle(.secondary)
                 }
 
@@ -3312,7 +3311,7 @@ private struct SettingsBadge: View {
     var body: some View {
         Text(label)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.primary)
+            .foregroundStyle(AetowerDesign.Ink.primary)
             .padding(.horizontal, AetowerDesign.Spacing.sm)
             .padding(.vertical, AetowerDesign.Spacing.xs)
             .background(color.opacity(0.12), in: Capsule())

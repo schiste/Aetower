@@ -65,7 +65,7 @@ private struct MonitorHeaderButton: View {
                     .lineLimit(1)
                 if let indicatorSymbol {
                     Image(systemName: indicatorSymbol)
-                        .font(.caption.weight(.bold))
+                        .font(AetowerDesign.Typography.caption.weight(.bold))
                 }
             }
             .frame(
@@ -77,7 +77,7 @@ private struct MonitorHeaderButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+        .foregroundStyle(isActive ? AetowerDesign.Ink.primary : AetowerDesign.Ink.secondary)
         .accessibilityLabel("Sort by \(column.title)")
         .accessibilityValue(isActive ? (indicatorSymbol == "arrow.up" ? "Ascending" : "Descending") : "Unsorted")
         .accessibilityAddTraits(isActive ? .isSelected : [])
@@ -226,6 +226,9 @@ public struct MainListView: View {
     @StateObject private var monitorGroupRowCacheStore = MonitorGroupRowCacheStore()
     @StateObject private var liveRowsProjectionStore = MonitorLiveRowsStore()
     @State private var compactColumns = false
+    @State private var contentWidth: CGFloat = 0
+    @State private var viewportWidth: CGFloat = 0
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(state: AppState, settings: SettingsStore) {
@@ -362,12 +365,17 @@ public struct MainListView: View {
     }
 
     private var rankingPanel: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: AetowerDesign.Spacing.none) {
             rankedEntitiesColumnHeader
+                .padding(.trailing, min(AetowerDesign.Spacing.xl, max(0, viewportWidth - contentWidth)))
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
                     rankedEntitiesSection
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                            contentWidth = width
+                        }
                 }
                 .focusable()
                 .accessibilityLabel("Process list")
@@ -381,12 +389,11 @@ public struct MainListView: View {
             }
         }
         .environment(\.monitorCompactColumns, compactColumns)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 680 } action: { compactColumns = $0 }
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9).stroke(AetowerDesign.Surface.divider)
-                .allowsHitTesting(false)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            viewportWidth = width
+            compactColumns = width < 680
         }
+        .monitorSurface(AetowerDesign.Surface.input, contrast: contrast)
     }
 
     private var monitorSplitView: some View {
@@ -416,7 +423,7 @@ public struct MainListView: View {
         AetowerTabToolBand(
             searchText: $searchText,
             searchPrompt: "Search processes or type cpu>50",
-            searchWidth: 270
+            searchWidth: 290
         ) {
             Picker(selection: $listMode) {
                 ForEach(ListMode.allCases) { mode in
@@ -601,7 +608,7 @@ public struct MainListView: View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
             HStack(spacing: AetowerDesign.Spacing.sm) {
                 Label(title, systemImage: systemImage)
-                    .font(.headline)
+                    .font(AetowerDesign.Typography.sectionTitle)
                     .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
                 if let badge {
@@ -631,7 +638,7 @@ public struct MainListView: View {
         } label: {
             HStack(spacing: AetowerDesign.Spacing.sm) {
                 Label(title, systemImage: systemImage)
-                    .font(.headline)
+                    .font(AetowerDesign.Typography.sectionTitle)
                     .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
                 if let badge {
@@ -1687,7 +1694,7 @@ public struct MainListView: View {
             sortButton(.friction)
             Color.clear.frame(width: MonitorColumnLayout.trailingAccessoryWidth, height: 1)
         }
-        .font(.callout.weight(.semibold))
+        .font(AetowerDesign.Typography.body.weight(.semibold))
         .padding(.horizontal, AetowerDesign.Spacing.sm)
         .background(AetowerDesign.Surface.rowIdle)
     }
@@ -2463,7 +2470,7 @@ public struct MainListView: View {
                 monitorMetricCard(card, minHeight: 168, allowsPinning: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: visibleCards.count), spacing: 7) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: AetowerDesign.Spacing.sm), count: visibleCards.count), spacing: AetowerDesign.Spacing.sm) {
                     ForEach(visibleCards) { card in
                         monitorMetricCard(card, minHeight: 94, allowsPinning: true)
                     }
@@ -2555,7 +2562,7 @@ public struct MainListView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(2)
+        .padding(AetowerDesign.Spacing.xxs)
         .help(isFocused ? "Unpin \(card.title) and show all metrics" : "Pin \(card.title) for a larger chart")
         .accessibilityLabel(isFocused ? "Unpin \(card.title)" : "Pin \(card.title)")
     }
@@ -2575,7 +2582,7 @@ public struct MainListView: View {
             Image(systemName: state.advancedFilterEntityIds == nil
                 ? "line.3.horizontal.decrease.circle"
                 : "line.3.horizontal.decrease.circle.fill")
-                .font(.body)
+                .font(AetowerDesign.Typography.reading)
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
                 .foregroundStyle(state.advancedFilterEntityIds == nil ? Color.secondary : Color.accentColor)

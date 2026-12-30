@@ -21,7 +21,7 @@ public struct CompactHUDView: View {
                     .contentTransition(.numericText())
 
                 Text(AetowerDesign.frictionLabel(machineFriction))
-                    .font(.caption.weight(.medium))
+                    .font(AetowerDesign.Typography.caption.weight(.medium))
                 Spacer()
 
                 Text(String(format: "CPU %.0f%%", host?.cpuPercent ?? state.hostState.cpuPercent))
@@ -52,14 +52,14 @@ public struct CompactHUDView: View {
                     }
 
                     Text(entity.displayName)
-                        .font(.callout)
+                        .font(AetowerDesign.Typography.body)
                         .lineLimit(1)
 
                     Spacer()
 
                     Text(String(format: "%.0f", entity.frictionScore))
                         .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AetowerDesign.Ink.primary)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(entity.displayName)\(entity.entityKind == .aiAgent ? ", AI agent" : "")")

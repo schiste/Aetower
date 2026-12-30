@@ -447,6 +447,8 @@ public struct StorageView: View {
         .menuStyle(.borderlessButton)
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Scan options")
         .help("Choose a scan profile or open custom scan settings")
     }
 
@@ -459,7 +461,7 @@ public struct StorageView: View {
                 tone: storageVolumeTone
             ),
             AetowerToolBadgeItem(
-                "Safe Now",
+                "Reclaimable",
                 value: storageReclaimableLabel,
                 systemImage: "checkmark.shield",
                 tone: AetowerDesign.Status.ready
@@ -4163,7 +4165,7 @@ public struct StorageView: View {
             }
 
             if breakdown.unattributedBytes > 0 || breakdown.generationStatus == "partial" {
-                Text("Some data is still being classified; totals will settle after the next ownership refresh.")
+                Text("Some files are still being classified. Totals will update automatically.")
                     .font(AetowerDesign.Typography.metadata)
                     .foregroundStyle(AetowerDesign.Ink.tertiary)
             }
@@ -7117,7 +7119,7 @@ public struct StorageView: View {
                         ContentUnavailableView(
                             "No indexed paths yet",
                             systemImage: "folder.badge.questionmark",
-                            description: Text("Run a scan to build the storage index; volume and dirty-state facts are already available.")
+                            description: Text("Choose Quick scan above to find large files and folders.")
                         )
                         .frame(maxWidth: .infinity, minHeight: 160)
                     } else {
@@ -7233,33 +7235,35 @@ public struct StorageView: View {
 
             Spacer(minLength: AetowerDesign.Spacing.md)
 
-            Button {
-                trashStorageTargetsDirectly(plan.safeItems, sourceTitle: "Safe clean")
-            } label: {
-                Label(
-                    storageCleanupActionTitle(bytes: plan.safeBytes, scope: .safe),
-                    systemImage: "checkmark.shield.fill"
-                )
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(AetowerDesign.Status.ready)
-            .disabled(plan.safeItems.isEmpty)
-            .help("One click: move only policy-verified safe and rebuildable data to Finder Trash")
-            .accessibilityIdentifier("storage.clean.safe")
+            if !plan.items.isEmpty {
+                Button {
+                    trashStorageTargetsDirectly(plan.safeItems, sourceTitle: "Safe clean")
+                } label: {
+                    Label(
+                        storageCleanupActionTitle(bytes: plan.safeBytes, scope: .safe),
+                        systemImage: "checkmark.shield.fill"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AetowerDesign.Status.ready)
+                .disabled(plan.safeItems.isEmpty)
+                .help("One click: move only policy-verified safe and rebuildable data to Finder Trash")
+                .accessibilityIdentifier("storage.clean.safe")
 
-            Button {
-                aggressiveCleanupPreview = plan
-            } label: {
-                Label(
-                    storageCleanupActionTitle(bytes: plan.totalBytes, scope: .aggressive),
-                    systemImage: "exclamationmark.triangle.fill"
-                )
+                Button {
+                    aggressiveCleanupPreview = plan
+                } label: {
+                    Label(
+                        storageCleanupActionTitle(bytes: plan.totalBytes, scope: .aggressive),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .tint(AetowerDesign.Status.warning)
+                .disabled(plan.items.isEmpty)
+                .help("Review the exact impact, then confirm on the second click")
+                .accessibilityIdentifier("storage.clean.aggressive")
             }
-            .buttonStyle(.bordered)
-            .tint(AetowerDesign.Status.warning)
-            .disabled(plan.items.isEmpty)
-            .help("Review the exact impact, then confirm on the second click")
-            .accessibilityIdentifier("storage.clean.aggressive")
         }
         .controlSize(.regular)
         .padding(.top, AetowerDesign.Spacing.xs)
@@ -7297,7 +7301,7 @@ public struct StorageView: View {
                         Spacer(minLength: AetowerDesign.Spacing.sm)
                         if runtimeCleanupIsRunning {
                             ProgressView().controlSize(.small)
-                        } else {
+                        } else if inventory.safeReclaimableBytes != nil || inventory.aggressiveReclaimableBytes != nil {
                             Button {
                                 runRuntimeCleanup(scope: .safe)
                             } label: {

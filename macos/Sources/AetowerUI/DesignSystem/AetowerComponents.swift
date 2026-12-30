@@ -708,7 +708,7 @@ public struct AetowerTabSearchField: View {
         .padding(.leading, 3)
         .padding(.trailing, 7)
         .frame(minHeight: AetowerDesign.Size.controlHeight)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .background(AetowerDesign.Surface.input, in: RoundedRectangle(cornerRadius: 7))
         .overlay {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(focused ? Color.accentColor : Color.secondary.opacity(contrast == .increased ? 0.8 : 0.32),
@@ -1056,18 +1056,18 @@ public struct AetowerRailButton: View {
 
                     VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xxs) {
                         Text(title)
-                            .font(AetowerDesign.Typography.controlLabel)
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(AetowerDesign.Ink.primary)
                             .lineLimit(1)
                         Text(role)
                             .font(AetowerDesign.Typography.metadata)
-                            .foregroundStyle(isSelected ? Color.accentColor : AetowerDesign.Ink.secondary)
+                            .foregroundStyle(AetowerDesign.Ink.secondary)
                     }
 
                     Spacer(minLength: AetowerDesign.Spacing.xs)
                 }
 
-                if let summary {
+                if isSelected, let summary {
                     Text(summary)
                         .font(AetowerDesign.Typography.caption)
                         .foregroundStyle(AetowerDesign.Ink.secondary)
@@ -1075,10 +1075,15 @@ public struct AetowerRailButton: View {
                 }
 
                 if let signal {
-                    Text(signal)
-                        .font(AetowerDesign.Typography.metadataStrong)
-                        .foregroundStyle(signalTone)
-                        .lineLimit(1)
+                    HStack(spacing: AetowerDesign.Spacing.xs) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(signalTone)
+                            .frame(width: 4, height: 12)
+                        Text(signal)
+                            .font(AetowerDesign.Typography.metadataStrong)
+                            .foregroundStyle(AetowerDesign.Ink.primary)
+                            .lineLimit(2)
+                    }
                 }
             }
             .padding(AetowerDesign.Spacing.md)
@@ -1098,7 +1103,9 @@ public struct AetowerRailButton: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(accessibilityIdentifier ?? "")
         .accessibilityLabel(title)
-        .accessibilityHint(role)
+        .accessibilityValue(signal ?? "")
+        .accessibilityHint([role, summary].compactMap { $0 }.joined(separator: ". "))
+        .help(summary ?? role)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -1308,14 +1315,14 @@ public struct AetowerMetricTile: View {
                     Image(systemName: systemImage)
                         .foregroundStyle(tone)
                 }
-                Text(title.uppercased())
-                    .font(AetowerDesign.Typography.metadataStrong)
+                Text(title)
+                    .font(AetowerDesign.Typography.body.weight(.semibold))
                     .foregroundStyle(AetowerDesign.Ink.secondary)
                     .lineLimit(1)
             }
             Text(value)
                 .font(AetowerDesign.Typography.metricValue(size: valueSize, weight: .semibold))
-                .foregroundStyle(tone)
+                .foregroundStyle(AetowerDesign.Ink.primary)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -1329,9 +1336,12 @@ public struct AetowerMetricTile: View {
         .padding(AetowerDesign.Spacing.sm)
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
         .background(
-            AetowerDesign.Surface.card,
+            AetowerDesign.Surface.rowIdle,
             in: RoundedRectangle(cornerRadius: AetowerDesign.Radius.md, style: .continuous)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue([value, detail].compactMap { $0 }.joined(separator: ". "))
     }
 }
 
@@ -1422,6 +1432,34 @@ public struct AetowerStatusLine: View {
                 .font(AetowerDesign.Typography.caption)
                 .foregroundStyle(AetowerDesign.Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+extension View {
+    func monitorSurface(_ fill: Color, contrast: ColorSchemeContrast) -> some View {
+        let shape = RoundedRectangle(cornerRadius: AetowerDesign.Radius.sm)
+        return background(fill, in: shape)
+            .overlay {
+                shape.stroke(Color.secondary.opacity(contrast == .increased ? 0.9 : 0.23))
+                    .allowsHitTesting(false)
+            }
+    }
+
+    func monitorRowMarks(selected: Bool, hovered: Bool) -> some View {
+        let surface = selected ? AetowerDesign.Surface.rowSelected : (hovered ? AetowerDesign.Surface.rowHover : .clear)
+        return background(surface, in: RoundedRectangle(cornerRadius: AetowerDesign.Radius.sm))
+        .overlay(alignment: .leading) {
+            if selected {
+                Capsule().fill(Color.accentColor).frame(width: 3).padding(.vertical, 3)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(AetowerDesign.Surface.divider)
+                .frame(height: 0.5)
+                .padding(.leading, AetowerDesign.Size.controlHeight)
+                .allowsHitTesting(false)
         }
     }
 }

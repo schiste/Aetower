@@ -30,10 +30,7 @@ private struct EventRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: AetowerDesign.Spacing.md) {
-            Circle()
-                .fill(severityColor(event.severity))
-                .frame(width: 10, height: 10)
-                .padding(.top, 6)
+            TimelineSeverityMark(severity: event.severity)
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                 HStack(spacing: AetowerDesign.Spacing.sm) {
                     Text(event.title)
@@ -370,11 +367,27 @@ private func buildFilteredTimelineEvents(
 
 // MARK: - Shared helpers
 
-private func severityColor(_ severity: TimelineSeverity) -> Color {
-    switch severity {
-    case .info: return AetowerDesign.Status.ready
-    case .warning: return AetowerDesign.Status.warning
-    case .critical: return AetowerDesign.Status.error
+package struct TimelineSeverityMark: View {
+    let severity: TimelineSeverity
+
+    package init(severity: TimelineSeverity) { self.severity = severity }
+
+    package var body: some View {
+        let mark = presentation
+        Image(systemName: mark.symbol)
+            .foregroundStyle(mark.tone, AetowerDesign.Ink.primary)
+            .font(AetowerDesign.Typography.reading.weight(.semibold))
+            .frame(width: AetowerDesign.Size.iconSlot)
+            .accessibilityLabel(mark.title)
+            .help(mark.title)
+    }
+
+    private var presentation: (symbol: String, title: String, tone: Color) {
+        switch severity {
+        case .info: return ("info.circle", "Information", AetowerDesign.Status.ready)
+        case .warning: return ("exclamationmark.triangle.fill", "Warning", AetowerDesign.Status.warning)
+        case .critical: return ("exclamationmark.octagon.fill", "Critical", AetowerDesign.Status.error)
+        }
     }
 }
 

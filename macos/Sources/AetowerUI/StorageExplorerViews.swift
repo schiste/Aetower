@@ -15,7 +15,7 @@ struct StorageBrowseToolBand<Actions: View>: View {
         } filterTools: {
             EmptyView()
         } badges: {
-            AetowerToolBadgeGroup(badges, visibleCount: 4)
+            AetowerToolBadgeGroup(badges, visibleCount: 2)
         } actions: {
             actions
         }

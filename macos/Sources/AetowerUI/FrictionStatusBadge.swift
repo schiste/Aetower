@@ -6,7 +6,7 @@ struct FrictionStatusBadge: View {
     var body: some View {
         Text(label)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.primary)
+            .foregroundStyle(AetowerDesign.Ink.primary)
             .accessibilityLabel("Friction: \(label)")
             .padding(.horizontal, 10)
             .padding(.vertical, 5)

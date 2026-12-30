@@ -47,7 +47,7 @@ struct EntityRow: View, Equatable {
                 .frame(width: 16)
 
             Text(row.displayName)
-                .font(.body.weight(.medium))
+                .font(AetowerDesign.Typography.reading.weight(.medium))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -71,7 +71,7 @@ struct EntityRow: View, Equatable {
                         .foregroundStyle(row.trendDirection.color)
                     Text(row.frictionText)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AetowerDesign.Ink.primary)
                         .contentTransition(.numericText())
                 }
             }
@@ -173,7 +173,7 @@ struct MonitorProcessRow: View, Equatable {
                 processCountText: "1"
             ) {
                 Text("—")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AetowerDesign.Ink.secondary)
                     .accessibilityLabel("Friction measured for the group")
             }
         }
@@ -213,7 +213,7 @@ struct GroupedEntityRow: View, Equatable {
                 .frame(width: 16)
 
             Text(row.displayName)
-                .font(.body.weight(.medium))
+                .font(AetowerDesign.Typography.reading.weight(.medium))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -253,7 +253,7 @@ struct GroupedEntityRow: View, Equatable {
                         .foregroundStyle(.secondary)
                     Text(row.frictionText)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AetowerDesign.Ink.primary)
                         .contentTransition(.numericText())
                 }
                 .help("Aggregate burden for grouped processes.")
@@ -398,7 +398,7 @@ private struct MonitorMetricColumns<Friction: View>: View {
 
     private func number(_ value: String, width: CGFloat, label: String) -> some View {
         Text(value)
-            .font(.callout.monospacedDigit())
+            .font(AetowerDesign.Typography.body.monospacedDigit())
             .lineLimit(1)
             .frame(width: width, alignment: .trailing)
             .accessibilityLabel("\(label) \(value)")

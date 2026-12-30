@@ -41,11 +41,11 @@ struct HorizonGraph: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(format(displayValue))
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AetowerDesign.Ink.primary)
                         .contentTransition(.numericText())
                     Text(displayTime.map(Self.timeLabel) ?? "now")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(AetowerDesign.Typography.caption.monospacedDigit())
+                        .foregroundStyle(AetowerDesign.Ink.secondary)
                 }
             }
 

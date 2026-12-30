@@ -168,10 +168,10 @@ public struct MenuBarSummaryView: View {
     }
 
     private func menuSparkline(_ title: String, samples: [Double], value: String, tone: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption.weight(.medium))
+        VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
+            Text(title).font(AetowerDesign.Typography.caption.weight(.medium))
             Text(value)
-                .font(.callout.weight(.semibold).monospacedDigit())
+                .font(AetowerDesign.Typography.body.weight(.semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             MetricCardSparkline(samples: samples, color: tone, hoverX: nil)
