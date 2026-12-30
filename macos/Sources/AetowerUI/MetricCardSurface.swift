@@ -87,7 +87,8 @@ struct MetricCardSparkline: View {
             let rect = geometry.frame(in: .local)
             ZStack {
                 if samples.count >= 2 {
-                    fillPath(in: rect)
+                    let normalized = normalizedSamples
+                    fillPath(in: rect, normalized: normalized)
                         .fill(
                             LinearGradient(
                                 colors: [color.opacity(0.18), color.opacity(0.02)],
@@ -97,21 +98,19 @@ struct MetricCardSparkline: View {
                         )
                         .opacity(drawProgress)
 
-                    sparklinePath(in: rect)
+                    sparklinePath(in: rect, normalized: normalized)
                         .trim(from: 0, to: drawProgress)
                         .stroke(contrast == .increased ? Color.primary : color, style: StrokeStyle(lineWidth: contrast == .increased ? 2.5 : 1.65, lineCap: .round, lineJoin: .round))
 
                     if let hoverX, let index = MetricCursor.index(x: hoverX, width: rect.width, count: samples.count) {
-                        let spot = point(for: normalizedSamples[index], index: index, count: samples.count, in: rect)
+                        let spot = point(for: normalized[index], index: index, count: samples.count, in: rect)
                         Path { path in
                             path.move(to: CGPoint(x: spot.x, y: rect.minY))
                             path.addLine(to: CGPoint(x: spot.x, y: rect.maxY))
                         }
-                        .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                        Circle()
-                            .fill(Color.primary)
-                            .frame(width: 6, height: 6)
-                            .position(spot)
+                        .stroke(Color.secondary, style: StrokeStyle(lineWidth: AetowerDesign.Stroke.hairline, dash: [3, 3]))
+                        Path(ellipseIn: CGRect(x: spot.x - 3, y: spot.y - 3, width: 6, height: 6))
+                            .fill(AetowerDesign.Ink.primary)
                     }
                 } else {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -126,8 +125,7 @@ struct MetricCardSparkline: View {
         }
     }
 
-    private func sparklinePath(in rect: CGRect) -> Path {
-        let normalized = normalizedSamples
+    private func sparklinePath(in rect: CGRect, normalized: [Double]) -> Path {
         return Path { path in
             guard let first = normalized.first else { return }
             path.move(to: point(for: first, index: 0, count: normalized.count, in: rect))
@@ -137,8 +135,7 @@ struct MetricCardSparkline: View {
         }
     }
 
-    private func fillPath(in rect: CGRect) -> Path {
-        let normalized = normalizedSamples
+    private func fillPath(in rect: CGRect, normalized: [Double]) -> Path {
         return Path { path in
             guard let first = normalized.first else { return }
             let firstPoint = point(for: first, index: 0, count: normalized.count, in: rect)
