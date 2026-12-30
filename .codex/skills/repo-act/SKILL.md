@@ -32,6 +32,13 @@ description: Use after repo-onboarding or Explore when moving from orientation i
 ## Validation Checklist
 
 - Run the fastest relevant test command first.
+- For SwiftUI changes, check the failing step of the GitHub `clones` job.
+  It runs source policy before duplicate detection. Use
+  `python3 -B scripts/quality-guard.py --mode pre-commit` for staged edits
+  and `python3 -B scripts/quality-guard.py --mode pre-push --diff-base <PR-base-SHA>`
+  for the committed branch. Put new system colors in `DesignTokens.swift`.
+  Once policy passes, compare with the jscpd version locked in
+  `tools/duplication` against the same base.
 - When `scripts/check-clones.sh` finds new Swift clones, rerun the matching
   jscpd comparison with `--reporters console-full` to locate both spans. If
   the change made duplicated view markup exact, extract a shared view instead
