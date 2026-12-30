@@ -1,5 +1,14 @@
 import SwiftUI
 
+enum MonitorChartLayout {
+    static let rowHeight: CGFloat = 30
+    static let height = 3 * rowHeight + 2 * AetowerDesign.Spacing.xs
+
+    static func columns<Card>(_ cards: [Card]) -> [ArraySlice<Card>] {
+        stride(from: 0, to: cards.count, by: 3).map { cards[$0...].prefix(3) }
+    }
+}
+
 enum TrendMetricStyle {
     case friction
     case cpu
@@ -7,6 +16,8 @@ enum TrendMetricStyle {
     case disk
     case network
     case energy
+    case wakeups
+    case gpu
 
     var color: Color {
         switch self {
@@ -16,6 +27,8 @@ enum TrendMetricStyle {
         case .disk: return AetowerDesign.Tone.disk
         case .network: return AetowerDesign.Tone.network
         case .energy: return AetowerDesign.Tone.energy
+        case .wakeups: return AetowerDesign.Tone.wakeups
+        case .gpu: return AetowerDesign.Tone.gpu
         }
     }
 }
@@ -25,6 +38,10 @@ enum TrendMetricValueAppearance {
     case ok
     case warning
     case danger
+
+    var weight: Font.Weight {
+        warningSymbol == nil ? .regular : .bold
+    }
 
     var warningSymbol: String? {
         switch self {
@@ -43,6 +60,7 @@ struct TrendMetricCard: View {
     let style: TrendMetricStyle
     let valueAppearance: TrendMetricValueAppearance
     let minHeight: CGFloat
+    let inline: Bool
     let sampleValueFormatter: (Double) -> String
     /// When set, the sparkline draws on a fixed `0...fixedCeiling` axis. `nil`
     /// keeps relative auto-scaling (the default for every caller except the
@@ -60,6 +78,7 @@ struct TrendMetricCard: View {
         valueAppearance: TrendMetricValueAppearance = .neutral,
         sampleValueFormatter: @escaping (Double) -> String = TrendMetricCard.defaultSampleFormatter,
         minHeight: CGFloat = 104,
+        inline: Bool = false,
         fixedCeiling: Double? = nil
     ) {
         self.title = title
@@ -70,6 +89,7 @@ struct TrendMetricCard: View {
         self.valueAppearance = valueAppearance
         self.sampleValueFormatter = sampleValueFormatter
         self.minHeight = minHeight
+        self.inline = inline
         self.fixedCeiling = fixedCeiling
     }
 
@@ -77,45 +97,37 @@ struct TrendMetricCard: View {
         let compact = minHeight < 110
         GeometryReader { geometry in
             let inset = AetowerDesign.Size.metricInset
-            let index = hoverX.flatMap {
-                MetricCursor.index(x: $0, width: geometry.size.width - 2 * inset, count: samples.count)
-            }
-            VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
+            let width = geometry.size.width - 2 * inset
+            if inline {
+                let labelWidth: CGFloat = 76
+                let valueWidth: CGFloat = 85
+                let pinWidth: CGFloat = 30
+                let reserved = inset + labelWidth + valueWidth + pinWidth + 2 * AetowerDesign.Spacing.xs
+                let plotWidth = max(32, geometry.size.width - reserved)
                 HStack(spacing: AetowerDesign.Spacing.xs) {
-                    Text(title)
-                        .font(AetowerDesign.Typography.body.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.9)
-                    if let symbol = valueAppearance.warningSymbol {
-                        Image(systemName: symbol).font(AetowerDesign.Typography.caption)
-                    }
+                    metricLabel.frame(width: labelWidth, alignment: .leading)
+                    plot.frame(width: plotWidth, height: 18)
+                    reading(width: plotWidth, size: 13)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .padding(.trailing, AetowerDesign.Spacing.xl)
-                Text(index.map { sampleValueFormatter(samples[$0]) } ?? value)
-                    .font(AetowerDesign.Typography.metricValue(size: compact ? 19 : 23, weight: .semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                    .foregroundStyle(AetowerDesign.Ink.primary)
-                if !compact {
-                    Text(subtitle)
-                        .font(AetowerDesign.Typography.caption)
-                        .foregroundStyle(AetowerDesign.Ink.secondary)
-                        .lineLimit(minHeight >= 150 ? 2 : 1)
-                }
-                MetricCardSparkline(samples: samples, color: style.color, hoverX: hoverX, fixedCeiling: fixedCeiling)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location): hoverX = location.x
-                        case .ended: hoverX = nil
-                        }
+                .padding(.leading, inset)
+                .padding(.trailing, pinWidth)
+                .frame(width: geometry.size.width, height: minHeight)
+            } else {
+                VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
+                    metricLabel.padding(.trailing, AetowerDesign.Spacing.xl)
+                    reading(width: width, size: compact ? 19 : 23)
+                    if !compact {
+                        Text(subtitle)
+                            .font(AetowerDesign.Typography.caption)
+                            .foregroundStyle(AetowerDesign.Ink.secondary)
+                            .lineLimit(minHeight >= 150 ? 2 : 1)
                     }
-                    .accessibilityHidden(true)
+                    plot
+                }
+                .padding(inset)
+                .frame(width: geometry.size.width, height: minHeight, alignment: .topLeading)
             }
-            .padding(AetowerDesign.Size.metricInset)
-            .frame(width: geometry.size.width, height: minHeight, alignment: .topLeading)
         }
         .frame(height: minHeight)
         .monitorSurface(AetowerDesign.Surface.chart, contrast: contrast)
@@ -123,6 +135,41 @@ struct TrendMetricCard: View {
         .accessibilityLabel(title)
         .accessibilityValue(summary)
         .help(summary)
+    }
+
+    private var metricLabel: some View {
+        HStack(spacing: AetowerDesign.Spacing.xs) {
+            Text(title)
+                .font(AetowerDesign.Typography.body.weight(valueAppearance.weight))
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
+            if let symbol = valueAppearance.warningSymbol {
+                Image(systemName: symbol).font(AetowerDesign.Typography.caption)
+            }
+        }
+    }
+
+    private func reading(width: CGFloat, size: CGFloat) -> some View {
+        let index = hoverX.flatMap { MetricCursor.index(x: $0, width: width, count: samples.count) }
+        return Text(index.map { sampleValueFormatter(samples[$0]) } ?? value)
+            .font(AetowerDesign.Typography.metricValue(size: size, weight: valueAppearance.weight))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .foregroundStyle(AetowerDesign.Ink.primary)
+    }
+
+    private var plot: some View {
+        MetricCardSparkline(samples: samples, color: style.color, hoverX: hoverX, fixedCeiling: fixedCeiling)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location): hoverX = location.x
+                case .ended: hoverX = nil
+                }
+            }
+            .accessibilityHidden(true)
     }
 
     private var summary: String {

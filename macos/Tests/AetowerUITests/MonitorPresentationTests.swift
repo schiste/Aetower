@@ -1,7 +1,23 @@
+import SwiftUI
 import XCTest
 @testable import AetowerUI
 
 final class MonitorPresentationTests: XCTestCase {
+    func testOverviewUsesTwoThreeRowColumnsBesideFriction() {
+        let metrics: [MonitorMetricCardFocus] = [.cpu, .memory, .disk, .network, .wakeups, .gpu]
+        let columns = MonitorChartLayout.columns(metrics).map { Array($0) }
+        XCTAssertEqual(columns, [[.cpu, .memory, .disk], [.network, .wakeups, .gpu]])
+        XCTAssertEqual(MonitorChartLayout.columns(Array(metrics.prefix(4))).last?.count, 1)
+        XCTAssertEqual(MonitorChartLayout.height, 3 * MonitorChartLayout.rowHeight + 2 * AetowerDesign.Spacing.xs)
+    }
+
+    func testOnlyStressedMetricsAreBold() {
+        XCTAssertEqual(TrendMetricValueAppearance.neutral.weight, .regular)
+        XCTAssertEqual(TrendMetricValueAppearance.ok.weight, .regular)
+        XCTAssertEqual(TrendMetricValueAppearance.warning.weight, .bold)
+        XCTAssertEqual(TrendMetricValueAppearance.danger.weight, .bold)
+    }
+
     func testScrubbingTracksActualWidthAndNearestSample() {
         for width: CGFloat in [96, 160, 912] {
             XCTAssertEqual(MetricCursor.index(x: -1, width: width, count: 5), 0)

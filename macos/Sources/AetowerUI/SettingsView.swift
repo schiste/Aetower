@@ -1108,7 +1108,7 @@ public struct SettingsView: View {
             }
 
             SettingsCard(
-                title: "Monitor rings",
+                title: "Monitor graphs",
                 subtitle: "Placement, focus, and graph scale for the seven metric cards."
             ) {
                 monitorMetricRingsControls
@@ -1208,14 +1208,14 @@ public struct SettingsView: View {
     private var monitorMetricRingsControls: some View {
         @Bindable var settings = settings
         return VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
-            Picker("Ring placement", selection: $settings.monitorMetricCardPlacement) {
+            Picker("Graph placement", selection: $settings.monitorMetricCardPlacement) {
                 ForEach(MonitorMetricCardPlacement.allCases) { placement in
                     Text(placement.title).tag(placement)
                 }
             }
             .pickerStyle(.segmented)
 
-            Picker("Focused ring", selection: $settings.monitorMetricCardFocus) {
+            Picker("Focused graph", selection: $settings.monitorMetricCardFocus) {
                 ForEach(MonitorMetricCardFocus.allCases) { focus in
                     Text(focus.title).tag(focus)
                 }
@@ -1224,15 +1224,15 @@ public struct SettingsView: View {
             .disabled(!settings.monitorMetricCardPlacement.supportsFocusedMetric)
 
             Text(settings.monitorMetricCardPlacement.supportsFocusedMetric
-                ? "Top and bottom placements can pin one full-width ring, or switch back to all rings."
-                : "Left and right placements use a compact vertical rail and always show all rings.")
+                ? "Friction appears beside two columns of smaller graphs. Pin any graph to expand it."
+                : "Left and right placements use a compact vertical rail and always show all graphs.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             SettingDivider()
 
-            Toggle("Use fixed 0-100 ring scale (%)", isOn: $settings.metricRingsFixedScaling)
-            Text("CPU, memory, GPU, and friction draw against 0-100. Disk, network, and wakeups use fixed danger-threshold axes. Turn this off to auto-scale each ring to its recent range.")
+            Toggle("Use fixed graph scales", isOn: $settings.metricRingsFixedScaling)
+            Text("CPU, memory, GPU, and friction draw against 0-100. Disk, network, and wakeups use fixed danger-threshold axes. Turn this off to auto-scale each graph to its recent range.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

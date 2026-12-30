@@ -2241,7 +2241,7 @@ public struct MainListView: View {
                     ? "wakeup storm band · \(trendWindowLabel(sampleCount: wakeupSamples.count))"
                     : "current host wakeup rate · \(trendWindowLabel(sampleCount: wakeupSamples.count))",
                 samples: wakeupSamples,
-                style: .friction,
+                style: .wakeups,
                 valueAppearance: monitorWakeupAppearance(host),
                 sampleValueFormatter: { formatWakeups(Float($0)) },
                 fixedScaleSampleValueFormatter: nil,
@@ -2254,7 +2254,7 @@ public struct MainListView: View {
                 fixedScaleValue: usingGpuPercent ? String(format: "%.0f%%", host.gpuPercent) : nil,
                 subtitle: "\(hostGPUSummary(host)) · \(trendWindowLabel(sampleCount: gpuSamples.count))",
                 samples: gpuSamples,
-                style: .energy,
+                style: .gpu,
                 valueAppearance: monitorGPUAppearance(host),
                 sampleValueFormatter: usingGpuPercent
                     ? { String(format: "%.0f%%", $0) }
@@ -2319,9 +2319,9 @@ public struct MainListView: View {
         case .network:
             return .network
         case .wakeups:
-            return .friction
+            return .wakeups
         case .gpu:
-            return .energy
+            return .gpu
         case .all:
             return .friction
         }
@@ -2441,11 +2441,20 @@ public struct MainListView: View {
                 monitorMetricCard(card, minHeight: 168, allowsPinning: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: AetowerDesign.Spacing.sm), count: visibleCards.count), spacing: AetowerDesign.Spacing.sm) {
-                    ForEach(visibleCards) { card in
-                        monitorMetricCard(card, minHeight: 94, allowsPinning: true)
+                let columns = MonitorChartLayout.columns(visibleCards.filter { $0.id != .friction })
+                HStack(alignment: .top, spacing: AetowerDesign.Spacing.sm) {
+                    if let friction = visibleCards.first(where: { $0.id == .friction }) {
+                        monitorMetricCard(friction, minHeight: MonitorChartLayout.height, allowsPinning: true)
+                    }
+                    ForEach(columns.indices, id: \.self) { index in
+                        VStack(spacing: AetowerDesign.Spacing.xs) {
+                            ForEach(columns[index]) { card in
+                                monitorMetricCard(card, minHeight: MonitorChartLayout.rowHeight, allowsPinning: true, inline: true)
+                            }
+                        }
                     }
                 }
+                .frame(height: MonitorChartLayout.height, alignment: .top)
             }
         }
     }
@@ -2453,7 +2462,8 @@ public struct MainListView: View {
     private func monitorMetricCard(
         _ card: MonitorMetricCardDescriptor,
         minHeight: CGFloat,
-        allowsPinning: Bool = false
+        allowsPinning: Bool = false,
+        inline: Bool = false
     ) -> some View {
         let fixedScaling = settings.metricRingsFixedScaling
         let fixedCeiling = fixedScaling && card.fixedCeiling > 0 ? card.fixedCeiling : nil
@@ -2466,6 +2476,7 @@ public struct MainListView: View {
             valueAppearance: card.valueAppearance,
             sampleValueFormatter: monitorMetricSampleFormatter(card, fixedScaling: fixedScaling),
             minHeight: minHeight,
+            inline: inline,
             fixedCeiling: fixedCeiling
         )
         .id("\(card.id.rawValue)-scale-\(fixedCeiling ?? -1)")
@@ -2527,7 +2538,7 @@ public struct MainListView: View {
             }
         } label: {
             Image(systemName: isFocused ? "pin.slash.fill" : "pin.fill")
-                .font(.system(size: 10, weight: .semibold))
+                .font(AetowerDesign.Typography.caption)
                 .foregroundStyle(isFocused ? Color.accentColor : Color.secondary)
                 .frame(width: 26, height: 26)
                 .contentShape(Rectangle())

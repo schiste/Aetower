@@ -58,7 +58,7 @@ public enum MonitorMetricCardFocus: String, CaseIterable, Hashable, Identifiable
 
     public var title: String {
         switch self {
-        case .all: return "All rings"
+        case .all: return "All graphs"
         case .friction: return "Friction"
         case .cpu: return "CPU"
         case .memory: return "Memory"
@@ -559,7 +559,7 @@ public final class SettingsStore {
         self.operatorSafeModeEnabled = defaults.object(forKey: Self.operatorSafeModeEnabledKey) as? Bool ?? true
         self.monitorMetricCardPlacement = MonitorMetricCardPlacement(
             rawValue: defaults.string(forKey: Self.monitorMetricCardPlacementKey) ?? ""
-        ) ?? .top
+        ) ?? .bottom
         self.monitorMetricCardFocus = MonitorMetricCardFocus(
             rawValue: defaults.string(forKey: Self.monitorMetricCardFocusKey) ?? ""
         ) ?? .all
@@ -990,7 +990,7 @@ extension SettingsStore {
         energyCurrencySymbol = "$"
         appearanceMode = "system"
         operatorSafeModeEnabled = true
-        monitorMetricCardPlacement = .top
+        monitorMetricCardPlacement = .bottom
         monitorMetricCardFocus = .all
         metricRingsFixedScaling = false
         storageScheduledScansEnabled = false
