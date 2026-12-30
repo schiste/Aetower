@@ -224,7 +224,10 @@ struct MonitorLiveEntityRow: View {
         HStack(spacing: MonitorColumnLayout.spacing) {
             MonitorProcessIcon(
                 kind: row.entityKind,
-                source: MonitorIconSource(path: row.executablePath, bundleID: row.bundleId, pid: row.primaryPid)
+                source: MonitorIconSource(
+                    path: row.executablePath, bundleID: row.bundleId, pid: row.primaryPid,
+                    agent: MonitorAgentIcon(kind: row.entityKind, name: row.displayName)
+                )
             )
 
             HStack(spacing: AetowerDesign.Spacing.xs) {

@@ -2,10 +2,32 @@ import AetowerBridge
 import AppKit
 import SwiftUI
 
+enum MonitorAgentIcon: String, Sendable {
+    case chatgpt
+    case claude
+
+    init?(kind: EntityKind, name: String) {
+        guard kind == .aiAgent else { return nil }
+        switch name {
+        case "Codex": self = .chatgpt
+        case "Claude Code": self = .claude
+        default: return nil
+        }
+    }
+
+    var applicationIDs: [String] {
+        switch self {
+        case .chatgpt: return ["com.openai.chat", "com.openai.codex"]
+        case .claude: return ["com.anthropic.claudefordesktop", "com.anthropic.claude"]
+        }
+    }
+}
+
 struct MonitorIconSource: Equatable, Sendable {
     let path: String?
     let bundleID: String?
     let pid: UInt32?
+    var agent: MonitorAgentIcon? = nil
 
     // A helper inside a nested bundle belongs to the outer application.
     var applicationPath: String? {
@@ -44,6 +66,7 @@ actor MonitorIconStore {
 
     func image(for source: MonitorIconSource) -> CGImage? {
         guard !Task.isCancelled else { return nil }
+        if let agent = source.agent, let image = providerIcon(agent) { return image }
         if let path = source.applicationPath, let icon = icon(at: path) { return icon }
         if let pid = source.pid, pid > 0, let id = pid_t(exactly: pid),
            let app = NSRunningApplication(processIdentifier: id),
@@ -52,8 +75,27 @@ actor MonitorIconStore {
            let icon = icon(at: url.path) {
             return icon
         }
-        guard let identifier = source.registeredID,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier),
+        return source.registeredID.flatMap { registeredIcon($0) }
+    }
+
+    private func providerIcon(_ agent: MonitorAgentIcon) -> CGImage? {
+        let key = agent.rawValue as NSString
+        if let cached = images.object(forKey: key) { return cached }
+        for identifier in agent.applicationIDs {
+            if let image = registeredIcon(identifier) {
+                images.setObject(image, forKey: key)
+                return image
+            }
+        }
+        // Optional per-user logo for CLI-only installations.
+        let url = URL.applicationSupportDirectory
+            .appending(path: "Aetower/Icons/\(agent.rawValue).png")
+        guard let local = NSImage(contentsOf: url) else { return nil }
+        return cache(local, key: key)
+    }
+
+    private func registeredIcon(_ identifier: String) -> CGImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier),
               url.isFileURL else { return nil }
         return icon(at: url.path)
     }
@@ -62,10 +104,13 @@ actor MonitorIconStore {
         if let image = images.object(forKey: path as NSString) { return image }
         guard path.lowercased().hasSuffix(".app"),
               Bundle(path: path)?.executableURL != nil else { return nil }
-        let icon = NSWorkspace.shared.icon(forFile: path)
+        return cache(NSWorkspace.shared.icon(forFile: path), key: path as NSString)
+    }
+
+    private func cache(_ icon: NSImage, key: NSString) -> CGImage? {
         var rect = CGRect(x: 0, y: 0, width: 64, height: 64)
         guard let image = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
-        images.setObject(image, forKey: path as NSString)
+        images.setObject(image, forKey: key)
         return image
     }
 }
@@ -87,7 +132,8 @@ struct MonitorProcessIcon: View {
             kind: entity.entityKind,
             source: MonitorIconSource(
                 path: entity.executablePath, bundleID: entity.bundleId,
-                pid: entity.components.first?.processId ?? entity.processLineage.first?.pid
+                pid: entity.components.first?.processId ?? entity.processLineage.first?.pid,
+                agent: MonitorAgentIcon(kind: entity.entityKind, name: entity.displayName)
             ),
             size: size
         )

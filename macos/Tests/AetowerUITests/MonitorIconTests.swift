@@ -2,6 +2,13 @@ import XCTest
 @testable import AetowerUI
 
 final class MonitorIconTests: XCTestCase {
+    func testOnlyRecognizedAgentRowsUseProviderLogos() {
+        XCTAssertEqual(MonitorAgentIcon(kind: .aiAgent, name: "Codex"), .chatgpt)
+        XCTAssertEqual(MonitorAgentIcon(kind: .aiAgent, name: "Claude Code"), .claude)
+        XCTAssertNil(MonitorAgentIcon(kind: .aiAgent, name: "Codex Helper"))
+        XCTAssertNil(MonitorAgentIcon(kind: .app, name: "Codex"))
+    }
+
     func testNestedHelperUsesContainingApplication() {
         let source = MonitorIconSource(
             path: "/Applications/My Browser.app/Contents/Helpers/X.app/Contents/MacOS/X",

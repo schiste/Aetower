@@ -146,7 +146,10 @@ struct MonitorProcessRow: View, Equatable {
         ) { _ in
             MonitorProcessIcon(
                 kind: row.owner.entityKind,
-                source: MonitorIconSource(path: row.executablePath, bundleID: nil, pid: row.pid)
+                source: MonitorIconSource(
+                    path: row.executablePath, bundleID: nil, pid: row.pid,
+                    agent: MonitorAgentIcon(kind: row.owner.entityKind, name: row.owner.displayName)
+                )
             )
 
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xxs) {
