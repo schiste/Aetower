@@ -21,6 +21,10 @@ description: Use after repo-onboarding or Explore when moving from orientation i
 ## Validation Checklist
 
 - Run the fastest relevant test command first.
+- When `scripts/check-clones.sh` finds new Swift clones, rerun the matching
+  jscpd comparison with `--reporters console-full` to locate both spans. If
+  the change made duplicated view markup exact, extract a shared view instead
+  of updating the baseline.
 - Exercise null/error returns in FFI ownership wrappers before app adoption;
   reject null handles before constructing an owner.
 - For independent drafts that share files or introduce checks for each other,
