@@ -4,8 +4,28 @@ import AetowerBridge
 public struct MenuBarSummaryView: View {
     let state: AppState
 
+    @Environment(\.openWindow) private var openWindow
+    let select: (WorkspaceTab) -> Void
+
     public init(state: AppState) {
+        self.init(state: state) { tab in
+            if let url = URL(string: "aetower://tab/\(tab.rawValue)") { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    public init(state: AppState, select: @escaping (WorkspaceTab) -> Void) {
         self.state = state
+        self.select = select
+    }
+
+    private func show(_ tab: WorkspaceTab) {
+        select(tab)
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.orderedWindows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "workspace")
+        }
     }
 
     public var body: some View {
@@ -14,6 +34,7 @@ public struct MenuBarSummaryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Aetower")
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
 
             sparklineRow
 
@@ -81,7 +102,8 @@ public struct MenuBarSummaryView: View {
 
             if let top = rows.first {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Top friction")
+                    Text("Highest friction")
+                        .accessibilityAddTraits(.isHeader)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(top.displayName)
@@ -110,13 +132,13 @@ public struct MenuBarSummaryView: View {
             }
             .buttonStyle(.bordered)
 
-            Button("Open Settings") {
-                NSApp.activate(ignoringOtherApps: true)
-            }
+            Button("Open Monitor") { show(.monitor) }
+                .buttonStyle(.bordered)
+            Button("Open Settings") { show(.settings) }
             .buttonStyle(.bordered)
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 310)
     }
 
     private var sparklineRow: some View {
@@ -146,19 +168,19 @@ public struct MenuBarSummaryView: View {
     }
 
     private func menuSparkline(_ title: String, samples: [Double], value: String, tone: Color) -> some View {
-        MetricCardSurface(tone: tone, samples: samples, minHeight: 46) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(value)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(tone)
-            }
-        } hoverOverlay: {
-            EmptyView()
+        VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
+            Text(title).font(AetowerDesign.Typography.caption.weight(.medium))
+            Text(value)
+                .font(AetowerDesign.Typography.body.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            MetricCardSparkline(samples: samples, color: tone, hoverX: nil)
+                .frame(height: 22)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 }
 

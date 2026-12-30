@@ -412,7 +412,7 @@ private struct ActivityWorkspaceView: View {
                     activityMetric(
                         "Critical",
                         value: "\(criticalEventCount)",
-                        detail: "\(warningEventCount) warning event(s)",
+                        detail: "\(warningEventCount) warnings",
                         systemImage: "exclamationmark.triangle",
                         tone: criticalEventCount > 0 ? .red : timelineTint
                     )
@@ -433,14 +433,14 @@ private struct ActivityWorkspaceView: View {
                     activityMetric(
                         "Last load",
                         value: String(format: "%.0f ms", state.historyLastLoadDurationMillis),
-                        detail: state.historyLoadStatus ?? "history loader idle",
+                        detail: state.historyLoadStatus ?? "Waiting for history",
                         systemImage: "speedometer",
                         tone: state.historyLastLoadDurationMillis > 750 ? .orange : .green
                     )
                     activityMetric(
                         "Safe mode",
                         value: settings.operatorSafeModeEnabled ? "On" : "Off",
-                        detail: settings.operatorSafeModeEnabled ? "bounded heavy views" : "full detail by default",
+                        detail: settings.operatorSafeModeEnabled ? "Summaries first" : "Full details",
                         systemImage: "shield.lefthalf.filled",
                         tone: settings.operatorSafeModeEnabled ? .green : .orange
                     )
@@ -467,10 +467,7 @@ private struct ActivityWorkspaceView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(recentEvents, id: \.id) { event in
                         HStack(alignment: .top, spacing: 10) {
-                            Circle()
-                                .fill(timelineSeverityColor(event.severity))
-                                .frame(width: 9, height: 9)
-                                .padding(.top, 6)
+                            TimelineSeverityMark(severity: event.severity)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 7) {
                                     Text(event.title)
@@ -484,15 +481,16 @@ private struct ActivityWorkspaceView: View {
                                 }
                                 if !event.detail.isEmpty {
                                     Text(event.detail)
-                                        .font(.caption)
+                                        .font(AetowerDesign.Typography.body)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Text(relativeActivityTime(event.timestampMillis))
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                                    .font(AetowerDesign.Typography.caption)
+                                    .foregroundStyle(AetowerDesign.Ink.secondary)
                             }
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .padding(.top, 6)
@@ -621,27 +619,7 @@ private struct ActivityWorkspaceView: View {
         systemImage: String,
         tone: Color
     ) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .foregroundStyle(tone)
-                Text(title.uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Text(value)
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
-                .foregroundStyle(tone)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(detail)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .lineLimit(2)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
-        .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        AetowerMetricTile(title, value: value, detail: detail, systemImage: systemImage, tone: tone, minHeight: 88)
     }
 
     private func activityDetailLine(_ title: String, _ value: String) -> some View {
@@ -806,14 +784,6 @@ private struct ActivityWorkspaceView: View {
             return timelineTint
         case .storage:
             return storageTint
-        }
-    }
-
-    private func timelineSeverityColor(_ severity: TimelineSeverity) -> Color {
-        switch severity {
-        case .info: return .blue
-        case .warning: return .orange
-        case .critical: return .red
         }
     }
 
@@ -1146,7 +1116,7 @@ struct AetowerApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "workspace") {
             TabView(selection: $nav.workspace) {
                 MainListView(state: state, settings: settings)
                     .tabItem {
@@ -1282,7 +1252,7 @@ struct AetowerApp: App {
             }
         }
         MenuBarExtra(menuBarDisplayTitle, systemImage: "bolt.fill", isInserted: $menuBarExtraInserted) {
-            MenuBarSummaryView(state: state)
+            MenuBarSummaryView(state: state) { nav.select($0) }
         }
         .onChange(of: menuBarExtraInserted) { _, newValue in
             if settings.showMenuBarExtra != newValue {

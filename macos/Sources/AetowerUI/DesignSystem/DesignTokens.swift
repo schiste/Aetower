@@ -38,7 +38,8 @@ public enum AetowerDesign {
     // MARK: - Sizing
 
     public enum Size {
-        public static let controlHeight: CGFloat = 28
+        public static let metricInset: CGFloat = 9
+        public static let controlHeight: CGFloat = 30
         public static let minTouchTarget: CGFloat = 32
         public static let iconSlot: CGFloat = 24
         public static let sidebarWidth: CGFloat = 188
@@ -58,14 +59,16 @@ public enum AetowerDesign {
     // MARK: - Typography
 
     public enum Typography {
+        public static let pageTitle: Font = .title3.weight(.semibold)
+        public static let reading: Font = .body
         public static let sectionTitle: Font = .headline
         public static let controlLabel: Font = .subheadline.weight(.medium)
         public static let body: Font = .callout
         public static let caption: Font = .caption
-        public static let metadata: Font = .caption2
-        public static let metadataStrong: Font = .caption2.weight(.semibold)
+        public static let metadata: Font = .caption
+        public static let metadataStrong: Font = .caption.weight(.semibold)
         public static let data: Font = .caption.monospacedDigit()
-        public static let dataSmall: Font = .caption2.monospacedDigit()
+        public static let dataSmall: Font = .caption.monospacedDigit()
 
         public static func metricValue(size: CGFloat = 28, weight: Font.Weight = .bold) -> Font {
             .system(size: size, weight: weight, design: .rounded)
@@ -106,6 +109,15 @@ public enum AetowerDesign {
     }
 
     // MARK: - Metric Tone Colors
+
+    enum ProcessIcon {
+        static let application: Color = .blue
+        static let browser: Color = .cyan
+        static let daemon: Color = .indigo
+        static let terminal: Color = .green
+        static let agent: Color = .purple
+        static let service: Color = .teal
+    }
 
     public enum Tone {
         public static let friction: Color = .orange
@@ -152,7 +164,7 @@ public enum AetowerDesign {
     public enum Ink {
         public static let primary: Color = .primary
         public static let secondary: Color = .secondary
-        public static let tertiary: Color = Color.secondary.opacity(0.68)
+        public static let tertiary: Color = Color.secondary
         public static let inverse: Color = .white
     }
 
@@ -163,6 +175,8 @@ public enum AetowerDesign {
         public static let rowHover = Color.secondary.opacity(0.08)
         public static let rowSelected = Color.accentColor.opacity(0.10)
         public static let card = Color.clear
+        public static let input = Color(nsColor: .textBackgroundColor)
+        public static let chart = Color(nsColor: .controlBackgroundColor)
         public static let control = Color.secondary.opacity(0.05)
         public static let cardHover = Color.secondary.opacity(0.09)
         public static let badge = Color.secondary.opacity(0.08)

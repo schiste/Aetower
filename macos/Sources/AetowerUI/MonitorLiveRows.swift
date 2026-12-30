@@ -217,35 +217,32 @@ struct MonitorLiveEntityRow: View {
     let isSelected: Bool
     var isNotResponding = false
 
+    @State private var hovered = false
+    @Environment(\.monitorCompactColumns) private var compact
+
     var body: some View {
         HStack(spacing: MonitorColumnLayout.spacing) {
-            Circle()
-                .fill(row.anomalyDetected ? AetowerDesign.Status.error : AetowerDesign.Tone.friction)
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-                .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
+            MonitorProcessIcon(
+                kind: row.entityKind,
+                source: MonitorIconSource(
+                    path: row.executablePath, bundleID: row.bundleId, pid: row.primaryPid,
+                    agent: MonitorAgentIcon(kind: row.entityKind, name: row.displayName)
+                )
+            )
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: AetowerDesign.Spacing.xs) {
-                    Text(row.displayName)
-                        .font(AetowerDesign.Typography.controlLabel)
-                        .foregroundStyle(AetowerDesign.Ink.primary)
-                        .lineLimit(1)
-                    if isNotResponding {
-                        NotRespondingBadge()
-                    }
-                    if row.isForeground {
-                        AetowerBadge("Foreground", tone: AetowerDesign.Tone.cpu)
-                    }
-                    if row.anomalyDetected {
-                        AetowerBadge("Anomaly", tone: AetowerDesign.Status.error)
-                    }
+            HStack(spacing: AetowerDesign.Spacing.xs) {
+                Text(row.displayName)
+                    .font(AetowerDesign.Typography.reading.weight(.medium))
+                    .foregroundStyle(AetowerDesign.Ink.primary)
+                    .lineLimit(1)
+                if isNotResponding {
+                    NotRespondingBadge()
                 }
-                if let bundleId = row.bundleId {
-                    Text(bundleId)
-                        .font(AetowerDesign.Typography.metadata)
-                        .foregroundStyle(AetowerDesign.Ink.secondary)
-                        .lineLimit(1)
+                if row.isForeground {
+                    AetowerBadge("Foreground", tone: AetowerDesign.Tone.cpu)
+                }
+                if row.anomalyDetected {
+                    AetowerBadge("Anomaly", tone: AetowerDesign.Status.error)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -258,40 +255,63 @@ struct MonitorLiveEntityRow: View {
                 formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes)),
                 width: MonitorColumnLayout.memoryWidth
             )
-            metric(
-                formatWakeups(row.wakeupsPerSecond),
-                width: MonitorColumnLayout.wakeupsWidth
-            )
-            metric(String(row.processCount), width: MonitorColumnLayout.processCountWidth)
-            metric(String(format: "%.1f", row.frictionScore), width: MonitorColumnLayout.frictionWidth)
+            if !compact {
+                metric(
+                    formatWakeups(row.wakeupsPerSecond),
+                    width: MonitorColumnLayout.wakeupsWidth
+                )
+                metric(String(row.processCount), width: MonitorColumnLayout.processCountWidth)
+            }
+            HStack(spacing: AetowerDesign.Spacing.xs) {
+                Image(systemName: severityIcon)
+                    .font(AetowerDesign.Typography.caption)
+                    .foregroundStyle(row.frictionScore >= 40 ? AetowerDesign.frictionColor(row.frictionScore) : AetowerDesign.Ink.secondary)
+                Text(String(format: "%.1f", row.frictionScore))
+                    .font(AetowerDesign.Typography.reading.weight(.semibold).monospacedDigit())
+            }
+            .frame(width: MonitorColumnLayout.frictionWidth, alignment: .trailing)
+            .help(AetowerDesign.frictionLabel(row.frictionScore))
 
-            Color.clear
+            Image(systemName: "chevron.right")
+                .font(AetowerDesign.Typography.caption.weight(.semibold))
+                .foregroundStyle(AetowerDesign.Ink.secondary)
+                .opacity(hovered || isSelected ? 1 : 0)
                 .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, AetowerDesign.Spacing.sm)
         .padding(.vertical, AetowerDesign.Spacing.xs)
-        .background(
-            isSelected ? AetowerDesign.Surface.rowSelected : Color.clear,
-            in: RoundedRectangle(cornerRadius: AetowerDesign.Radius.sm)
-        )
+        .frame(minHeight: 32)
+        .monitorRowMarks(selected: isSelected, hovered: hovered)
+        .onHover { hovered = $0 }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("Show process details")
         .accessibilityLabel(
-            "\(row.displayName)\(isNotResponding ? ", Not responding" : ""), "
+            "\(row.displayName)\(row.isForeground ? ", foreground" : "")\(row.anomalyDetected ? ", anomaly" : "")\(isNotResponding ? ", Not responding" : ""), "
                 + "CPU \(String(format: "%.1f", row.cpuPercent)) percent, "
                 + "memory \(formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes))), "
                 + "wakeups \(formatWakeups(row.wakeupsPerSecond)), "
-                + "PIDs \(row.processCount), friction \(String(format: "%.1f", row.frictionScore))"
+                + "processes \(row.processCount), friction \(AetowerDesign.frictionLabel(row.frictionScore)) \(String(format: "%.1f", row.frictionScore))"
         )
+    }
+
+    private var severityIcon: String {
+        switch row.frictionScore {
+        case 75...: return "exclamationmark.octagon.fill"
+        case 40...: return "exclamationmark.triangle.fill"
+        case 15...: return "circle.lefthalf.filled"
+        default: return "circle"
+        }
     }
 
     private func metric(_ value: String, width: CGFloat) -> some View {
         Text(value)
-            .font(AetowerDesign.Typography.compactData(size: 11, weight: .medium))
+            .font(AetowerDesign.Typography.reading)
             .foregroundStyle(AetowerDesign.Ink.primary)
             .monospacedDigit()
             .lineLimit(1)
-            .frame(width: width, alignment: .center)
+            .frame(width: width, alignment: .trailing)
     }
 }

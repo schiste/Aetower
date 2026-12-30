@@ -204,6 +204,18 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.cloudflareOAuthRedirectURI, "aetower://oauth/cloudflare/callback")
     }
 
+    func testMonitorDefaultsToBottomAndRespectsSavedPlacement() {
+        let suiteName = "AetowerSettingsTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertEqual(store.monitorMetricCardPlacement, .bottom)
+        XCTAssertEqual(store.monitorMetricCardFocus, .all)
+        store.monitorMetricCardPlacement = .top
+        XCTAssertEqual(SettingsStore(defaults: defaults).monitorMetricCardPlacement, .top)
+    }
+
     func testMetricRingFixedScalingPreferencePersists() {
         let suiteName = "AetowerSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

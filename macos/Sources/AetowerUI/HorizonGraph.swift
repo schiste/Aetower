@@ -41,11 +41,11 @@ struct HorizonGraph: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(format(displayValue))
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(tone)
+                        .foregroundStyle(AetowerDesign.Ink.primary)
                         .contentTransition(.numericText())
                     Text(displayTime.map(Self.timeLabel) ?? "now")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .font(AetowerDesign.Typography.caption.monospacedDigit())
+                        .foregroundStyle(AetowerDesign.Ink.secondary)
                 }
             }
 
@@ -64,14 +64,11 @@ struct HorizonGraph: View {
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let location):
-                                hoverX = location.x
-                                let width = geometry.size.width
-                                guard series.samples.count > 1, width > 0 else {
-                                    hoverIndex = nil
-                                    return
-                                }
-                                let ratio = max(0, min(1, location.x / width))
-                                hoverIndex = Int((ratio * Double(series.samples.count - 1)).rounded())
+                                // MetricCardSurface insets the plot by six points on each edge.
+                                hoverX = location.x - 6
+                                hoverIndex = MetricCursor.index(
+                                    x: location.x - 6, width: geometry.size.width - 12, count: series.samples.count
+                                )
                             case .ended:
                                 hoverX = nil
                                 hoverIndex = nil
@@ -79,7 +76,9 @@ struct HorizonGraph: View {
                         }
                 }
             }
+            .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     /// Bucket the raw series into at most `maxPoints` points (mean per bucket),

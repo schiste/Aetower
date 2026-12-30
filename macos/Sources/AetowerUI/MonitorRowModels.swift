@@ -42,7 +42,6 @@ struct MonitorEntityRowModel: Identifiable, Equatable {
     let id: String
     let entity: EntitySnapshot
     let origin: ProcessOriginSummary
-    let iconName: String
     let displayName: String
     let cpuText: String
     let memoryText: String
@@ -64,7 +63,6 @@ struct MonitorEntityRowModel: Identifiable, Equatable {
         self.id = entity.entityId
         self.entity = entity
         self.origin = origin
-        self.iconName = Self.iconName(for: entity.entityKind)
         self.displayName = entity.displayName
         self.cpuText = String(format: "%.1f%%", entity.metrics.cpuPercent)
         self.memoryText = formatBytes(entityEffectiveMemoryBytes(entity))
@@ -155,25 +153,12 @@ struct MonitorEntityRowModel: Identifiable, Equatable {
         if delta < -2 { return .down }
         return .flat
     }
-
-    static func iconName(for kind: EntityKind) -> String {
-        switch kind {
-        case .app: return "app.fill"
-        case .browser: return "globe"
-        case .daemon: return "gearshape.2.fill"
-        case .terminalSession: return "terminal.fill"
-        case .aiAgent: return "cpu.fill"
-        case .service: return "server.rack"
-        case .unknown: return "questionmark.circle"
-        }
-    }
 }
 
 struct MonitorGroupRowModel: Identifiable, Equatable {
     let id: String
     let group: EntityGroup
     let origin: ProcessOriginSummary
-    let iconName: String
     let displayName: String
     let memberOverflowText: String?
     let burdenLeaderText: String?
@@ -192,7 +177,6 @@ struct MonitorGroupRowModel: Identifiable, Equatable {
         self.id = group.id
         self.group = group
         self.origin = origin
-        self.iconName = MonitorEntityRowModel.iconName(for: group.root.entityKind)
         self.displayName = group.root.displayName
         self.memberOverflowText = group.members.count > 1 ? "+\(group.members.count - 1)" : nil
         self.burdenLeaderText = leaderAnnotation.text
@@ -256,6 +240,7 @@ struct MonitorProcessRowModel: Identifiable, Equatable {
     let id: String
     let ownerEntityID: String
     let owner: EntitySnapshot
+    let executablePath: String?
     let commandLine: String?
     let pid: UInt32
     let startTimeMillis: UInt64
@@ -272,6 +257,7 @@ struct MonitorProcessRowModel: Identifiable, Equatable {
         self.id = reference.id
         self.ownerEntityID = reference.owner.entityId
         self.owner = reference.owner
+        self.executablePath = reference.executablePath
         self.commandLine = reference.commandLine
         self.pid = reference.pid
         self.startTimeMillis = reference.startTimeMillis

@@ -19,10 +19,11 @@ struct StorageDiskMap<Table: View>: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
+                .accessibilityLabel("Storage view")
                 .frame(width: 220)
             }
 
-            Text("The table opens first for responsiveness. Switch to Full disk or Treemap when you want the heavier visual map.")
+            Text("Choose a folder to explore its contents or a file to reveal it in Finder.")
                 .font(AetowerDesign.Typography.caption)
                 .foregroundStyle(AetowerDesign.Storage.secondaryLabel)
                 .fixedSize(horizontal: false, vertical: true)
@@ -167,12 +168,14 @@ struct StorageDiskMap<Table: View>: View {
 
             ForEach(breadcrumbs) { node in
                 Image(systemName: "chevron.right")
+                    .accessibilityHidden(true)
                     .font(AetowerDesign.Typography.metadata)
                     .foregroundStyle(AetowerDesign.Storage.tertiaryLabel)
                 Button(node.label) {
                     navigation.selectedID = node.id
                 }
                 .buttonStyle(.borderless)
+                .accessibilityAddTraits(navigation.selectedID == node.id ? .isSelected : [])
                 .controlSize(.small)
             }
 
@@ -259,6 +262,9 @@ struct StorageDiskMap<Table: View>: View {
         }
         .buttonStyle(.plain)
         .position(x: usableRect.midX, y: usableRect.midY)
+        .accessibilityLabel(node.label)
+        .accessibilityValue("\(storageFileSize(node.sizeBytes)), \(Int((share * 100).rounded())) percent of displayed total")
+        .accessibilityHint(node.children.isEmpty ? "Reveal in Finder" : "Show contents")
         .help("\(node.path) · \(storageFileSize(node.sizeBytes)) · \(Int((share * 100).rounded()))% of displayed total")
     }
 
@@ -322,6 +328,9 @@ struct StorageDiskMap<Table: View>: View {
             .overlay(AetowerDesign.Storage.tileBorder(color, expanded: false))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(node.label)
+        .accessibilityValue("\(storageFileSize(node.sizeBytes)), \(node.itemCount) items, \(node.fileType)")
+        .accessibilityHint(node.children.isEmpty ? "Reveal in Finder" : "Show contents")
         .help(node.path)
     }
 

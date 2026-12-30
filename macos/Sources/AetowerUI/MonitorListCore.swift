@@ -51,15 +51,28 @@ enum SortKey: String, CaseIterable, Identifiable {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var monitorCompactColumns = false
+}
+
+enum MonitorCursor {
+    /// Resolve identity at keypress time because a refresh can reorder or remove rows.
+    static func destination(ids: [String], selected: String?, step: Int) -> Int? {
+        guard !ids.isEmpty else { return nil }
+        guard let selected, let current = ids.firstIndex(of: selected) else { return 0 }
+        return max(0, min(ids.count - 1, current + step))
+    }
+}
+
 enum MonitorColumnLayout {
     static let spacing: CGFloat = 6
-    static let leadingAccessoryWidth: CGFloat = 16
+    static let leadingAccessoryWidth: CGFloat = 22
     static let trailingAccessoryWidth: CGFloat = 16
     static let cpuWidth: CGFloat = 64
     static let memoryWidth: CGFloat = 84
-    static let wakeupsWidth: CGFloat = 72
+    static let wakeupsWidth: CGFloat = 82
     static let processCountWidth: CGFloat = 56
-    static let frictionWidth: CGFloat = 68
+    static let frictionWidth: CGFloat = 76
 }
 
 enum ListMode: String, CaseIterable, Identifiable {
