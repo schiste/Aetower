@@ -66,7 +66,7 @@ enum MonitorCursor {
 
 enum MonitorColumnLayout {
     static let spacing: CGFloat = 6
-    static let leadingAccessoryWidth: CGFloat = 16
+    static let leadingAccessoryWidth: CGFloat = 22
     static let trailingAccessoryWidth: CGFloat = 16
     static let cpuWidth: CGFloat = 64
     static let memoryWidth: CGFloat = 84

@@ -220,18 +220,12 @@ struct MonitorLiveEntityRow: View {
     @State private var hovered = false
     @Environment(\.monitorCompactColumns) private var compact
 
-    private var symbol: String {
-        if row.anomalyDetected || isNotResponding { return "exclamationmark.triangle.fill" }
-        return MonitorEntityRowModel.iconName(for: row.entityKind)
-    }
-
     var body: some View {
         HStack(spacing: MonitorColumnLayout.spacing) {
-            Image(systemName: symbol)
-                .font(AetowerDesign.Typography.reading)
-                .foregroundStyle(row.anomalyDetected || isNotResponding ? AetowerDesign.Status.error : AetowerDesign.Ink.secondary)
-                .accessibilityHidden(true)
-                .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
+            MonitorProcessIcon(
+                kind: row.entityKind,
+                source: MonitorIconSource(path: row.executablePath, bundleID: row.bundleId, pid: row.primaryPid)
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: AetowerDesign.Spacing.xs) {

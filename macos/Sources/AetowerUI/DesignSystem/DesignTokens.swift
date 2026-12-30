@@ -110,6 +110,15 @@ public enum AetowerDesign {
 
     // MARK: - Metric Tone Colors
 
+    enum ProcessIcon {
+        static let application: Color = .blue
+        static let browser: Color = .cyan
+        static let daemon: Color = .indigo
+        static let terminal: Color = .green
+        static let agent: Color = .purple
+        static let service: Color = .teal
+    }
+
     public enum Tone {
         public static let friction: Color = .orange
         public static let cpu: Color = .blue

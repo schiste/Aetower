@@ -1066,10 +1066,7 @@ public struct MainListView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
             HStack(alignment: .top, spacing: AetowerDesign.Spacing.md) {
-                Image(systemName: sidePanelEntityIconName(for: entity))
-                    .font(AetowerDesign.Typography.metricValue(size: 18, weight: .semibold))
-                    .foregroundStyle(AetowerDesign.frictionColor(entity.friction.totalScore))
-                    .frame(width: 24, height: 24)
+                MonitorProcessIcon(entity: entity, size: 28)
 
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                     HStack(alignment: .firstTextBaseline, spacing: AetowerDesign.Spacing.sm) {
@@ -1413,23 +1410,6 @@ public struct MainListView: View {
     private func sidePanelLiveProcessCount(_ entities: [EntitySnapshot]) -> Int {
         entities.reduce(0) { count, entity in
             count + liveProcessCount(for: entity)
-        }
-    }
-
-    private func sidePanelEntityIconName(for entity: EntitySnapshot) -> String {
-        switch entity.entityKind {
-        case .app:
-            return "app"
-        case .browser:
-            return "globe"
-        case .daemon, .service:
-            return "gearshape.2"
-        case .terminalSession:
-            return "terminal"
-        case .aiAgent:
-            return "sparkles"
-        case .unknown:
-            return "square.stack.3d.up"
         }
     }
 

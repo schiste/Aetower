@@ -21,17 +21,14 @@ enum MonitorRowLayout {
 }
 
 private struct MonitorRowIdentity: View {
-    let icon: String
+    let entity: EntitySnapshot
     let name: String
     let origin: ProcessOriginSummary
     let isNotResponding: Bool
     @Environment(\.monitorCompactColumns) private var compact
 
     var body: some View {
-        Image(systemName: icon)
-            .foregroundStyle(AetowerDesign.Ink.secondary)
-            .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
-            .accessibilityHidden(true)
+        MonitorProcessIcon(entity: entity)
         Text(name)
             .font(AetowerDesign.Typography.reading.weight(.medium))
             .lineLimit(1)
@@ -63,7 +60,7 @@ struct EntityRow: View, Equatable {
             helpText: row.helpText
         ) { _ in
             MonitorRowIdentity(
-                icon: row.iconName, name: row.displayName, origin: row.origin,
+                entity: row.entity, name: row.displayName, origin: row.origin,
                 isNotResponding: isNotResponding
             )
 
@@ -147,10 +144,10 @@ struct MonitorProcessRow: View, Equatable {
             isActionPending: isActionPending,
             helpText: row.helpText
         ) { _ in
-            Image(systemName: "cpu")
-                .font(AetowerDesign.Typography.compactData(size: 11))
-                .foregroundStyle(AetowerDesign.Ink.tertiary)
-                .frame(width: 16)
+            MonitorProcessIcon(
+                kind: row.owner.entityKind,
+                source: MonitorIconSource(path: row.executablePath, bundleID: nil, pid: row.pid)
+            )
 
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xxs) {
                 Text(row.displayName)
@@ -211,7 +208,7 @@ struct GroupedEntityRow: View, Equatable {
             trailingAction: disclosureAction
         ) { _ in
             MonitorRowIdentity(
-                icon: row.iconName, name: row.displayName, origin: row.origin,
+                entity: row.group.root, name: row.displayName, origin: row.origin,
                 isNotResponding: isNotResponding
             )
 
