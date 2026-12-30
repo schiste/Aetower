@@ -68,6 +68,13 @@ fetch command before a push to check the latest advisories, or whenever
 | Hosted PR | `.github/workflows/clones.yml` | source checks on `ubuntu-24.04` |
 | Integrated batch or tag | `.github/workflows/quality.yml` | `pre-push` on `macos-15` (manual dispatch accepts `-f intel=true` for one `macos-15-intel` runner if ARM capacity is unavailable) |
 
+The bundled job checks Fleet TLS over loopback before compiling the workspace.
+The same native test also runs in the full Swift suite. On Intel the job
+verifies upstream archive hashes and uses the pinned Python 3.12 wheels in
+`scripts/semgrep-intel.txt` to avoid building tools from source. When changing
+tool versions, update the checksums in `scripts/install-intel-tools.sh` and
+verify the wheels on Intel. The default Apple Silicon path uses Homebrew.
+
 ## Running Tests Directly
 
 The gate runner is the supported path, but the underlying suites can be run
@@ -84,8 +91,9 @@ dependency graph. Both passes use one test thread per test binary.
 sh scripts/test-rust-workspace.sh
 ```
 
-For a single crate, keep MCP and helper tests serial. MCP storage tests share
-a process-wide SQLite index and report cache.
+For a single crate, keep MCP and helper tests serial to match the gate. Each
+MCP storage fixture owns its SQLite index and shares it with its own workers.
+The report cache remains process-wide.
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml -p aetower-core -- --test-threads=1
