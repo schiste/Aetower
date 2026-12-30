@@ -1,8 +1,26 @@
+import SwiftUI
 import XCTest
 import AetowerBridge
 @testable import AetowerUI
 
 final class MonitorLiveRowsTests: XCTestCase {
+    @MainActor
+    func testBundleIdentifiersDoNotChangeLiveRowHeight() {
+        func height(_ bundleID: String?) -> CGFloat {
+            var row = processRow(id: "a", name: "Example", cpu: 1, friction: 0)
+            row.bundleId = bundleID
+            let view = MonitorLiveEntityRow(row: row, isSelected: false)
+                .environment(\.monitorCompactColumns, false)
+                .frame(width: 960)
+            return NSHostingView(rootView: view).fittingSize.height
+        }
+
+        let baseline = height(nil)
+        XCTAssertGreaterThan(baseline, 0)
+        XCTAssertEqual(height("local.example"), baseline)
+        XCTAssertEqual(height("org.example.app"), baseline)
+    }
+
     func testLiveProjectionFiltersSupportedBundleAndNumericTokensThenSortsByMetric() {
         let rows = [
             processRow(id: "z", name: "Zulu Agent", cpu: 72, friction: 10),

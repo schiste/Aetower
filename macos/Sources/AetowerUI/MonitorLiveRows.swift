@@ -227,27 +227,19 @@ struct MonitorLiveEntityRow: View {
                 source: MonitorIconSource(path: row.executablePath, bundleID: row.bundleId, pid: row.primaryPid)
             )
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: AetowerDesign.Spacing.xs) {
-                    Text(row.displayName)
-                        .font(AetowerDesign.Typography.reading.weight(.medium))
-                        .foregroundStyle(AetowerDesign.Ink.primary)
-                        .lineLimit(1)
-                    if isNotResponding {
-                        NotRespondingBadge()
-                    }
-                    if row.isForeground {
-                        AetowerBadge("Foreground", tone: AetowerDesign.Tone.cpu)
-                    }
-                    if row.anomalyDetected {
-                        AetowerBadge("Anomaly", tone: AetowerDesign.Status.error)
-                    }
+            HStack(spacing: AetowerDesign.Spacing.xs) {
+                Text(row.displayName)
+                    .font(AetowerDesign.Typography.reading.weight(.medium))
+                    .foregroundStyle(AetowerDesign.Ink.primary)
+                    .lineLimit(1)
+                if isNotResponding {
+                    NotRespondingBadge()
                 }
-                if !compact, let bundleId = row.bundleId {
-                    Text(bundleId)
-                        .font(AetowerDesign.Typography.metadata)
-                        .foregroundStyle(AetowerDesign.Ink.secondary)
-                        .lineLimit(1)
+                if row.isForeground {
+                    AetowerBadge("Foreground", tone: AetowerDesign.Tone.cpu)
+                }
+                if row.anomalyDetected {
+                    AetowerBadge("Anomaly", tone: AetowerDesign.Status.error)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
