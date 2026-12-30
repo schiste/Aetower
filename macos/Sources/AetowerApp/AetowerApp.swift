@@ -1146,7 +1146,7 @@ struct AetowerApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "workspace") {
             TabView(selection: $nav.workspace) {
                 MainListView(state: state, settings: settings)
                     .tabItem {
@@ -1282,7 +1282,7 @@ struct AetowerApp: App {
             }
         }
         MenuBarExtra(menuBarDisplayTitle, systemImage: "bolt.fill", isInserted: $menuBarExtraInserted) {
-            MenuBarSummaryView(state: state)
+            MenuBarSummaryView(state: state) { nav.select($0) }
         }
         .onChange(of: menuBarExtraInserted) { _, newValue in
             if settings.showMenuBarExtra != newValue {

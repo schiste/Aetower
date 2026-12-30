@@ -26,28 +26,12 @@ enum TrendMetricValueAppearance {
     case warning
     case danger
 
-    var color: Color {
-        .primary
-    }
-
-    var weight: Font.Weight {
+    var warningSymbol: String? {
         switch self {
-        case .neutral:
-            return .bold
-        case .ok:
-            return .regular
-        case .warning:
-            return .medium
-        case .danger:
-            return .bold
+        case .warning: return "exclamationmark.triangle"
+        case .danger: return "exclamationmark.octagon.fill"
+        case .ok, .neutral: return nil
         }
-    }
-
-    var italic: Bool {
-        if case .warning = self {
-            return true
-        }
-        return false
     }
 }
 
@@ -64,7 +48,7 @@ struct TrendMetricCard: View {
     /// keeps relative auto-scaling (the default for every caller except the
     /// Monitor rings in fixed-scaling mode).
     let fixedCeiling: Double?
-    @State private var isHovered = false
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hoverX: CGFloat? = nil
 
     init(
@@ -90,95 +74,74 @@ struct TrendMetricCard: View {
     }
 
     var body: some View {
-        MetricCardSurface(
-            tone: style.color,
-            samples: samples,
-            minHeight: minHeight,
-            hoverX: hoverX,
-            fixedCeiling: fixedCeiling
-        ) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                Spacer(minLength: 0)
-
-                Text(value)
-                    .font(.system(size: 28, weight: valueAppearance.weight, design: .rounded))
-                    .foregroundStyle(valueAppearance.color)
-                    .italic(valueAppearance.italic)
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        let compact = minHeight < 110
+        GeometryReader { geometry in
+            let inset: CGFloat = 9
+            let index = hoverX.flatMap {
+                MetricCursor.index(x: $0, width: geometry.size.width - 2 * inset, count: samples.count)
             }
-        } hoverOverlay: {
-            if isHovered && samples.count >= 2 {
-                VStack {
-                    HStack(spacing: 8) {
-                        Spacer()
-                        miniStat("min", samples.min() ?? 0)
-                        miniStat("max", samples.max() ?? 0)
-                        miniStat("cur", samples.last ?? 0)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 6)
-                    Spacer()
-                }
-
-                // Hover tooltip at cursor position
-                if let hoverX, let sampleValue = sampleAtPosition(hoverX) {
-                    GeometryReader { geo in
-                        let clampedX = min(max(hoverX, 30), geo.size.width - 30)
-                        Text(sampleValueFormatter(sampleValue))
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(style.color.opacity(0.85), in: Capsule())
-                            .position(x: clampedX, y: geo.size.height - 14)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 3) {
+                    Text(title)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                    if let symbol = valueAppearance.warningSymbol {
+                        Image(systemName: symbol).font(.caption)
                     }
                 }
+                .padding(.trailing, 19)
+                Text(index.map { sampleValueFormatter(samples[$0]) } ?? value)
+                    .font(.system(size: compact ? 19 : 23, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .foregroundStyle(.primary)
+                if !compact {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(minHeight >= 150 ? 2 : 1)
+                }
+                MetricCardSparkline(samples: samples, color: style.color, hoverX: hoverX, fixedCeiling: fixedCeiling)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location): hoverX = location.x
+                        case .ended: hoverX = nil
+                        }
+                    }
+                    .accessibilityHidden(true)
             }
+            .padding(inset)
+            .frame(width: geometry.size.width, height: minHeight, alignment: .topLeading)
         }
-        .shadow(color: style.color.opacity(isHovered ? 0.2 : 0), radius: 8)
-        .onContinuousHover { phase in
-            switch phase {
-            case .active(let location):
-                isHovered = true
-                hoverX = location.x - 16 // account for padding
-            case .ended:
-                isHovered = false
-                hoverX = nil
-            }
+        .frame(height: minHeight)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.secondary.opacity(contrast == .increased ? 0.9 : 0.23))
+                .allowsHitTesting(false)
         }
-        .animation(AetowerDesign.Motion.quick, value: isHovered)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(summary)
+        .help(summary)
     }
 
-    private func miniStat(_ label: String, _ value: Double) -> some View {
-        HStack(spacing: 2) {
-            Text(label)
-                .font(.system(size: 8, weight: .medium))
-                .foregroundStyle(.tertiary)
-            Text(sampleValueFormatter(value))
-                .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.secondary)
+    private var summary: String {
+        var parts = [value]
+        switch valueAppearance {
+        case .warning: parts.append("Elevated")
+        case .danger: parts.append("High")
+        case .neutral, .ok: break
         }
-    }
-
-    private func sampleAtPosition(_ x: CGFloat) -> Double? {
-        guard !samples.isEmpty else { return nil }
-        // Card inner width is roughly frame width - 2*padding(16)
-        let cardWidth: CGFloat = 160 // approximate
-        let ratio = max(0, min(1, x / cardWidth))
-        let index = Int(ratio * Double(samples.count - 1))
-        let clampedIndex = max(0, min(samples.count - 1, index))
-        return samples[clampedIndex]
+        if samples.count > 1, let low = samples.min(), let high = samples.max() {
+            parts.append("Low \(sampleValueFormatter(low)), high \(sampleValueFormatter(high))")
+        }
+        parts.append(subtitle)
+        return parts.joined(separator: ". ")
     }
 
     nonisolated private static func defaultSampleFormatter(_ value: Double) -> String {

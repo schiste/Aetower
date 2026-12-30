@@ -64,7 +64,18 @@ struct MetricCardSurface<OverlayContent: View, HoverOverlay: View>: View {
     }
 }
 
-private struct MetricCardSparkline: View {
+/// The plot and its readout must use the same measured coordinate space.
+enum MetricCursor {
+    static func index(x: CGFloat, width: CGFloat, count: Int) -> Int? {
+        guard count > 0, width.isFinite, width > 0, x.isFinite else { return nil }
+        let fraction = min(max(x, 0), width) / width
+        return Int((fraction * CGFloat(count - 1)).rounded())
+    }
+}
+
+struct MetricCardSparkline: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     let samples: [Double]
     let color: Color
     let hoverX: CGFloat?
@@ -88,27 +99,19 @@ private struct MetricCardSparkline: View {
 
                     sparklinePath(in: rect)
                         .trim(from: 0, to: drawProgress)
-                        .stroke(color.opacity(0.6), style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+                        .stroke(contrast == .increased ? Color.primary : color, style: StrokeStyle(lineWidth: contrast == .increased ? 2.5 : 1.65, lineCap: .round, lineJoin: .round))
 
-                    if let hoverX {
-                        let clampedX = min(max(hoverX, 0), rect.width)
+                    if let hoverX, let index = MetricCursor.index(x: hoverX, width: rect.width, count: samples.count) {
+                        let spot = point(for: normalizedSamples[index], index: index, count: samples.count, in: rect)
                         Path { path in
-                            path.move(to: CGPoint(x: clampedX, y: rect.minY))
-                            path.addLine(to: CGPoint(x: clampedX, y: rect.maxY))
+                            path.move(to: CGPoint(x: spot.x, y: rect.minY))
+                            path.addLine(to: CGPoint(x: spot.x, y: rect.maxY))
                         }
-                        .stroke(color.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        let normalized = normalizedSamples
-                        if !normalized.isEmpty {
-                            let ratio = max(0, min(1, clampedX / rect.width))
-                            let index = Int(ratio * Double(normalized.count - 1))
-                            let clamped = max(0, min(normalized.count - 1, index))
-                            let y = rect.maxY - CGFloat(normalized[clamped]) * rect.height
-                            Circle()
-                                .fill(color)
-                                .frame(width: 6, height: 6)
-                                .position(x: clampedX, y: y)
-                        }
+                        .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        Circle()
+                            .fill(Color.primary)
+                            .frame(width: 6, height: 6)
+                            .position(spot)
                     }
                 } else {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -117,7 +120,7 @@ private struct MetricCardSparkline: View {
             }
         }
         .onAppear {
-            withAnimation(AetowerDesign.Motion.slow) {
+            withAnimation(reduceMotion ? nil : AetowerDesign.Motion.slow) {
                 drawProgress = 1.0
             }
         }

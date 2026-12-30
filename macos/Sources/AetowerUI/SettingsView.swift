@@ -138,6 +138,18 @@ public struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .onChange(of: settingsSearchQuery) { _, query in
+            guard !query.isEmpty else { return }
+            let matches = visibleSettingsSections
+            if !matches.contains(selectedSection), let first = matches.first {
+                selectedSection = first
+            }
+        }
+        .onChange(of: selectedSection) { _, section in
+            if !settingsSearchQuery.isEmpty && !visibleSettingsSections.contains(section) {
+                searchText = ""
+            }
+        }
         .onAppear {
             commandLineTool.refresh()
             loadIntegrationDraftIfNeeded()
@@ -225,7 +237,7 @@ public struct SettingsView: View {
 
             if visibleSettingsSections.isEmpty {
                 AetowerEmptyState(
-                    title: "No section",
+                    title: "No matches",
                     detail: "Clear search to show all settings.",
                     systemImage: "magnifyingglass"
                 )
@@ -276,12 +288,13 @@ public struct SettingsView: View {
     }
 
     private var settingsSearchEmpty: some View {
-        AetowerEmptyState(
-            title: "No settings section selected",
-            detail: "The current section is hidden by the header search. Pick a visible section or clear search.",
-            systemImage: "magnifyingglass",
-            tone: AetowerDesign.Status.warning
-        )
+        ContentUnavailableView {
+            Label("No matching settings", systemImage: "magnifyingglass")
+        } description: {
+            Text("Try a feature such as notifications, refresh or privacy.")
+        } actions: {
+            Button("Clear search") { searchText = "" }
+        }
     }
 
     private func status(for section: SettingsSection) -> SettingsStatus {
@@ -746,22 +759,21 @@ public struct SettingsView: View {
     private var setupSection: some View {
         let progress = setupChecklistProgress
         SettingsCard(
-            title: "First-run setup",
-            subtitle: "A short checklist for making Aetower useful without forcing every advanced option.",
+            title: "Set up Aetower",
+            subtitle: "Monitoring works without connecting other apps. Choose which features to set up.",
             status: status(for: .setup)
         ) {
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
-                Text("\(progress.completed) of \(progress.total) recommended steps are ready.")
-                    .font(.headline)
-                ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                ProgressView(value: Double(progress.completed), total: Double(progress.total)) {
+                    Text("\(progress.completed) of \(progress.total) ready")
+                        .font(.callout.weight(.medium))
+                }
             }
-
-            localMcpFirstRunConsentCard
 
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.md) {
                 SettingsChecklistRow(
-                    title: "Keep heavy views safe",
-                    detail: "Operator-safe mode keeps History and Timeline summary-first so large payloads do not freeze the UI.",
+                    title: "Preview large reports",
+                    detail: "Operator-safe mode shows summaries first in History and Timeline.",
                     isComplete: settings.operatorSafeModeEnabled,
                     actionTitle: "Review General"
                 ) {
@@ -769,8 +781,8 @@ public struct SettingsView: View {
                 }
 
                 SettingsChecklistRow(
-                    title: "Choose collection behavior",
-                    detail: "Collection has a live preset. Tune it only when you need more detail or lower overhead.",
+                    title: "Adjust sampling",
+                    detail: "Sample more often for detail or less often to reduce CPU use.",
                     isComplete: true,
                     actionTitle: "Review Collection"
                 ) {
@@ -779,7 +791,7 @@ public struct SettingsView: View {
 
                 SettingsChecklistRow(
                     title: "Connect Chau7",
-                    detail: "Chau7 data enriches sessions with terminal tabs, repositories, branches, and AI-agent context.",
+                    detail: "See terminal tabs, repositories, branches and agents alongside each session.",
                     isComplete: isCapabilityReady(.chau7),
                     actionTitle: "Review Integrations"
                 ) {
@@ -788,25 +800,18 @@ public struct SettingsView: View {
 
                 SettingsChecklistRow(
                     title: "Install the aetower CLI",
-                    detail: "PKG and Homebrew installs should put aetower on PATH automatically; DMG/ZIP installs can use the in-app installer.",
+                    detail: "Run aetower from Terminal. If the command is missing, install it from AI Clients.",
                     isComplete: hasInstalledCommandLineTool,
                     actionTitle: "Review AI Clients"
                 ) {
                     selectedSection = .aiClients
                 }
 
-                SettingsChecklistRow(
-                    title: "Register MCP with local AI clients",
-                    detail: "One-click registration makes Aetower discoverable from supported Claude and Codex clients after explicit consent.",
-                    isComplete: hasRegisteredLocalMcpClient,
-                    actionTitle: "Review AI Clients"
-                ) {
-                    selectedSection = .aiClients
-                }
+                localMcpFirstRunConsentCard
 
                 SettingsChecklistRow(
-                    title: "Keep exports safe",
-                    detail: "Redacted or operator privacy tiers are safer defaults for support bundles and JSON exports.",
+                    title: "Limit what exports include",
+                    detail: "Choose Redacted or Operator to limit sensitive details in support bundles and JSON exports.",
                     isComplete: settings.exportPrivacyTier != .full,
                     actionTitle: "Review Privacy"
                 ) {
@@ -814,8 +819,8 @@ public struct SettingsView: View {
                 }
 
                 SettingsChecklistRow(
-                    title: "Confirm direct-download updates",
-                    detail: "Sparkle must be configured in packaged builds before users can receive signed updates.",
+                    title: "Check for automatic updates",
+                    detail: "Signed updates require a build with Sparkle configured.",
                     isComplete: updater.isConfigured,
                     actionTitle: "Review Updates"
                 ) {
@@ -836,14 +841,14 @@ public struct SettingsView: View {
 
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                     HStack(spacing: AetowerDesign.Spacing.sm) {
-                        Text("Register Aetower MCP with Claude/Codex")
+                        Text("Connect Claude or Codex")
                             .font(AetowerDesign.Typography.sectionTitle)
                         SettingsBadge(
                             isRegistered ? "Registered" : "Consent required",
                             color: isRegistered ? AetowerDesign.Status.success : AetowerDesign.Status.ready
                         )
                     }
-                    Text("One-click registration writes Aetower's local MCP proxy into supported Claude and Codex config files. Operator actions are visible by default, can be hidden in Settings, and remain preview- and approval-gated.")
+                    Text("Registration adds Aetower’s local MCP proxy to the detected clients’ configuration files. Operator actions require preview and approval. You can hide them in AI Clients.")
                         .font(AetowerDesign.Typography.caption)
                         .foregroundStyle(AetowerDesign.Ink.secondary)
                 }
@@ -3053,13 +3058,14 @@ private struct SettingsCard<Content: View>: View {
             VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                 HStack(spacing: AetowerDesign.Spacing.sm) {
                     Text(title)
-                        .font(.headline)
+                        .font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                     if let status {
                         SettingsBadge(status.label, color: status.color)
                     }
                 }
                 Text(subtitle)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
             content
@@ -3183,6 +3189,7 @@ private struct SettingsChecklistRow: View {
                 Image(systemName: isComplete ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isComplete ? AetowerDesign.Status.success : AetowerDesign.Status.warning)
                     .frame(width: 22)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: AetowerDesign.Spacing.xs) {
                     HStack(spacing: AetowerDesign.Spacing.sm) {
@@ -3194,14 +3201,17 @@ private struct SettingsChecklistRow: View {
                         )
                     }
                     Text(detail)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
+
+                .accessibilityElement(children: .combine)
 
                 Spacer(minLength: AetowerDesign.Spacing.md)
 
                 Button(actionTitle, action: action)
                     .buttonStyle(.bordered)
+                    .accessibilityHint(title)
             }
         }
     }
@@ -3302,7 +3312,7 @@ private struct SettingsBadge: View {
     var body: some View {
         Text(label)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
+            .foregroundStyle(.primary)
             .padding(.horizontal, AetowerDesign.Spacing.sm)
             .padding(.vertical, AetowerDesign.Spacing.xs)
             .background(color.opacity(0.12), in: Capsule())

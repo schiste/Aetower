@@ -217,18 +217,26 @@ struct MonitorLiveEntityRow: View {
     let isSelected: Bool
     var isNotResponding = false
 
+    @State private var hovered = false
+    @Environment(\.monitorCompactColumns) private var compact
+
+    private var symbol: String {
+        if row.anomalyDetected || isNotResponding { return "exclamationmark.triangle.fill" }
+        return MonitorEntityRowModel.iconName(for: row.entityKind)
+    }
+
     var body: some View {
         HStack(spacing: MonitorColumnLayout.spacing) {
-            Circle()
-                .fill(row.anomalyDetected ? AetowerDesign.Status.error : AetowerDesign.Tone.friction)
-                .frame(width: 7, height: 7)
+            Image(systemName: symbol)
+                .font(.body)
+                .foregroundStyle(row.anomalyDetected || isNotResponding ? Color.red : Color.secondary)
                 .accessibilityHidden(true)
                 .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: AetowerDesign.Spacing.xs) {
                     Text(row.displayName)
-                        .font(AetowerDesign.Typography.controlLabel)
+                        .font(.body.weight(.medium))
                         .foregroundStyle(AetowerDesign.Ink.primary)
                         .lineLimit(1)
                     if isNotResponding {
@@ -241,7 +249,7 @@ struct MonitorLiveEntityRow: View {
                         AetowerBadge("Anomaly", tone: AetowerDesign.Status.error)
                     }
                 }
-                if let bundleId = row.bundleId {
+                if !compact, let bundleId = row.bundleId {
                     Text(bundleId)
                         .font(AetowerDesign.Typography.metadata)
                         .foregroundStyle(AetowerDesign.Ink.secondary)
@@ -258,40 +266,72 @@ struct MonitorLiveEntityRow: View {
                 formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes)),
                 width: MonitorColumnLayout.memoryWidth
             )
-            metric(
-                formatWakeups(row.wakeupsPerSecond),
-                width: MonitorColumnLayout.wakeupsWidth
-            )
-            metric(String(row.processCount), width: MonitorColumnLayout.processCountWidth)
-            metric(String(format: "%.1f", row.frictionScore), width: MonitorColumnLayout.frictionWidth)
+            if !compact {
+                metric(
+                    formatWakeups(row.wakeupsPerSecond),
+                    width: MonitorColumnLayout.wakeupsWidth
+                )
+                metric(String(row.processCount), width: MonitorColumnLayout.processCountWidth)
+            }
+            HStack(spacing: 4) {
+                Image(systemName: severityIcon)
+                    .font(.caption)
+                    .foregroundStyle(row.frictionScore >= 15 ? AetowerDesign.frictionColor(row.frictionScore) : .secondary)
+                Text(String(format: "%.1f", row.frictionScore))
+                    .font(.body.weight(.semibold).monospacedDigit())
+            }
+            .frame(width: MonitorColumnLayout.frictionWidth, alignment: .trailing)
+            .help(AetowerDesign.frictionLabel(row.frictionScore))
 
-            Color.clear
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .opacity(hovered || isSelected ? 1 : 0)
                 .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, AetowerDesign.Spacing.sm)
-        .padding(.vertical, AetowerDesign.Spacing.xs)
+        .padding(.vertical, 5)
+        .frame(minHeight: 32)
         .background(
-            isSelected ? AetowerDesign.Surface.rowSelected : Color.clear,
-            in: RoundedRectangle(cornerRadius: AetowerDesign.Radius.sm)
+            isSelected ? AetowerDesign.Surface.rowSelected : (hovered ? AetowerDesign.Surface.rowHover : Color.clear),
+            in: RoundedRectangle(cornerRadius: 6)
         )
+        .overlay(alignment: .leading) {
+            if isSelected { Capsule().fill(Color.accentColor).frame(width: 3).padding(.vertical, 3) }
+        }
+        .overlay(alignment: .bottom) {
+            Divider().padding(.leading, 30)
+        }
+        .onHover { hovered = $0 }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("Show process details")
         .accessibilityLabel(
-            "\(row.displayName)\(isNotResponding ? ", Not responding" : ""), "
+            "\(row.displayName)\(row.isForeground ? ", foreground" : "")\(row.anomalyDetected ? ", anomaly" : "")\(isNotResponding ? ", Not responding" : ""), "
                 + "CPU \(String(format: "%.1f", row.cpuPercent)) percent, "
                 + "memory \(formatBytes(max(row.memoryResidentBytes, row.memoryPhysicalFootprintBytes))), "
                 + "wakeups \(formatWakeups(row.wakeupsPerSecond)), "
-                + "PIDs \(row.processCount), friction \(String(format: "%.1f", row.frictionScore))"
+                + "processes \(row.processCount), friction \(AetowerDesign.frictionLabel(row.frictionScore)) \(String(format: "%.1f", row.frictionScore))"
         )
+    }
+
+    private var severityIcon: String {
+        switch row.frictionScore {
+        case 75...: return "exclamationmark.octagon.fill"
+        case 40...: return "exclamationmark.triangle.fill"
+        case 15...: return "circle.lefthalf.filled"
+        default: return "circle"
+        }
     }
 
     private func metric(_ value: String, width: CGFloat) -> some View {
         Text(value)
-            .font(AetowerDesign.Typography.compactData(size: 11, weight: .medium))
+            .font(.body)
             .foregroundStyle(AetowerDesign.Ink.primary)
             .monospacedDigit()
             .lineLimit(1)
-            .frame(width: width, alignment: .center)
+            .frame(width: width, alignment: .trailing)
     }
 }

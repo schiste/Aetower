@@ -20,12 +20,17 @@ public struct CompactHUDView: View {
                     .foregroundStyle(AetowerDesign.frictionColor(machineFriction))
                     .contentTransition(.numericText())
 
+                Text(AetowerDesign.frictionLabel(machineFriction))
+                    .font(.caption.weight(.medium))
                 Spacer()
 
                 Text(String(format: "CPU %.0f%%", host?.cpuPercent ?? state.hostState.cpuPercent))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Friction \(String(format: "%.0f", machineFriction)), \(AetowerDesign.frictionLabel(machineFriction)), CPU \(String(format: "%.0f", host?.cpuPercent ?? state.hostState.cpuPercent)) percent")
 
             // Top entities with friction bars
             ForEach(Array(rows.prefix(5).enumerated()), id: \.offset) { _, entity in
@@ -47,15 +52,18 @@ public struct CompactHUDView: View {
                     }
 
                     Text(entity.displayName)
-                        .font(.system(size: 11))
+                        .font(.callout)
                         .lineLimit(1)
 
                     Spacer()
 
                     Text(String(format: "%.0f", entity.frictionScore))
                         .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(AetowerDesign.frictionColor(entity.frictionScore))
+                        .foregroundStyle(.primary)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(entity.displayName)\(entity.entityKind == .aiAgent ? ", AI agent" : "")")
+                .accessibilityValue("Friction \(String(format: "%.0f", entity.frictionScore)), \(AetowerDesign.frictionLabel(entity.frictionScore))")
             }
 
             let aiAgentCount = Int(host?.aiAgentCount ?? state.hostState.aiAgentCount)

@@ -269,6 +269,7 @@ public struct AetowerOperationalListRow<Content: View>: View {
                         lineWidth: AetowerDesign.Stroke.hairline
                     )
             }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .onHover { isHovered = $0 }
             .animation(AetowerDesign.Motion.quick, value: isHovered)
     }
@@ -329,7 +330,7 @@ public struct AetowerBadge: View {
     private var foreground: Color {
         switch style {
         case .solid: return AetowerDesign.Ink.inverse
-        case .soft, .outline: return tone
+        case .soft, .outline: return AetowerDesign.Ink.primary
         }
     }
 
@@ -453,6 +454,7 @@ public struct AetowerSection<Actions: View, Content: View>: View {
                         if let title {
                             Text(title)
                                 .font(AetowerDesign.Typography.sectionTitle)
+                                .accessibilityAddTraits(.isHeader)
                                 .foregroundStyle(AetowerDesign.Ink.primary)
                         }
                         if let subtitle {
@@ -659,30 +661,60 @@ public struct AetowerTabSearchField: View {
     @Binding var text: String
     let prompt: String
 
+    @FocusState private var focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
     public var body: some View {
         HStack(spacing: AetowerDesign.Spacing.xs) {
-            Image(systemName: "magnifyingglass")
-                .font(AetowerDesign.Typography.compactData(size: 9))
-                .foregroundStyle(AetowerDesign.Ink.tertiary)
+            Button { focused = true } label: {
+                Image(systemName: "magnifyingglass")
+                    .frame(width: 24, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("f", modifiers: .command)
+            .accessibilityLabel("Focus search")
+            .help("Search (⌘F)")
+
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .aetowerUtilityTextInput()
-                .font(AetowerDesign.Typography.caption)
-            if !text.isEmpty {
+                .font(.body)
+                .focused($focused)
+                .accessibilityLabel(prompt)
+                .onExitCommand {
+                    if text.isEmpty { focused = false } else { text = "" }
+                }
+
+            if text.isEmpty {
+                Text("⌘F")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            } else {
                 Button {
                     text = ""
+                    focused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(AetowerDesign.Ink.tertiary)
+                        .frame(width: 24, height: 26)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Clear search")
+                .accessibilityLabel("Clear search")
+                .help("Clear search (Esc)")
             }
         }
-        .padding(.horizontal, AetowerDesign.Spacing.sm)
-        .padding(.vertical, AetowerDesign.Spacing.xs)
+        .padding(.leading, 3)
+        .padding(.trailing, 7)
         .frame(minHeight: AetowerDesign.Size.controlHeight)
-        .background(AetowerDesign.Surface.control, in: RoundedRectangle(cornerRadius: AetowerDesign.Radius.sm))
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(focused ? Color.accentColor : Color.secondary.opacity(contrast == .increased ? 0.8 : 0.32),
+                        lineWidth: focused ? 2 : 1)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -708,23 +740,20 @@ public struct AetowerToolBadge: View {
         HStack(spacing: AetowerDesign.Spacing.xs) {
             Image(systemName: systemImage)
                 .foregroundStyle(tone)
-            Text(title.uppercased())
-                .font(AetowerDesign.Typography.metadata)
-                .foregroundStyle(AetowerDesign.Ink.tertiary)
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(AetowerDesign.Ink.secondary)
                 .lineLimit(1)
             Text(value)
-                .font(AetowerDesign.Typography.metadataStrong)
+                .font(.body.weight(.semibold).monospacedDigit())
                 .foregroundStyle(AetowerDesign.Ink.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .padding(.horizontal, AetowerDesign.Spacing.sm)
         .frame(height: AetowerDesign.Size.controlHeight)
-        .background(tone.opacity(0.08), in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(tone.opacity(0.14), lineWidth: AetowerDesign.Stroke.hairline)
-        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 }
 
@@ -799,6 +828,7 @@ public struct AetowerToolBadgeGroup: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .accessibilityLabel("Show more metrics")
                 .help("More metrics")
             }
         }
@@ -1121,6 +1151,7 @@ public struct AetowerSettingsSidebarButton: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -1195,6 +1226,7 @@ public struct AetowerSelectableTile: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -1228,6 +1260,7 @@ public struct AetowerInfoBanner: View {
                     if let title {
                         Text(title)
                             .font(AetowerDesign.Typography.sectionTitle)
+                            .accessibilityAddTraits(.isHeader)
                             .foregroundStyle(AetowerDesign.Ink.primary)
                     }
                     Text(detail)

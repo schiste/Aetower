@@ -240,7 +240,10 @@ struct StorageExplorerTable<Row: View>: View {
         }
         .buttonStyle(.plain)
         .disabled(state.storageItemsPageIsLoading)
-        .help("Sort by \(label.lowercased()) (server-side)")
+        .accessibilityLabel("Sort by \(label)")
+        .accessibilityValue(isActive ? (state.storageItemsPageSortDescending ? "Descending" : "Ascending") : "Unsorted")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .help("Sort by \(label.lowercased())")
     }
 
     private func storageLocalExplorerTable() -> some View {

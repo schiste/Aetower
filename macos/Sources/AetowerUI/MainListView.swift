@@ -12,7 +12,7 @@ private struct SectionEyebrow: View {
     }
 }
 
-private enum MonitorSortColumn {
+private enum MonitorSortColumn: CaseIterable, Hashable {
     case name
     case cpu
     case memory
@@ -24,8 +24,8 @@ private enum MonitorSortColumn {
         switch self {
         case .name: return "Name"
         case .cpu: return "CPU"
-        case .memory: return "MEM"
-        case .wakeups: return "Wake"
+        case .memory: return "Memory"
+        case .wakeups: return "Wakeups"
         case .processCount: return "PIDs"
         case .friction: return "Friction"
         }
@@ -47,7 +47,7 @@ private enum MonitorSortColumn {
         case .name:
             return .leading
         case .cpu, .memory, .wakeups, .processCount, .friction:
-            return .center
+            return .trailing
         }
     }
 }
@@ -65,7 +65,7 @@ private struct MonitorHeaderButton: View {
                     .lineLimit(1)
                 if let indicatorSymbol {
                     Image(systemName: indicatorSymbol)
-                        .font(.system(size: 7, weight: .bold))
+                        .font(.caption.weight(.bold))
                 }
             }
             .frame(
@@ -73,10 +73,14 @@ private struct MonitorHeaderButton: View {
                 alignment: column.alignment
             )
             .frame(width: column.width, alignment: column.alignment)
+            .frame(minHeight: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isActive ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.tertiary))
+        .foregroundStyle(isActive ? Color.primary : Color.secondary)
+        .accessibilityLabel("Sort by \(column.title)")
+        .accessibilityValue(isActive ? (indicatorSymbol == "arrow.up" ? "Ascending" : "Descending") : "Unsorted")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .help(helpText)
     }
 
@@ -93,7 +97,7 @@ private struct MonitorHeaderButton: View {
         case .processCount:
             return "Sort by most live PIDs."
         case .friction:
-            return "Sort by highest friction score."
+            return "Sort by friction, an estimate of how much a process slows down your Mac."
         }
     }
 }
@@ -193,7 +197,7 @@ private enum MonitorToolBandLayout {
     /// The leading badge cluster sits before the search field. Live counts can
     /// change every refresh, so reserve a stable slot and keep the search x
     /// position fixed while the monitor payload updates.
-    static let badgeClusterWidth: CGFloat = 236
+    static let badgeClusterWidth: CGFloat = 208
 }
 
 public struct MainListView: View {
@@ -205,7 +209,6 @@ public struct MainListView: View {
     @State private var responsivenessClientID = UUID()
     @State private var originFilter: ProcessOriginFilter = .all
     @State private var sortKey: SortKey = .friction
-    @State private var focusedIndex: Int = 0
     @State private var listMode: ListMode = .flat
     @State private var groupedEntitiesCache: [GroupingCacheKey: [EntityGroup]] = [:]
     @State private var expandedGroupIDs = Set<String>()
@@ -222,7 +225,8 @@ public struct MainListView: View {
     @StateObject private var monitorSectionCacheStore = MonitorEntitySectionCacheStore()
     @StateObject private var monitorGroupRowCacheStore = MonitorGroupRowCacheStore()
     @StateObject private var liveRowsProjectionStore = MonitorLiveRowsStore()
-    @FocusState private var searchFieldFocused: Bool
+    @State private var compactColumns = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(state: AppState, settings: SettingsStore) {
         self.state = state
@@ -282,24 +286,16 @@ public struct MainListView: View {
                 .padding(.vertical, AetowerDesign.Spacing.sm)
         }
         .navigationTitle("Monitor")
-        .modifier(KeyboardNavigationModifier(
-            focusedIndex: $focusedIndex,
-            selectedEntityID: $selectedEntityID,
-            sortKey: $sortKey,
-            entityCount: visibleEntityIDs.count,
-            entityIdAt: { index in
-                let ids = visibleEntityIDs
-                guard index >= 0, index < ids.count else { return nil }
-                return ids[index]
+        .transaction { transaction in
+            if reduceMotion {
+                transaction.disablesAnimations = true
+                transaction.animation = nil
             }
-        ))
+        }
         .task(id: groupingTaskToken) {
             await refreshGroupingCache()
         }
         .onChange(of: selectedEntityID) { _, newValue in
-            if newValue != nil {
-                searchFieldFocused = false
-            }
             if let selectedProcessRowID,
                let newValue,
                !selectedProcessRowID.hasPrefix("\(newValue):") {
@@ -328,7 +324,6 @@ public struct MainListView: View {
             state.processResponsiveness.endObserving(client: responsivenessClientID)
             groupingTask?.cancel()
             groupingTask = nil
-            searchFieldFocused = false
         }
         .demandsFullSnapshot(from: state, when: shouldDemandFullSnapshot, reason: "monitor.full-details")
     }
@@ -367,73 +362,65 @@ public struct MainListView: View {
     }
 
     private var rankingPanel: some View {
-        ScrollView {
-            rankedEntitiesSection
+        VStack(spacing: 0) {
+            rankedEntitiesColumnHeader
+            Divider()
+            ScrollViewReader { reader in
+                ScrollView {
+                    rankedEntitiesSection
+                }
+                .focusable()
+                .accessibilityLabel("Process list")
+                .modifier(KeyboardNavigationModifier(
+                    selectedEntityID: $selectedEntityID,
+                    ids: visibleEntityIDs
+                ))
+                .onChange(of: selectedEntityID) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
+            }
+        }
+        .environment(\.monitorCompactColumns, compactColumns)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 680 } action: { compactColumns = $0 }
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9).stroke(AetowerDesign.Surface.divider)
+                .allowsHitTesting(false)
         }
     }
 
     private var monitorSplitView: some View {
-        Group {
+        // Keep the list mounted when opening the inspector so it retains keyboard focus.
+        HSplitView {
+            rankingPanel
+                .frame(minWidth: 420, idealWidth: 760, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(2)
             if let entity = selectedEntity {
-                HSplitView {
-                    rankingPanel
-                        .frame(
-                            minWidth: 420,
-                            idealWidth: 760,
-                            maxWidth: .infinity,
-                            maxHeight: .infinity
-                        )
-                        .layoutPriority(2)
-
-                    detailPanel(for: entity)
-                        .transition(.opacity)
-                        .frame(
-                            minWidth: 360,
-                            idealWidth: 760,
-                            maxWidth: .infinity,
-                            maxHeight: .infinity,
-                            alignment: .topLeading
-                        )
-                        .layoutPriority(1)
-                }
-            } else if selectedEntityID != nil {
-                HSplitView {
-                    rankingPanel
-                        .frame(
-                            minWidth: 420,
-                            idealWidth: 760,
-                            maxWidth: .infinity,
-                            maxHeight: .infinity
-                        )
-                        .layoutPriority(2)
-                    VStack(spacing: AetowerDesign.Spacing.sm) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Loading full entity details…")
-                            .font(AetowerDesign.Typography.caption)
-                            .foregroundStyle(AetowerDesign.Ink.secondary)
-                    }
-                    .frame(minWidth: 360, idealWidth: 760, maxWidth: .infinity, maxHeight: .infinity)
+                detailPanel(for: entity)
+                    .frame(minWidth: 360, idealWidth: 760, maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .topLeading)
                     .layoutPriority(1)
+            } else if selectedEntityID != nil {
+                VStack(spacing: AetowerDesign.Spacing.sm) {
+                    ProgressView("Loading process details…")
+                    Button("Close details") { selectedEntityID = nil }
                 }
-            } else {
-                rankingPanel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: 360, idealWidth: 760, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(AetowerDesign.Motion.standard, value: selectedEntity?.entityId)
     }
 
     private var monitorTabToolBand: some View {
         AetowerTabToolBand(
             searchText: $searchText,
-            searchPrompt: "Search processes, origin:cli, cpu>50",
-            searchWidth: 320
+            searchPrompt: "Search processes or type cpu>50",
+            searchWidth: 270
         ) {
             Picker(selection: $listMode) {
                 ForEach(ListMode.allCases) { mode in
-                    Image(systemName: mode.icon)
+                    Text(mode.title)
                         .tag(mode)
                 }
             } label: {
@@ -441,11 +428,10 @@ public struct MainListView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .accessibilityLabel("Layout")
+            .accessibilityLabel("Process layout")
             .help("Flat uses live compact rows; Grouped loads the full entity snapshot.")
-            .frame(width: 86)
+            .frame(width: 132)
             .onChange(of: listMode) { _, _ in
-                focusedIndex = 0
                 if listMode == .flat {
                     expandedGroupIDs.removeAll()
                     selectedProcessRowID = nil
@@ -465,6 +451,10 @@ public struct MainListView: View {
                 }
                 originMenu
                 advancedFilterButton
+                if hasActiveFilters {
+                    Button("Reset", action: resetFilters)
+                        .accessibilityLabel("Reset all process filters")
+                }
             }
         } badges: {
             AetowerToolBadgeGroup(monitorHeaderBadges, visibleCount: 2)
@@ -508,7 +498,6 @@ public struct MainListView: View {
             ForEach(ProcessOriginFilter.allCases) { filter in
                 Button {
                     originFilter = filter
-                    focusedIndex = 0
                     if let selectedEntityID, !visibleEntityIDs.contains(selectedEntityID) {
                         self.selectedEntityID = nil
                         selectedProcessRowID = nil
@@ -538,6 +527,8 @@ public struct MainListView: View {
             .aetowerControlChrome()
         }
         .menuStyle(.borderlessButton)
+        .accessibilityLabel("Process origin")
+        .accessibilityValue(originFilter.label)
         .fixedSize()
     }
 
@@ -610,7 +601,8 @@ public struct MainListView: View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
             HStack(spacing: AetowerDesign.Spacing.sm) {
                 Label(title, systemImage: systemImage)
-                    .font(AetowerDesign.Typography.caption.weight(.semibold))
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
                 if let badge {
                     AetowerBadge(
@@ -639,7 +631,8 @@ public struct MainListView: View {
         } label: {
             HStack(spacing: AetowerDesign.Spacing.sm) {
                 Label(title, systemImage: systemImage)
-                    .font(AetowerDesign.Typography.caption.weight(.semibold))
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
                 if let badge {
                     AetowerBadge(
@@ -1112,6 +1105,7 @@ public struct MainListView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(AetowerDesign.Ink.tertiary)
+                .accessibilityLabel("Close inspector")
                 .help("Close inspector")
             }
 
@@ -1663,67 +1657,82 @@ public struct MainListView: View {
 
     private var rankedEntitiesColumnHeader: some View {
         HStack(spacing: MonitorColumnLayout.spacing) {
-            Text("")
-                .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
-            MonitorHeaderButton(
-                column: .name,
-                isActive: isActiveSortColumn(.name),
-                indicatorSymbol: sortIndicatorSymbol(for: .name),
-                action: { applySort(for: .name) }
-            )
-            MonitorHeaderButton(
-                column: .cpu,
-                isActive: isActiveSortColumn(.cpu),
-                indicatorSymbol: sortIndicatorSymbol(for: .cpu),
-                action: { applySort(for: .cpu) }
-            )
-            MonitorHeaderButton(
-                column: .memory,
-                isActive: isActiveSortColumn(.memory),
-                indicatorSymbol: sortIndicatorSymbol(for: .memory),
-                action: { applySort(for: .memory) }
-            )
-            MonitorHeaderButton(
-                column: .wakeups,
-                isActive: isActiveSortColumn(.wakeups),
-                indicatorSymbol: sortIndicatorSymbol(for: .wakeups),
-                action: { applySort(for: .wakeups) }
-            )
-            MonitorHeaderButton(
-                column: .processCount,
-                isActive: isActiveSortColumn(.processCount),
-                indicatorSymbol: sortIndicatorSymbol(for: .processCount),
-                action: { applySort(for: .processCount) }
-            )
-            MonitorHeaderButton(
-                column: .friction,
-                isActive: isActiveSortColumn(.friction),
-                indicatorSymbol: sortIndicatorSymbol(for: .friction),
-                action: { applySort(for: .friction) }
-            )
-            Text("")
-                .frame(width: MonitorColumnLayout.trailingAccessoryWidth)
+            Menu {
+                ForEach(MonitorSortColumn.allCases, id: \.self) { column in
+                    Button { applySort(for: column) } label: {
+                        if let symbol = sortIndicatorSymbol(for: column) {
+                            Label(column.title, systemImage: symbol)
+                        } else {
+                            Text(column.title)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .frame(width: MonitorColumnLayout.leadingAccessoryWidth, height: 30)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Sort processes")
+            .accessibilityValue(sortKey.title)
+            .help("Sort by any column, including hidden metrics")
+            sortButton(.name)
+            sortButton(.cpu)
+            sortButton(.memory)
+            if !compactColumns {
+                sortButton(.wakeups)
+                sortButton(.processCount)
+            }
+            sortButton(.friction)
+            Color.clear.frame(width: MonitorColumnLayout.trailingAccessoryWidth, height: 1)
         }
-        .font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(.tertiary)
+        .font(.callout.weight(.semibold))
         .padding(.horizontal, AetowerDesign.Spacing.sm)
-        .padding(.vertical, 2)
+        .background(AetowerDesign.Surface.rowIdle)
+    }
+
+    private func sortButton(_ column: MonitorSortColumn) -> some View {
+        MonitorHeaderButton(
+            column: column,
+            isActive: isActiveSortColumn(column),
+            indicatorSymbol: sortIndicatorSymbol(for: column),
+            action: { applySort(for: column) }
+        )
+    }
+
+    private var hasActiveFilters: Bool {
+        !searchText.isEmpty || originFilter != .all || state.advancedFilterEntityIds != nil
+    }
+
+    private func resetFilters() {
+        searchText = ""
+        originFilter = .all
+        advancedFilterText = ""
+        state.clearAdvancedFilter()
+    }
+
+    private var noResults: some View {
+        ContentUnavailableView {
+            Label(hasActiveFilters ? "No matching processes" : "No processes available", systemImage: "magnifyingglass")
+        } description: {
+            Text(hasActiveFilters ? "Check the name, origin or filters and try again." : "Waiting for a process sample.")
+        } actions: {
+            if hasActiveFilters {
+                Button("Clear all filters", action: resetFilters)
+            }
+        }
+        .frame(minHeight: 180)
     }
 
     private var lightweightRankedEntitiesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            rankedEntitiesColumnHeader
-
             if state.monitorViewModel.sequence == 0 {
                 ProgressView("Loading live process rows…")
                     .font(AetowerDesign.Typography.caption)
                     .frame(maxWidth: .infinity, minHeight: 180)
             } else if liveRowsProjection.rows.isEmpty {
-                ContentUnavailableView(
-                    "No processes match this filter",
-                    systemImage: "magnifyingglass",
-                    description: Text("Try a broader query.")
-                )
+                noResults
             } else {
                 LazyVStack(spacing: 2) {
                     ForEach(liveRowsProjection.rows, id: \.entityId) { row in
@@ -1770,14 +1779,8 @@ public struct MainListView: View {
 
     private var fullSnapshotRankedEntitiesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            rankedEntitiesColumnHeader
-
             if filteredEntities.isEmpty {
-                ContentUnavailableView(
-                    "No apps match this filter",
-                    systemImage: "magnifyingglass",
-                    description: Text("Try a broader query.")
-                )
+                noResults
             } else {
                 LazyVStack(spacing: 2) {
                     if !isGroupedMode && !burdenLeaderRows.isEmpty {
@@ -1832,9 +1835,9 @@ public struct MainListView: View {
                             )
                             .equatable()
                             .contentShape(Rectangle())
-                            .onTapGesture {
-                                selectEntity(row.id)
-                            }
+                            .onTapGesture { selectEntity(row.id) }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityAction(named: "Open group details") { selectEntity(row.id) }
                             .contextMenu {
                                 if canExpandGroup(row.group) {
                                     Button(isExpanded ? "Collapse Group" : "Expand Group") {
@@ -2027,7 +2030,6 @@ public struct MainListView: View {
     }
 
     private func selectEntity(_ entityID: String) {
-        searchFieldFocused = false
         withAnimation(AetowerDesign.Motion.standard) {
             selectedEntityID = entityID
             selectedProcessRowID = nil
@@ -2035,7 +2037,6 @@ public struct MainListView: View {
     }
 
     private func selectProcessRow(_ row: MonitorProcessRowModel) {
-        searchFieldFocused = false
         withAnimation(AetowerDesign.Motion.standard) {
             selectedEntityID = row.ownerEntityID
             selectedProcessRowID = row.id
@@ -2462,9 +2463,9 @@ public struct MainListView: View {
                 monitorMetricCard(card, minHeight: 168, allowsPinning: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                LazyVGrid(columns: monitorSummaryGridColumns, alignment: .leading, spacing: 12) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: visibleCards.count), spacing: 7) {
                     ForEach(visibleCards) { card in
-                        monitorMetricCard(card, minHeight: 124, allowsPinning: true)
+                        monitorMetricCard(card, minHeight: 94, allowsPinning: true)
                     }
                 }
             }
@@ -2550,16 +2551,12 @@ public struct MainListView: View {
             Image(systemName: isFocused ? "pin.slash.fill" : "pin.fill")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(isFocused ? Color.accentColor : Color.secondary)
-                .frame(width: 22, height: 22)
-                .background(.regularMaterial, in: Circle())
-                .overlay(
-                    Circle()
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(7)
-        .help(isFocused ? "Unpin \(card.title) and show all rings" : "Pin \(card.title) as the full-width ring")
+        .padding(2)
+        .help(isFocused ? "Unpin \(card.title) and show all metrics" : "Pin \(card.title) for a larger chart")
         .accessibilityLabel(isFocused ? "Unpin \(card.title)" : "Pin \(card.title)")
     }
 
@@ -2578,10 +2575,14 @@ public struct MainListView: View {
             Image(systemName: state.advancedFilterEntityIds == nil
                 ? "line.3.horizontal.decrease.circle"
                 : "line.3.horizontal.decrease.circle.fill")
-                .font(.system(size: 12))
+                .font(.body)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
                 .foregroundStyle(state.advancedFilterEntityIds == nil ? Color.secondary : Color.accentColor)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Advanced process filter")
+        .accessibilityValue(state.advancedFilterEntityIds == nil ? "Off" : "Applied")
         .help("Advanced filter expression")
         .popover(isPresented: $showAdvancedFilter, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
@@ -2918,10 +2919,6 @@ public struct MainListView: View {
         .padding(.bottom, 4)
     }
 
-    private var monitorSummaryGridColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 180, maximum: 420), spacing: AetowerDesign.Spacing.md, alignment: .top)]
-    }
-
     private func monitorFallbackTrendSamples(_ value: Double) -> [Double] {
         [value, value]
     }
@@ -2975,8 +2972,6 @@ public struct MainListView: View {
             return
         }
         searchText = ""
-        focusedIndex = 0
-        searchFieldFocused = false
 
         if isGroupedMode,
            let group = groupedEntities.first(where: { group in
@@ -3082,71 +3077,30 @@ public struct MainListView: View {
 }
 
 
-/// Vim-style keyboard navigation for the entity list.
-///
-/// `entityIdAt` returns `nil` when the index is out of bounds so that
-/// a stale `focusedIndex` from before a search/sort/filter change
-/// cannot crash the view. The index is clamped on every movement, but
-/// the closure is the last line of defense against the race between
-/// the `@State` update and the next key event.
+/// Scope navigation to the process list so typing in search never changes selection.
 private struct KeyboardNavigationModifier: ViewModifier {
-    @Binding var focusedIndex: Int
     @Binding var selectedEntityID: String?
-    @Binding var sortKey: SortKey
-    let entityCount: Int
-    let entityIdAt: (Int) -> String?
+    let ids: [String]
 
     func body(content: Content) -> some View {
         content
-            .onKeyPress("j") { moveDown() }
-            .onKeyPress("k") { moveUp() }
-            .onKeyPress(.return) { selectCurrent() }
+            .onKeyPress("j") { move(1) }
+            .onKeyPress("k") { move(-1) }
+            .onKeyPress(.downArrow) { move(1) }
+            .onKeyPress(.upArrow) { move(-1) }
+            .onKeyPress(.return) { move(0) }
             .onKeyPress(.escape) {
-                withAnimation(AetowerDesign.Motion.standard) { selectedEntityID = nil }
+                guard selectedEntityID != nil else { return .ignored }
+                selectedEntityID = nil
                 return .handled
             }
-            .onChange(of: entityCount) { _, newCount in
-                // Clamp the cursor whenever the list size changes so a
-                // search that narrows from 40 to 3 entities doesn't leave
-                // focusedIndex at 39.
-                if newCount > 0 {
-                    focusedIndex = min(focusedIndex, newCount - 1)
-                } else {
-                    focusedIndex = 0
-                }
-            }
     }
 
-    /// Clamp the index to valid bounds before using it.
-    private var safeIndex: Int {
-        guard entityCount > 0 else { return 0 }
-        return min(max(focusedIndex, 0), entityCount - 1)
-    }
-
-    private func moveDown() -> KeyPress.Result {
-        guard entityCount > 0 else { return .ignored }
-        focusedIndex = min(safeIndex + 1, entityCount - 1)
-        if let id = entityIdAt(focusedIndex) {
-            withAnimation(AetowerDesign.Motion.standard) { selectedEntityID = id }
+    private func move(_ step: Int) -> KeyPress.Result {
+        guard let index = MonitorCursor.destination(ids: ids, selected: selectedEntityID, step: step) else {
+            return .ignored
         }
-        return .handled
-    }
-
-    private func moveUp() -> KeyPress.Result {
-        guard entityCount > 0 else { return .ignored }
-        focusedIndex = max(safeIndex - 1, 0)
-        if let id = entityIdAt(focusedIndex) {
-            withAnimation(AetowerDesign.Motion.standard) { selectedEntityID = id }
-        }
-        return .handled
-    }
-
-    private func selectCurrent() -> KeyPress.Result {
-        guard selectedEntityID == nil, entityCount > 0 else { return .handled }
-        focusedIndex = safeIndex
-        if let id = entityIdAt(focusedIndex) {
-            withAnimation(AetowerDesign.Motion.standard) { selectedEntityID = id }
-        }
+        selectedEntityID = ids[index]
         return .handled
     }
 }

@@ -17,10 +17,11 @@ struct ProcessOriginChip: View {
 }
 
 enum MonitorRowLayout {
-    static let height: CGFloat = 30
+    static let height: CGFloat = 32
 }
 
 struct EntityRow: View, Equatable {
+    @Environment(\.monitorCompactColumns) private var compact
     let row: MonitorEntityRowModel
     let isSelected: Bool
     let isActionPending: Bool
@@ -46,17 +47,17 @@ struct EntityRow: View, Equatable {
                 .frame(width: 16)
 
             Text(row.displayName)
-                .font(.system(size: 12, weight: .medium))
+                .font(.body.weight(.medium))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            ProcessOriginChip(summary: row.origin)
+            if !compact { ProcessOriginChip(summary: row.origin) }
 
             if isNotResponding {
                 NotRespondingBadge()
             }
 
-            entityBadges
+            if !compact { entityBadges }
 
             MonitorMetricColumns(
                 cpuText: row.cpuText,
@@ -70,7 +71,7 @@ struct EntityRow: View, Equatable {
                         .foregroundStyle(row.trendDirection.color)
                     Text(row.frictionText)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(AetowerDesign.frictionColor(row.frictionScore))
+                        .foregroundStyle(.primary)
                         .contentTransition(.numericText())
                 }
             }
@@ -89,14 +90,14 @@ struct EntityRow: View, Equatable {
         }
 
         if row.isForeground {
-            Circle().fill(.blue).frame(width: 5, height: 5)
+            Image(systemName: "macwindow.on.rectangle").accessibilityLabel("Foreground")
         }
 
         if row.anomalyDetected {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 9))
                 .foregroundStyle(.orange)
-                .symbolEffect(.pulse.wholeSymbol, isActive: true)
+                .accessibilityLabel("Anomaly detected")
         }
 
         if row.remoteHostCount > 0 {
@@ -154,7 +155,7 @@ struct MonitorProcessRow: View, Equatable {
                     .foregroundStyle(AetowerDesign.Ink.primary)
                     .lineLimit(1)
 
-                Text(row.subtitle)
+                Text("\(row.pidText) · \(row.threadsText) · \(row.subtitle)")
                     .font(AetowerDesign.Typography.metadata)
                     .foregroundStyle(AetowerDesign.Ink.secondary)
                     .lineLimit(1)
@@ -165,34 +166,22 @@ struct MonitorProcessRow: View, Equatable {
                 NotRespondingBadge()
             }
 
-            Text(row.cpuText)
-                .font(AetowerDesign.Typography.data)
-                .foregroundStyle(AetowerDesign.Ink.secondary)
-                .lineLimit(1)
-                .frame(width: 64, alignment: .center)
-
-            Text(row.memoryText)
-                .font(AetowerDesign.Typography.data)
-                .foregroundStyle(AetowerDesign.Ink.secondary)
-                .lineLimit(1)
-                .frame(width: 84, alignment: .center)
-
-            Text(row.threadsText)
-                .font(AetowerDesign.Typography.compactData())
-                .foregroundStyle(AetowerDesign.Ink.secondary)
-                .lineLimit(1)
-                .frame(width: 72, alignment: .center)
-
-            Text(row.pidText)
-                .font(AetowerDesign.Typography.compactData())
-                .foregroundStyle(AetowerDesign.Ink.tertiary)
-                .lineLimit(1)
-                .frame(width: 72, alignment: .center)
+            MonitorMetricColumns(
+                cpuText: row.cpuText,
+                memoryText: row.memoryText,
+                wakeupsText: "—",
+                processCountText: "1"
+            ) {
+                Text("—")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Friction measured for the group")
+            }
         }
     }
 }
 
 struct GroupedEntityRow: View, Equatable {
+    @Environment(\.monitorCompactColumns) private var compact
     let row: MonitorGroupRowModel
     let isSelected: Bool
     let isExpanded: Bool
@@ -224,17 +213,17 @@ struct GroupedEntityRow: View, Equatable {
                 .frame(width: 16)
 
             Text(row.displayName)
-                .font(.system(size: 12, weight: .medium))
+                .font(.body.weight(.medium))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            ProcessOriginChip(summary: row.origin)
+            if !compact { ProcessOriginChip(summary: row.origin) }
 
             if isNotResponding {
                 NotRespondingBadge()
             }
 
-            if let burdenLeaderText = row.burdenLeaderText {
+            if !compact, let burdenLeaderText = row.burdenLeaderText {
                 AetowerBadge(
                     burdenLeaderText,
                     tone: row.burdenLeaderSeverity?.color ?? AetowerDesign.Status.neutral,
@@ -243,7 +232,7 @@ struct GroupedEntityRow: View, Equatable {
                     .help(row.burdenLeaderHelpText ?? "Burden leader in this grouped process tree.")
             }
 
-            if let memberOverflowText = row.memberOverflowText {
+            if !compact, let memberOverflowText = row.memberOverflowText {
                 Text(memberOverflowText)
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.secondary)
@@ -264,7 +253,7 @@ struct GroupedEntityRow: View, Equatable {
                         .foregroundStyle(.secondary)
                     Text(row.frictionText)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(AetowerDesign.frictionColor(row.frictionScore))
+                        .foregroundStyle(.primary)
                         .contentTransition(.numericText())
                 }
                 .help("Aggregate burden for grouped processes.")
@@ -325,7 +314,8 @@ private struct MonitorRowChrome<Content: View>: View {
         .padding(.horizontal, AetowerDesign.Spacing.sm)
         .padding(.vertical, AetowerDesign.Spacing.xs)
         .frame(maxWidth: .infinity)
-        .frame(height: MonitorRowLayout.height)
+        .frame(minHeight: MonitorRowLayout.height)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .background(
             AetowerDesign.frictionColor(frictionScore)
                 .opacity(frictionBackgroundOpacity),
@@ -356,7 +346,7 @@ private struct MonitorRowChrome<Content: View>: View {
                 Image(systemName: trailingAction.systemImage)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(isActive ? Color.accentColor : Color.secondary.opacity(0.65))
-                    .frame(width: 16)
+                    .frame(width: 16, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -393,33 +383,24 @@ private struct MonitorMetricColumns<Friction: View>: View {
     let processCountText: String
     @ViewBuilder var friction: () -> Friction
 
+    @Environment(\.monitorCompactColumns) private var compact
+
     var body: some View {
-        Text(cpuText)
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .frame(width: MonitorColumnLayout.cpuWidth, alignment: .center)
-
-        Text(memoryText)
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .frame(width: MonitorColumnLayout.memoryWidth, alignment: .center)
-
-        Text(wakeupsText)
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .frame(width: MonitorColumnLayout.wakeupsWidth, alignment: .center)
-
-        Label(processCountText, systemImage: "number")
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.tertiary)
-            .labelStyle(.titleAndIcon)
-            .lineLimit(1)
-            .frame(width: MonitorColumnLayout.processCountWidth, alignment: .center)
-
+        number(cpuText, width: MonitorColumnLayout.cpuWidth, label: "CPU")
+        number(memoryText, width: MonitorColumnLayout.memoryWidth, label: "Memory")
+        if !compact {
+            number(wakeupsText, width: MonitorColumnLayout.wakeupsWidth, label: "Wakeups")
+            number(processCountText, width: MonitorColumnLayout.processCountWidth, label: "Processes")
+        }
         friction()
-            .frame(width: MonitorColumnLayout.frictionWidth, alignment: .center)
+            .frame(width: MonitorColumnLayout.frictionWidth, alignment: .trailing)
+    }
+
+    private func number(_ value: String, width: CGFloat, label: String) -> some View {
+        Text(value)
+            .font(.callout.monospacedDigit())
+            .lineLimit(1)
+            .frame(width: width, alignment: .trailing)
+            .accessibilityLabel("\(label) \(value)")
     }
 }
