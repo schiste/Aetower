@@ -20,6 +20,27 @@ enum MonitorRowLayout {
     static let height: CGFloat = 32
 }
 
+private struct MonitorRowIdentity: View {
+    let icon: String
+    let name: String
+    let origin: ProcessOriginSummary
+    let isNotResponding: Bool
+    @Environment(\.monitorCompactColumns) private var compact
+
+    var body: some View {
+        Image(systemName: icon)
+            .foregroundStyle(AetowerDesign.Ink.secondary)
+            .frame(width: MonitorColumnLayout.leadingAccessoryWidth)
+            .accessibilityHidden(true)
+        Text(name)
+            .font(AetowerDesign.Typography.reading.weight(.medium))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if !compact { ProcessOriginChip(summary: origin) }
+        if isNotResponding { NotRespondingBadge() }
+    }
+}
+
 struct EntityRow: View, Equatable {
     @Environment(\.monitorCompactColumns) private var compact
     let row: MonitorEntityRowModel
@@ -41,21 +62,10 @@ struct EntityRow: View, Equatable {
             isActionPending: isActionPending,
             helpText: row.helpText
         ) { _ in
-            Image(systemName: row.iconName)
-                .font(.system(size: 11))
-                .foregroundStyle(AetowerDesign.frictionColor(row.frictionScore).opacity(0.8))
-                .frame(width: 16)
-
-            Text(row.displayName)
-                .font(AetowerDesign.Typography.reading.weight(.medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !compact { ProcessOriginChip(summary: row.origin) }
-
-            if isNotResponding {
-                NotRespondingBadge()
-            }
+            MonitorRowIdentity(
+                icon: row.iconName, name: row.displayName, origin: row.origin,
+                isNotResponding: isNotResponding
+            )
 
             if !compact { entityBadges }
 
@@ -130,13 +140,6 @@ struct MonitorProcessRow: View, Equatable {
     let isActionPending: Bool
     var isNotResponding = false
 
-    nonisolated static func == (lhs: MonitorProcessRow, rhs: MonitorProcessRow) -> Bool {
-        lhs.row == rhs.row
-            && lhs.isSelected == rhs.isSelected
-            && lhs.isActionPending == rhs.isActionPending
-            && lhs.isNotResponding == rhs.isNotResponding
-    }
-
     var body: some View {
         MonitorRowChrome(
             frictionScore: row.frictionScore,
@@ -207,21 +210,10 @@ struct GroupedEntityRow: View, Equatable {
             helpText: row.helpText,
             trailingAction: disclosureAction
         ) { _ in
-            Image(systemName: row.iconName)
-                .font(.system(size: 11))
-                .foregroundStyle(AetowerDesign.frictionColor(row.frictionScore).opacity(0.8))
-                .frame(width: 16)
-
-            Text(row.displayName)
-                .font(AetowerDesign.Typography.reading.weight(.medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !compact { ProcessOriginChip(summary: row.origin) }
-
-            if isNotResponding {
-                NotRespondingBadge()
-            }
+            MonitorRowIdentity(
+                icon: row.iconName, name: row.displayName, origin: row.origin,
+                isNotResponding: isNotResponding
+            )
 
             if !compact, let burdenLeaderText = row.burdenLeaderText {
                 AetowerBadge(

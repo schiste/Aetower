@@ -599,6 +599,23 @@ public struct MainListView: View {
         .animation(nil, value: state.snapshotSequence)
     }
 
+    private func inspectorHeading(_ title: String, systemImage: String, badge: String?) -> some View {
+        HStack(spacing: AetowerDesign.Spacing.sm) {
+            Label(title, systemImage: systemImage)
+                .font(AetowerDesign.Typography.sectionTitle)
+                .accessibilityAddTraits(.isHeader)
+                .foregroundStyle(AetowerDesign.Ink.secondary)
+            if let badge {
+                AetowerBadge(
+                    badge,
+                    tone: AetowerDesign.Status.neutral,
+                    style: .outline
+                )
+            }
+            Spacer(minLength: AetowerDesign.Spacing.xs)
+        }
+    }
+
     private func sidePanelSection<Content: View>(
         _ title: String,
         systemImage: String,
@@ -606,20 +623,7 @@ public struct MainListView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: AetowerDesign.Spacing.sm) {
-            HStack(spacing: AetowerDesign.Spacing.sm) {
-                Label(title, systemImage: systemImage)
-                    .font(AetowerDesign.Typography.sectionTitle)
-                    .accessibilityAddTraits(.isHeader)
-                    .foregroundStyle(AetowerDesign.Ink.secondary)
-                if let badge {
-                    AetowerBadge(
-                        badge,
-                        tone: AetowerDesign.Status.neutral,
-                        style: .outline
-                    )
-                }
-                Spacer(minLength: AetowerDesign.Spacing.xs)
-            }
+            inspectorHeading(title, systemImage: systemImage, badge: badge)
 
             content()
         }
@@ -636,20 +640,7 @@ public struct MainListView: View {
             content()
                 .padding(.top, AetowerDesign.Spacing.xs)
         } label: {
-            HStack(spacing: AetowerDesign.Spacing.sm) {
-                Label(title, systemImage: systemImage)
-                    .font(AetowerDesign.Typography.sectionTitle)
-                    .accessibilityAddTraits(.isHeader)
-                    .foregroundStyle(AetowerDesign.Ink.secondary)
-                if let badge {
-                    AetowerBadge(
-                        badge,
-                        tone: AetowerDesign.Status.neutral,
-                        style: .outline
-                    )
-                }
-                Spacer(minLength: AetowerDesign.Spacing.xs)
-            }
+            inspectorHeading(title, systemImage: systemImage, badge: badge)
         }
         .disclosureGroupStyle(.automatic)
     }
