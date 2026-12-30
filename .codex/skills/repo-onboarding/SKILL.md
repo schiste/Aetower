@@ -72,11 +72,12 @@ description: Use when starting work in an unfamiliar repository, when the task a
 ## Generated and Dangerous Paths
 
 - Generated/vendor `.aethyme/generated`: tracked generated or vendored surface; verify ownership before editing
+- Sensitive `.aethyme/gates.toml`: repository validation policy; changes affect every broker submission
 - Sensitive `.github/workflows`: repository automation; changes can affect publication or shared CI
 
 ## Freshness
 
-- Source digest: `476bbb3a2b860c88f7ded2fe2a69df2c7f0ed01f2392c8e957d4a80634ff9888`
-- Tracked source files: `402`
+- Source digest: `ea750ce7722fe634fbafbe45a325bc2e456dc5e6e2bab15e002aa182201190a9`
+- Tracked source files: `451`
 - Overrides applied: `False`
 - Sections generated: `repo, workspaces, primary_workspace, commands, areas, entrypoints, caution_zones, generated_paths, dangerous_paths, navigation_recipes, summon, freshness`
